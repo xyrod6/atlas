@@ -1,0 +1,86 @@
+[workspace]
+members = ["crates/install", "crates/voice"]
+
+[package]
+name = "atlas"
+version = "0.1.0"
+description = "Tell your Mac what you want done. Atlas clicks, types and scrolls for you."
+license = "MIT"
+repository = "https://github.com/xyrod6/atlas"
+edition = "2021"
+rust-version = "1.95"
+# Only versions of other crates that this compiler can build.
+resolver = "3"
+publish = false
+
+[lib]
+name = "atlas_lib"
+crate-type = ["rlib"]
+
+[features]
+# For tests by hand: requests can be typed (`atlas_command`). Never in a build for users.
+dev-tools = []
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# tray-icon: the menu bar icon. image-png: its picture.
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-global-shortcut = "2"
+# Opens web pages in the browser: only those that capabilities/main.json lists.
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+# The chat client, on a small runtime of its own.
+tokio = { version = "1", features = ["rt", "net", "io-util", "time"] }
+# rustls, so no system OpenSSL is needed.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+futures-util = "0.3"
+url = "2"
+# The picture of the screen that goes to the planner (JPEG only: no other codec is built).
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+base64 = "0.22"
+unicode-normalization = "0.1"
+unicode-segmentation = "1"
+regex = "1"
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The API key in the Keychain.
+security-framework = "3"
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSBundle", "NSData", "NSDictionary", "NSEnumerator", "NSError", "NSGeometry", "NSNotification", "NSObject", "NSOperation", "NSString", "NSValue", "NSDate", "NSTimer"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSRunningApplication", "NSWorkspace", "NSPanel", "NSWindow", "NSResponder", "NSView", "NSColor", "NSScreen", "NSGraphics", "NSEvent", "NSApplication"] }
+# The accessibility API.
+objc2-application-services = { version = "0.3", default-features = false, features = ["std", "libc", "HIServices", "AXError", "AXUIElement", "AXValue"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFBase", "CFCGTypes", "CFData", "CFDate", "CFDictionary", "CFMachPort", "CFNumber", "CFRunLoop", "CFString", "CFURL"] }
+# Keyboard, mouse and scroll events, and the list of windows.
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "libc", "CGEvent", "CGEventTypes", "CGRemoteOperation", "CGWindow", "CGImage", "CGDataProvider", "CGBitmapContext", "CGColorSpace", "CGContext", "CGGeometry", "CGDirectDisplay", "CGSession"] }
+# The picture of the app that is worked in.
+objc2-screen-capture-kit = { version = "0.3", default-features = false, features = ["std", "libc", "block2", "objc2-core-graphics", "objc2-core-foundation", "SCScreenshotManager", "SCShareableContent", "SCStream"] }
+# The text in a small part of that picture, read on this Mac.
+objc2-vision = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "objc2-core-graphics", "VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNRequestRevisionProviding", "VNTypes"] }
+
+# Speech: microphone and speech to text on this Mac.
+atlas-voice = { path = "crates/voice" }
+# Downloads and installs the two models.
+atlas-install = { path = "crates/install" }
+
+[dev-dependencies]
+# The prompts are pinned by their fingerprints.
+sha2 = "0.10"
+tempfile = "3"
+proptest = "1"
+
+# Fingerprints of gigabytes take minutes in a development build without this.
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+# No `panic = "abort"`: the engine outlives a fault in one step (`executor::catch`).

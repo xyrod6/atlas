@@ -1,0 +1,31 @@
+[package]
+name = "atlas-voice"
+version = "0.1.0"
+description = "What Atlas hears: the microphone, speech detection and speech to text, all on this Mac."
+license = "MIT"
+edition = "2021"
+publish = false
+build = "build.rs"
+# The speech runtime is linked by build.rs; only one copy of it may be in a program.
+links = "sherpa-onnx"
+
+[dependencies]
+# The microphone.
+cpal = "0.17.3"
+# From the microphone's sample rate to 16 kHz.
+rubato = "0.16.2"
+# How many fast cores this Mac has.
+libc = "0.2"
+# The microphone permission.
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "AVCaptureDevice", "AVMediaFormat"] }
+
+[build-dependencies]
+# The fingerprint of the speech runtime that build.rs downloads.
+sha2 = "0.10"
+
+[dev-dependencies]
+proptest = "1"
+sha2 = "0.10"

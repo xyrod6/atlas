@@ -1,0 +1,7 @@
+# Files that scripts/privacy-scan.sh does not report, because what it finds there is proven to be a false alarm.
+# One per line: the path from the top of the repository, then "#" and the reason. A listed file is not checked
+# at all, so prefer to change the file.
+#
+# src/example.test.ts # the "token" in it is a made-up value that the test needs
+src-tauri/crates/install/src/fetch_tests.rs # addresses with a made-up user and password part, which the test must refuse
+THIRD-PARTY-LICENSES.txt # names and mail addresses in the copyright lines of other projects, which their licences want kept

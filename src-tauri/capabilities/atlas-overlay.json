@@ -1,0 +1,18 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "atlas-overlay",
+  "description": "What is drawn over other apps: the pill with the yes/no question, the outline, and the cursor, answers and drawings. They hear events and place themselves. They can send no request, answer no question and change no setting.",
+  "windows": ["atlas-hud", "atlas-highlight", "atlas-scene-*"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-atlas-status",
+    "allow-atlas-hud-set-mode",
+    "allow-atlas-hud-pill",
+    "allow-atlas-hud-drag",
+    "allow-atlas-hud-reset",
+    "allow-atlas-highlight-hide",
+    "allow-atlas-scene-hide",
+    "allow-atlas-scene-layout"
+  ]
+}

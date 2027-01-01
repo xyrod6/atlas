@@ -1,0 +1,447 @@
+/* Atlas' own things on the screen: the mic dot (AtlasHud), the outline of the target (AtlasHighlight) and the scene
+   with the cursor, the answers and the ink (AtlasScene). Always dark, so they read on any background. The colours are
+   in src/styles/overlay.css. No animation runs while Atlas is idle: one that never ends keeps the compositor busy
+   (src/styles/no-continuous-animation.test.ts). */
+
+/* -- Floating HUD dot and target outline --------------------------------------------------------------
+   Rendered by two transparent, always-on-top windows (AtlasOverlayRoot). The HUD is only the mic dot: the words Atlas says, hears and asks go to the speech bubble at its cursor (.atlas-bubble, below).
+   Transitions only: no continuous animation. */
+
+html.atlas-overlay-root,
+html.atlas-overlay-root body,
+html.atlas-overlay-root #root {
+  background: transparent;
+}
+
+.atlas-hud {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  /* Centred, not at the bottom edge: the disc's shadow needs room on every side, or the transparent window clips
+     it into a hard line under the dot. The page reports the measured rect, so the backend follows the disc. */
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.atlas-hud[data-mode="interactive"] {
+  pointer-events: auto;
+}
+
+/* The pill is a 28 pt dark disc around the mic, centred in the 64 x 64 HUD box. It grows to 36 pt while the person
+   is being heard; the page reports the new rect. The shadow (2 + 10 pt below) stays inside the box at 36 pt (14 pt
+   free on each side). */
+.atlas-pill {
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  color: var(--text);
+  background: rgb(14 16 24 / 0.9);
+  border: 1px solid rgb(255 255 255 / 0.3);
+  border-radius: var(--r-pill);
+  box-shadow: 0 2px 10px rgb(0 0 0 / 0.4);
+  transition:
+    width 180ms var(--ease),
+    height 180ms var(--ease);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .atlas-pill,
+  .atlas-hud-mic {
+    transition: none;
+  }
+}
+
+.atlas-pill:has(.atlas-hud-mic[data-activity="hearing"]) {
+  width: 36px;
+  height: 36px;
+}
+
+/* The window itself is see-through (alpha 0) while hidden. */
+.atlas-pill[data-visible="false"] {
+  opacity: 0;
+}
+
+/* The pill can be dragged anywhere (double click puts it back). The box around it stays click-through
+   (.atlas-hud has pointer-events: none), and the backend only lets the mouse through while it is over the pill. */
+.atlas-pill[data-hud-grip] {
+  pointer-events: auto;
+  cursor: grab;
+}
+
+.atlas-pill[data-hud-grip]:active {
+  cursor: grabbing;
+}
+
+.atlas-pill[data-hud-grip] {
+  /* A drag across the pill must move it, not select its text. */
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.atlas-pill[data-hud-grip][data-visible="false"] {
+  pointer-events: none;
+}
+
+/* The mic inside the disc. Each state has its own shape (AtlasGlyph) and a colour on top of it: a green mic while it
+   waits for speech, cyan bars while it hears the person, dots while it thinks (they beat), an arrow while it acts, a
+   red mark after an error, a plain dot while the microphone is closed, amber when it is blocked, paused or waits for a yes.
+   The beat is a JS-toggled data-pulse (no CSS animation, see usePulse.ts); CSS only transitions between the two. */
+.atlas-hud-mic {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  color: #aab0bd;
+  transition:
+    opacity 400ms var(--ease),
+    transform 400ms var(--ease);
+}
+
+.atlas-hud-mic[data-activity="listening"] {
+  color: var(--green, #34d399);
+}
+
+.atlas-hud-mic[data-activity="hearing"] {
+  color: #fff;
+  transform: scale(1.35);
+}
+
+.atlas-pill:has(.atlas-hud-mic[data-activity="hearing"]) {
+  background: var(--cy, #5b8cff);
+}
+
+.atlas-hud-mic[data-activity="thinking"],
+.atlas-hud-mic[data-activity="acting"] {
+  color: #9db8ff;
+}
+
+.atlas-hud-mic[data-activity="waiting"],
+.atlas-hud-mic[data-activity="paused"],
+.atlas-hud-mic[data-activity="blocked"] {
+  color: var(--amber, #fbbf24);
+}
+
+.atlas-hud-mic[data-activity="error"] {
+  color: #ff8a8a;
+}
+
+.atlas-hud-mic[data-pulse="low"][data-activity="thinking"] {
+  opacity: 0.5;
+}
+
+.atlas-hud-mic[data-pulse="high"][data-activity="hearing"] {
+  transform: scale(1.15);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .atlas-hud-mic[data-activity] {
+    transform: none;
+    opacity: 1;
+  }
+}
+
+/* The mic is open while another shape is shown: a small mic on the lower right edge of the disc. */
+.atlas-hud-live {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  color: #0e1018;
+  background: var(--green, #34d399);
+  border: 1px solid #0e1018;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+/* The target outline: a click-through box on a window that covers the screen. */
+.atlas-highlight {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.atlas-highlight-box {
+  position: absolute;
+  box-sizing: border-box;
+  pointer-events: none;
+  border: 2px solid var(--cy);
+  border-radius: 6px;
+  box-shadow:
+    0 0 0 1px rgb(0 0 0 / 0.45),
+    0 0 14px 2px rgb(var(--accent-rgb) / 0.55);
+}
+
+/* -- Scene: answer cards and the speech bubble ------------------------------------------------------------ */
+/* The pointer and the marks are in pointer.css. One-shot transitions and keyframes only (a card fading in); nothing runs
+   while idle. The panel is click-through, so every element here takes pointer-events: none. */
+
+.atlas-scene,
+.atlas-answers {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* Answer cards: a speech bubble, readable on any background. */
+.atlas-answer {
+  position: absolute;
+  box-sizing: border-box;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgb(18 20 28 / 0.94);
+  border: 1px solid rgb(255 255 255 / 0.16);
+  color: #f3f4f7;
+  font: 500 14px/1.45 var(--font-ui, -apple-system, sans-serif);
+  box-shadow: 0 10px 34px rgb(0 0 0 / 0.4);
+  pointer-events: none;
+}
+
+.atlas-answer p {
+  margin: 0 0 6px;
+}
+
+.atlas-answer p:last-child,
+.atlas-answer ul:last-child,
+.atlas-answer ol:last-child {
+  margin-bottom: 0;
+}
+
+.atlas-answer ul,
+.atlas-answer ol {
+  margin: 0 0 6px;
+  padding-left: 20px;
+}
+
+.atlas-answer strong {
+  font-weight: 700;
+  color: #fff;
+}
+
+.atlas-answer code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgb(255 255 255 / 0.12);
+  font: 12.5px/1.4 ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+.atlas-answer-arrow {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  background: rgb(18 20 28 / 0.94);
+  transform: rotate(45deg);
+}
+
+.atlas-answer-arrow--top {
+  top: 0;
+  border-left: 1px solid rgb(255 255 255 / 0.16);
+  border-top: 1px solid rgb(255 255 255 / 0.16);
+}
+
+.atlas-answer-arrow--bottom {
+  top: 100%;
+  margin-top: -6px;
+  border-right: 1px solid rgb(255 255 255 / 0.16);
+  border-bottom: 1px solid rgb(255 255 255 / 0.16);
+}
+
+.atlas-answer-arrow--left {
+  left: 0;
+  border-left: 1px solid rgb(255 255 255 / 0.16);
+  border-bottom: 1px solid rgb(255 255 255 / 0.16);
+}
+
+.atlas-answer-arrow--right {
+  left: 100%;
+  margin-left: -6px;
+  border-right: 1px solid rgb(255 255 255 / 0.16);
+  border-top: 1px solid rgb(255 255 255 / 0.16);
+}
+
+/* The speech bubble at the AI cursor: everything Atlas says, the live status, what it heard and
+   the confirm question. A dark card like the answer cards, with a small tail on the edge that faces the cursor. Left
+   and top glide, so the bubble follows the cursor's flight; the box is click-through like the rest of the scene. */
+.atlas-bubble {
+  position: absolute;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  /* As wide as its words, whatever room is left of or right of it: its place is worked out from its measured size. */
+  width: max-content;
+  max-width: 340px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: rgb(18 20 28 / 0.96);
+  border: 1px solid rgb(255 255 255 / 0.24);
+  color: #f3f4f7;
+  font: 500 13.5px/1.4 var(--font-ui, -apple-system, sans-serif);
+  box-shadow: 0 8px 28px rgb(0 0 0 / 0.38);
+  pointer-events: none;
+  transition:
+    left 200ms var(--ease, ease-out),
+    top 200ms var(--ease, ease-out);
+  animation: atlas-bubble-in 160ms var(--ease, ease-out);
+}
+
+@keyframes atlas-bubble-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .atlas-bubble {
+    animation: none;
+    transition: none;
+  }
+}
+
+/* A shape that says what kind of line it is, then its words. */
+.atlas-bubble-line {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.atlas-bubble-line > .atlas-glyph {
+  flex: none;
+  margin-top: 3px;
+  color: #9db8ff;
+}
+
+.atlas-bubble-line:has([data-kind="error"]) > .atlas-glyph,
+.atlas-bubble-line:has([data-outcome="fail"]) > .atlas-glyph,
+.atlas-bubble-line:has(.atlas-bubble-confirm) > .atlas-glyph {
+  color: var(--amber, #fbbf24);
+}
+
+.atlas-bubble-line:has([data-outcome="ok"]) > .atlas-glyph {
+  color: #5fe0a6;
+}
+
+.atlas-bubble-line:has(.atlas-bubble-heard) > .atlas-glyph {
+  color: rgb(243 244 247 / 0.7);
+}
+
+/* A row is at most three lines, then an ellipsis (the text is also cut to 140 characters before it gets here). */
+.atlas-bubble-row {
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+
+/* What Atlas says and asks is never cut by the line count: 140 characters of wide letters take more than three lines,
+   and the answer words come last. */
+.atlas-bubble-say,
+.atlas-bubble-confirm {
+  -webkit-line-clamp: none;
+  line-clamp: none;
+}
+
+.atlas-bubble-say,
+.atlas-bubble-outcome {
+  font-size: 14px;
+  font-weight: 600;
+  color: #fff;
+}
+
+.atlas-bubble-say[data-kind="ask"] {
+  color: #9db8ff;
+}
+
+.atlas-bubble-say[data-kind="error"] {
+  color: var(--amber, #fbbf24);
+}
+
+.atlas-bubble-status {
+  font-size: 13px;
+  color: rgb(243 244 247 / 0.9);
+}
+
+.atlas-bubble-stop {
+  padding-left: 22px;
+  font-size: 11.5px;
+  color: rgb(243 244 247 / 0.66);
+}
+
+.atlas-bubble-heard {
+  font-size: 12.5px;
+  font-style: italic;
+  color: rgb(243 244 247 / 0.76);
+}
+
+.atlas-bubble-confirm {
+  font-weight: 600;
+  color: #fff;
+}
+
+/* Seconds left to answer: small, beside the question (not in its row: the question is read out once). */
+.atlas-bubble-countdown {
+  margin-top: 2px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  color: rgb(243 244 247 / 0.6);
+}
+
+.atlas-bubble-hint {
+  font-weight: 500;
+  color: #9db8ff;
+}
+
+/* The tail: a square turned 45 degrees, half of it hidden behind the card, centred on the edge facing the cursor. */
+.atlas-bubble-tail {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  background: rgb(18 20 28 / 0.96);
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+
+.atlas-bubble-tail--top {
+  top: 0;
+  border-left: 1px solid rgb(255 255 255 / 0.24);
+  border-top: 1px solid rgb(255 255 255 / 0.24);
+}
+
+.atlas-bubble-tail--bottom {
+  top: 100%;
+  border-right: 1px solid rgb(255 255 255 / 0.24);
+  border-bottom: 1px solid rgb(255 255 255 / 0.24);
+}
+
+.atlas-bubble-tail--left {
+  left: 0;
+  border-left: 1px solid rgb(255 255 255 / 0.24);
+  border-bottom: 1px solid rgb(255 255 255 / 0.24);
+}
+
+.atlas-bubble-tail--right {
+  left: 100%;
+  border-right: 1px solid rgb(255 255 255 / 0.24);
+  border-top: 1px solid rgb(255 255 255 / 0.24);
+}

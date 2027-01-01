@@ -1,0 +1,10 @@
+# What the small model needs, and nothing else. The lock with all versions and fingerprints is made from it with
+#   MACOSX_DEPLOYMENT_TARGET=15.0 uv pip compile --no-config --generate-hashes --only-binary :all: --no-annotate \
+#     --no-header --python-version 3.12 --python-platform aarch64-apple-darwin \
+#     --default-index https://pypi.org/simple requirements.in -o requirements.lock
+# in this folder. Versions that are in the lock already stay, unless --upgrade is given.
+mlx==0.33.0
+mlx-lm==0.32.2
+transformers==5.27.1
+tokenizers==0.23.3
+numpy==2.5.5

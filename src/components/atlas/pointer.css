@@ -1,0 +1,297 @@
+/* Atlas' pointer (AtlasCursor) and the marks the planner draws (AtlasInk). What each part means is in AtlasCursor.tsx.
+   They lie on whatever is on the person's screen, so their colours are fixed, not those of the Mac's appearance: the
+   blue of the mark (styles/mark.css), and its ball a little lighter, so that it is a ball on black too. Blue in a white
+   edge in a soft shadow: one of the three stands out on any background. Everything moves once and comes to rest, and all
+   of it lets clicks through. */
+:root {
+  --pointer: #3f74f2;
+  --pointer-ball: #1a45ad;
+  --plate: rgb(17 21 33 / 0.97);
+  --plate-line: rgb(255 255 255 / 0.18);
+}
+
+.atlas-cursor-layer,
+.atlas-ink {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* -- The pointer ------------------------------------------------------------------------------------------------- */
+
+/* A box without a size at the point itself; the drawing hangs from it. */
+.atlas-cursor,
+.atlas-cursor-spot {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.atlas-cursor {
+  opacity: 0;
+  /* It draws back into its tip as it leaves. The tip itself stays where it is. */
+  transition: opacity 200ms ease-in;
+}
+
+.atlas-cursor[data-visible="true"] {
+  opacity: 1;
+  transition-duration: 60ms;
+}
+
+.atlas-cursor-body {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+  scale: 0.4;
+  transform-origin: 0 0;
+  transition: scale 200ms ease-in;
+  filter: drop-shadow(0 0 0.6px rgb(10 16 34 / 0.55)) drop-shadow(0 2px 3px rgb(10 16 34 / 0.32));
+}
+
+.atlas-cursor[data-visible="true"] .atlas-cursor-body {
+  scale: 1;
+  transition-duration: 0ms;
+}
+
+/* The white edge lies outside the blue, so the blue begins exactly at the point. */
+.atlas-cursor-body path,
+.atlas-cursor-body circle {
+  stroke: #fff;
+  stroke-width: 2.8;
+  stroke-linejoin: round;
+  paint-order: stroke;
+}
+
+.atlas-cursor-body path {
+  fill: var(--pointer);
+}
+
+/* The ball. It settles a little past its place and back, as a thing with weight does. */
+.atlas-cursor-body circle {
+  fill: var(--pointer-ball);
+  transition: transform 260ms cubic-bezier(0.3, 1.5, 0.5, 1);
+}
+
+.atlas-cursor-body circle[data-ball="back"] {
+  transform: translate(var(--back, 0, 0));
+}
+
+.atlas-cursor-body circle[data-ball="pressed"] {
+  transform: translate(-3.2px, -3.2px);
+  transition: transform 70ms ease-out;
+}
+
+.atlas-cursor-body circle[data-ball="left"] {
+  transform: translate(-4.3px, 2.2px);
+}
+
+.atlas-cursor-body circle[data-ball="right"] {
+  transform: translate(2.2px, -4.3px);
+}
+
+.atlas-cursor-body circle[data-ball="left"],
+.atlas-cursor-body circle[data-ball="right"] {
+  transition: transform 420ms cubic-bezier(0.45, 0, 0.3, 1);
+}
+
+/* The ring at the point of action. It is there at once and only goes softly. */
+.atlas-cursor-ring {
+  position: absolute;
+  left: -24px;
+  top: -24px;
+  overflow: visible;
+}
+
+.atlas-cursor-ring circle {
+  fill: none;
+}
+
+.atlas-cursor-ring-edge {
+  stroke: rgb(255 255 255 / 0.92);
+  stroke-width: 4.6;
+}
+
+.atlas-cursor-ring-line {
+  stroke: var(--pointer);
+  stroke-width: 2;
+}
+
+.atlas-cursor-ring[data-ring="press"] .atlas-cursor-ring-line,
+.atlas-cursor-ring[data-ring="held"] .atlas-cursor-ring-line {
+  fill: rgb(63 116 242 / 0.5);
+  stroke-width: 2.6;
+}
+
+.atlas-cursor-ring[data-ring="off"] {
+  opacity: 0;
+  transition: opacity 260ms ease-out;
+}
+
+/* The line to the goal, or from where something was picked up. Its left end is at (0, 0) of the element. */
+.atlas-cursor-line {
+  position: absolute;
+  left: 0;
+  top: -1px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--pointer);
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.8);
+  transform-origin: 0 1px;
+  pointer-events: none;
+}
+
+.atlas-cursor-line[data-on="false"] {
+  opacity: 0;
+}
+
+.atlas-cursor-line[data-kind="ahead"] {
+  opacity: 0.7;
+}
+
+.atlas-cursor-line[data-kind="pulled"] {
+  top: -2px;
+  height: 4px;
+  border-radius: 2px;
+  transform-origin: 0 2px;
+}
+
+.atlas-cursor-line[data-kind][data-on="false"] {
+  opacity: 0;
+}
+
+.atlas-cursor-line[data-kind="pulled"][data-on="false"] {
+  transition: opacity 260ms ease-out;
+}
+
+/* The name of what is pointed at. Its place is known to AtlasScene (CHIP), which keeps the speech bubble off it. */
+.atlas-cursor-chip {
+  position: absolute;
+  left: 20px;
+  top: 22px;
+  max-width: 260px;
+  padding: 4px 11px;
+  border: 1px solid var(--plate-line);
+  border-radius: 8px;
+  background: var(--plate);
+  color: #fff;
+  font: 600 13px/18px var(--font-ui, -apple-system, sans-serif);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 2px 8px rgb(10 16 34 / 0.3);
+}
+
+/* -- Marks ------------------------------------------------------------------------------------------------------- */
+
+.atlas-ink-svg {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.atlas-ink-mark,
+.atlas-ink-leader {
+  filter: drop-shadow(0 1px 2px rgb(10 16 34 / 0.35));
+}
+
+/* Marks are drawn in: the stroke runs from nothing to its full length (pathLength is 1). */
+.atlas-ink-mark path,
+.atlas-ink-mark rect,
+.atlas-ink-mark ellipse {
+  stroke-dasharray: 1 1.01;
+  stroke-dashoffset: 1.01;
+  opacity: 0;
+  transition:
+    stroke-dashoffset 320ms var(--ease, ease-out),
+    opacity 120ms linear;
+}
+
+.atlas-ink-mark[data-drawn="true"] path,
+.atlas-ink-mark[data-drawn="true"] rect,
+.atlas-ink-mark[data-drawn="true"] ellipse {
+  stroke-dashoffset: 0;
+  opacity: 1;
+}
+
+/* A label: the pointer's ball in the colour of the mark, then the words (estimateLabelSize knows these sizes). When it
+   has to make room it glides, so that the eye keeps hold of it. */
+.atlas-ink-label {
+  position: absolute;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  box-sizing: border-box;
+  max-width: 340px;
+  width: max-content;
+  padding: 6px 12px 6px 11px;
+  border: 1px solid var(--plate-line);
+  border-radius: 10px;
+  background: var(--plate);
+  color: #fff;
+  font: 600 17px/22px var(--font-ui, -apple-system, sans-serif);
+  box-shadow: 0 3px 12px rgb(10 16 34 / 0.32);
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  transition:
+    left 240ms var(--ease, ease-out),
+    top 240ms var(--ease, ease-out);
+}
+
+.atlas-ink-ball {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  margin-top: 7px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px #fff;
+}
+
+/* A note: a text box the user asked for ("write X on the screen"); its size and text size come from the event,
+   and moving or resizing it glides. A column, so that the text can be in the middle or at the bottom; the box grows
+   with a text taller than it. */
+.atlas-ink-note {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  padding: 0.5em 0.75em;
+  border: 2px solid var(--pointer);
+  border-radius: 12px;
+  background: var(--plate);
+  color: #fff;
+  font-family: var(--font-ui, -apple-system, sans-serif);
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  box-shadow: 0 4px 18px rgb(10 16 34 / 0.34);
+  pointer-events: none;
+  animation: atlas-note-in 220ms var(--ease, ease-out);
+  transition:
+    left 260ms var(--ease, ease-out),
+    top 260ms var(--ease, ease-out),
+    width 260ms var(--ease, ease-out),
+    min-height 260ms var(--ease, ease-out),
+    font-size 260ms var(--ease, ease-out);
+}
+
+@keyframes atlas-note-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .atlas-cursor-layer *,
+  .atlas-ink * {
+    animation: none !important;
+    transition: none !important;
+  }
+}

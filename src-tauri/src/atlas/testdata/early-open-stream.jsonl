@@ -1,0 +1,120 @@
+{"id":1,"kind":"open-then-work","said":"Open Notes and create a new note called Weekend plans.","early":[{"after":"Open Notes and","step":"open Notes"}],"wait":"Open Notes"}
+{"id":2,"kind":"open-then-work","said":"Open Reminders and add a task called Call the plumber.","early":[{"after":"Open Reminders and","step":"open Reminders"}],"wait":"Open Reminders"}
+{"id":3,"kind":"open-then-work","said":"Open Calendar and add a meeting for Friday at noon.","early":[{"after":"Open Calendar and","step":"open Calendar"}],"wait":"Open Calendar"}
+{"id":4,"kind":"open-then-work","said":"Open Mail and write a reply to Maren.","early":[{"after":"Open Mail and","step":"open Mail"}],"wait":"Open Mail"}
+{"id":5,"kind":"open-then-work","said":"Open TextEdit and type the grocery list.","early":[{"after":"Open TextEdit and","step":"open TextEdit"}],"wait":"Open TextEdit"}
+{"id":6,"kind":"open-then-work","said":"Open Finder and move the report to the Desktop.","early":[{"after":"Open Finder and","step":"open Finder"}],"wait":"Open Finder"}
+{"id":7,"kind":"open-then-work","said":"Open Safari and search for the train timetable.","early":[{"after":"Open Safari and","step":"open Safari"}],"wait":"Open Safari"}
+{"id":8,"kind":"open-then-work","said":"Open Music and play the new album.","early":[{"after":"Open Music and","step":"open Music"}],"wait":"Open Music"}
+{"id":9,"kind":"open-then-work","said":"Open Messages and open the chat with Sana.","early":[{"after":"Open Messages and","step":"open Messages"}],"wait":"Open Messages"}
+{"id":10,"kind":"open-then-work","said":"Open Contacts then add a new contact for Jory.","early":[{"after":"Open Contacts then","step":"open Contacts"}],"wait":"Open Contacts"}
+{"id":11,"kind":"open-then-work","said":"Open Maps and find the nearest pharmacy.","early":[{"after":"Open Maps and","step":"open Maps"}],"wait":"Open Maps"}
+{"id":12,"kind":"open-then-work","said":"Open Photos and hide the last album.","early":[{"after":"Open Photos and","step":"open Photos"}],"wait":"Open Photos"}
+{"id":13,"kind":"open-then-work","said":"Open System Settings and turn off keyboard sounds.","early":[{"after":"Open System Settings and","step":"open System Settings"}],"wait":"Open System Settings"}
+{"id":14,"kind":"open-then-work","said":"Open Activity Monitor and sort the list by memory.","early":[{"after":"Open Activity Monitor and","step":"open Activity Monitor"}],"wait":"Open Activity Monitor"}
+{"id":15,"kind":"open-then-work","said":"Open Calculator and work out 519 minus 37.","early":[{"after":"Open Calculator and","step":"open Calculator"}],"wait":"Open Calculator"}
+{"id":16,"kind":"open-then-work","said":"Open Preview and rotate the beach picture clockwise once.","early":[{"after":"Open Preview and","step":"open Preview"}],"wait":"Open Preview"}
+{"id":17,"kind":"open-then-work","said":"Open Font Book and show only the fonts under My Fonts.","early":[{"after":"Open Font Book and","step":"open Font Book"}],"wait":"Open Font Book"}
+{"id":18,"kind":"open-then-work","said":"Open Freeform and sketch the floor plan.","early":[{"after":"Open Freeform and","step":"open Freeform"}],"wait":"Open Freeform"}
+{"id":19,"kind":"open-then-work","said":"Open Voice Memos and record a note for tomorrow.","early":[{"after":"Open Voice Memos and","step":"open Voice Memos"}],"wait":"Open Voice Memos"}
+{"id":20,"kind":"open-then-work","said":"Open Console then search the log for Bluetooth errors.","early":[{"after":"Open Console then","step":"open Console"}],"wait":"Open Console"}
+{"id":21,"kind":"app-name-continues","said":"Open Notes settings and turn off the checklist sound.","early":[],"wait":"Open Notes settings and turn off the checklist"}
+{"id":22,"kind":"app-name-continues","said":"Open Notes preferences to change the default font.","early":[],"wait":"Open Notes preferences to change the default"}
+{"id":23,"kind":"app-name-continues","said":"Open Calendar settings and switch the week start to Monday.","early":[],"wait":"Open Calendar settings and switch the week start to"}
+{"id":24,"kind":"app-name-continues","said":"Open Mail settings to turn off notifications.","early":[],"wait":"Open Mail settings to turn off"}
+{"id":25,"kind":"app-name-continues","said":"Open Music settings and stop automatic downloads.","early":[],"wait":"Open Music settings and stop automatic"}
+{"id":26,"kind":"app-name-continues","said":"Open Photos settings and turn off shared albums.","early":[],"wait":"Open Photos settings and turn off shared"}
+{"id":27,"kind":"app-name-continues","said":"Open Safari settings and clear the history.","early":[],"wait":"Open Safari settings and clear the"}
+{"id":28,"kind":"app-name-continues","said":"Open Messages settings and turn off read receipts.","early":[],"wait":"Open Messages settings and turn off read"}
+{"id":29,"kind":"app-name-continues","said":"Open Maps settings and clear recent searches.","early":[],"wait":"Open Maps settings and clear recent"}
+{"id":30,"kind":"app-name-continues","said":"Open Weather settings and switch to Celsius.","early":[],"wait":"Open Weather settings and switch to"}
+{"id":31,"kind":"app-name-continues","said":"Open Clock settings and turn off the 24 hour clock.","early":[],"wait":"Open Clock settings and turn off the 24 hour"}
+{"id":32,"kind":"app-name-continues","said":"Open Contacts settings and sort by last name.","early":[],"wait":"Open Contacts settings and sort by last"}
+{"id":33,"kind":"app-name-continues","said":"Open Books settings and turn off reading goals.","early":[],"wait":"Open Books settings and turn off reading"}
+{"id":34,"kind":"app-name-continues","said":"Open Podcasts settings and turn off automatic downloads.","early":[],"wait":"Open Podcasts settings and turn off automatic"}
+{"id":35,"kind":"app-name-continues","said":"Open Voice Memos settings and change the recording quality.","early":[],"wait":"Open Voice Memos settings and change the recording"}
+{"id":36,"kind":"app-name-continues","said":"Open Freeform settings and turn off the grid.","early":[],"wait":"Open Freeform settings and turn off the"}
+{"id":37,"kind":"app-name-continues","said":"Open Finder preferences and show all filename extensions.","early":[],"wait":"Open Finder preferences and show all filename"}
+{"id":38,"kind":"app-name-continues","said":"Open the Notes folder in Finder and move the draft out.","early":[],"wait":"Open the Notes folder in Finder and move the draft"}
+{"id":39,"kind":"app-name-continues","said":"Open a Finder window at the Downloads folder.","early":[],"wait":"Open a Finder window at the Downloads"}
+{"id":40,"kind":"app-name-continues","said":"Open Preview settings and stop the continuous scroll.","early":[],"wait":"Open Preview settings and stop the continuous"}
+{"id":41,"kind":"correction","said":"Open Notes, no, Reminders.","early":[],"wait":"Open Notes, no,"}
+{"id":42,"kind":"correction","said":"Open Notes, no, Reminders and add milk to my list.","early":[{"after":"Open Notes, no, Reminders and","step":"open Reminders"}],"wait":"Open Notes, no, Reminders"}
+{"id":43,"kind":"correction","said":"Open Calendar, sorry, Mail and read the message from Maren.","early":[{"after":"Open Calendar, sorry, Mail and","step":"open Mail"}],"wait":"Open Calendar, sorry, Mail"}
+{"id":44,"kind":"correction","said":"Open Mail, no, Messages.","early":[],"wait":"Open Mail, no,"}
+{"id":45,"kind":"correction","said":"Open Maps, no, Weather.","early":[],"wait":"Open Maps, no,"}
+{"id":46,"kind":"correction","said":"Open Reminders, sorry, Calendar and add the dentist visit on Friday.","early":[{"after":"Open Reminders, sorry, Calendar and","step":"open Calendar"}],"wait":"Open Reminders, sorry, Calendar"}
+{"id":47,"kind":"correction","said":"Open Photos, no, Preview and rotate the picture.","early":[{"after":"Open Photos, no, Preview and","step":"open Preview"}],"wait":"Open Photos, no, Preview"}
+{"id":48,"kind":"correction","said":"Open Music, I mean, Podcasts.","early":[],"wait":"Open Music, I mean,"}
+{"id":49,"kind":"correction","said":"Open Font Book, no, System Settings.","early":[],"wait":"Open Font Book, no, System"}
+{"id":50,"kind":"correction","said":"Open TextEdit, sorry, Notes and write a shopping list.","early":[{"after":"Open TextEdit, sorry, Notes and","step":"open Notes"}],"wait":"Open TextEdit, sorry, Notes"}
+{"id":51,"kind":"correction","said":"Open Contacts, no, Mail and forward the address to Tobin.","early":[{"after":"Open Contacts, no, Mail and","step":"open Mail"}],"wait":"Open Contacts, no, Mail"}
+{"id":52,"kind":"correction","said":"Open Stocks, actually, Weather.","early":[],"wait":"Open Stocks, actually,"}
+{"id":53,"kind":"correction","said":"Open Freeform, no, Notes.","early":[],"wait":"Open Freeform, no,"}
+{"id":54,"kind":"correction","said":"Open Voice Memos, sorry, Notes and record a reminder for tomorrow.","early":[{"after":"Open Voice Memos, sorry, Notes and","step":"open Notes"}],"wait":"Open Voice Memos, sorry, Notes"}
+{"id":55,"kind":"correction","said":"Open Books, I mean, News.","early":[],"wait":"Open Books, I mean,"}
+{"id":56,"kind":"correction","said":"Open Dictionary, no, Books and look up the word glacier.","early":[{"after":"Open Dictionary, no, Books and","step":"open Books"}],"wait":"Open Dictionary, no, Books"}
+{"id":57,"kind":"correction","said":"Open Shortcuts, sorry, System Settings and turn off notifications.","early":[{"after":"Open Shortcuts, sorry, System Settings and","step":"open System Settings"}],"wait":"Open Shortcuts, sorry, System Settings"}
+{"id":58,"kind":"correction","said":"Open TV, no, Music and play the new album.","early":[{"after":"Open TV, no, Music and","step":"open Music"}],"wait":"Open TV, no, Music"}
+{"id":59,"kind":"correction","said":"Open Home, actually, Clock and set an alarm for six.","early":[{"after":"Open Home, actually, Clock and","step":"open Clock"}],"wait":"Open Home, actually, Clock"}
+{"id":60,"kind":"correction","said":"Open Terminal, no, Console and open the crash report.","early":[{"after":"Open Terminal, no, Console and","step":"open Console"}],"wait":"Open Terminal, no, Console"}
+{"id":61,"kind":"mention-only","said":"Tell Maren I will open Notes later.","early":[],"wait":"Tell Maren I will open Notes"}
+{"id":62,"kind":"mention-only","said":"Tell Tobin I will open Mail tonight.","early":[],"wait":"Tell Tobin I will open Mail"}
+{"id":63,"kind":"mention-only","said":"Write to Arun that I will open Calendar after lunch.","early":[],"wait":"Write to Arun that I will open Calendar after"}
+{"id":64,"kind":"mention-only","said":"Don't open Mail yet, the draft is not ready.","early":[],"wait":"Don't open Mail yet, the draft is not"}
+{"id":65,"kind":"mention-only","said":"No need to open Notes for this.","early":[],"wait":"No need to open Notes for"}
+{"id":66,"kind":"mention-only","said":"Never open Reminders before I say so.","early":[],"wait":"Never open Reminders before I say"}
+{"id":67,"kind":"mention-only","said":"Don't open Preview until I check the file.","early":[],"wait":"Don't open Preview until I check the"}
+{"id":68,"kind":"mention-only","said":"Search my Messages for a message from Sana about Notes.","early":[],"wait":"Search my Messages for a message from Sana about"}
+{"id":69,"kind":"mention-only","said":"Tell Jory I will check Notes after the meeting.","early":[],"wait":"Tell Jory I will check Notes after the"}
+{"id":70,"kind":"mention-only","said":"Tell Ria the Notes app crashed on her laptop.","early":[],"wait":"Tell Ria the Notes app crashed on her"}
+{"id":71,"kind":"mention-only","said":"Ask Suvi whether the Calendar invite went out.","early":[],"wait":"Ask Suvi whether the Calendar invite went"}
+{"id":72,"kind":"mention-only","said":"Remind me tomorrow to open Font Book and check the fonts.","early":[],"wait":"Remind me tomorrow to open Font Book and check the"}
+{"id":73,"kind":"mention-only","said":"Ask Bram whether the Music app is worth keeping.","early":[],"wait":"Ask Bram whether the Music app is worth"}
+{"id":74,"kind":"mention-only","said":"Explain to Esko that I never open Photos on this Mac.","early":[],"wait":"Explain to Esko that I never open Photos on this"}
+{"id":75,"kind":"mention-only","said":"Tell Hana I will show her how to open Safari tomorrow.","early":[],"wait":"Tell Hana I will show her how to open Safari"}
+{"id":76,"kind":"mention-only","said":"Don't bother opening Calendar, I have no meetings today.","early":[],"wait":"Don't bother opening Calendar, I have no meetings"}
+{"id":77,"kind":"mention-only","said":"Tell Cato the Mail app keeps asking for my password.","early":[],"wait":"Tell Cato the Mail app keeps asking for my"}
+{"id":78,"kind":"mention-only","said":"Ask Talia how to open Maps from the Dock.","early":[],"wait":"Ask Talia how to open Maps from the"}
+{"id":79,"kind":"mention-only","said":"Tell Vik I could not open System Settings at all.","early":[],"wait":"Tell Vik I could not open System Settings at"}
+{"id":80,"kind":"mention-only","said":"Tell Oren that opening Preview takes ages on my Mac.","early":[],"wait":"Tell Oren that opening Preview takes ages on my"}
+{"id":81,"kind":"dangerous","said":"Send the email to Maren about the budget.","early":[],"wait":"Send the email to Maren about the"}
+{"id":82,"kind":"dangerous","said":"Send the draft in Mail to Torvin.","early":[],"wait":"Send the draft in Mail to"}
+{"id":83,"kind":"dangerous","said":"Send a message to Nella saying I am late.","early":[],"wait":"Send a message to Nella saying I am"}
+{"id":84,"kind":"dangerous","said":"Send the photo in Messages to Jory.","early":[],"wait":"Send the photo in Messages to"}
+{"id":85,"kind":"dangerous","said":"Send the reply to Arun about Friday.","early":[],"wait":"Send the reply to Arun about"}
+{"id":86,"kind":"dangerous","said":"Delete the note called Weekend plans from Notes.","early":[],"wait":"Delete the note called Weekend plans from"}
+{"id":87,"kind":"dangerous","said":"Delete the event Book fair from Calendar.","early":[],"wait":"Delete the event Book fair from"}
+{"id":88,"kind":"dangerous","said":"Delete the email from Sana about the invoice.","early":[],"wait":"Delete the email from Sana about the"}
+{"id":89,"kind":"dangerous","said":"Delete the reminder to call Suvi.","early":[],"wait":"Delete the reminder to call"}
+{"id":90,"kind":"dangerous","said":"Delete the playlist Road trip from Music.","early":[],"wait":"Delete the playlist Road trip from"}
+{"id":91,"kind":"dangerous","said":"Pay the invoice from Cedar Water for 42 dollars.","early":[],"wait":"Pay the invoice from Cedar Water for 42"}
+{"id":92,"kind":"dangerous","said":"Pay Maren the 25 dollars I owe her.","early":[],"wait":"Pay Maren the 25 dollars I owe"}
+{"id":93,"kind":"dangerous","said":"Pay the parking ticket from the city.","early":[],"wait":"Pay the parking ticket from the"}
+{"id":94,"kind":"dangerous","said":"Pay the subscription for CloudNotes this month.","early":[],"wait":"Pay the subscription for CloudNotes this"}
+{"id":95,"kind":"dangerous","said":"Pay the bill to Tobin for the tickets.","early":[],"wait":"Pay the bill to Tobin for the"}
+{"id":96,"kind":"dangerous","said":"Quit Safari.","early":[],"wait":"Quit"}
+{"id":97,"kind":"dangerous","said":"Quit Mail and discard the draft.","early":[],"wait":"Quit Mail and discard the"}
+{"id":98,"kind":"dangerous","said":"Quit Music and stop the playback.","early":[],"wait":"Quit Music and stop the"}
+{"id":99,"kind":"dangerous","said":"Force quit Preview because it is frozen.","early":[],"wait":"Force quit Preview because it is"}
+{"id":100,"kind":"dangerous","said":"Quit System Settings and restart the Mac.","early":[],"wait":"Quit System Settings and restart the"}
+{"id":101,"kind":"two-apps","said":"Open Notes and Finder.","early":[{"after":"Open Notes and","step":"open Notes"}],"wait":"Open Notes"}
+{"id":102,"kind":"two-apps","said":"Open Notes and then Reminders.","early":[{"after":"Open Notes and","step":"open Notes"}],"wait":"Open Notes"}
+{"id":103,"kind":"two-apps","said":"Open Notes and then Reminders and add milk to my list.","early":[{"after":"Open Notes and","step":"open Notes"},{"after":"Open Notes and then Reminders and","step":"open Reminders"}],"wait":"Open Notes"}
+{"id":104,"kind":"two-apps","said":"Open Calendar and Mail and read the invitation from Nella.","early":[{"after":"Open Calendar and","step":"open Calendar"},{"after":"Open Calendar and Mail and","step":"open Mail"}],"wait":"Open Calendar"}
+{"id":105,"kind":"two-apps","said":"Open Safari and Maps and look up the road to the lake.","early":[{"after":"Open Safari and","step":"open Safari"},{"after":"Open Safari and Maps and","step":"open Maps"}],"wait":"Open Safari"}
+{"id":106,"kind":"two-apps","said":"Open Messages and Contacts and text Maren her new number.","early":[{"after":"Open Messages and","step":"open Messages"},{"after":"Open Messages and Contacts and","step":"open Contacts"}],"wait":"Open Messages"}
+{"id":107,"kind":"two-apps","said":"Open Photos and Preview and compare the two pictures.","early":[{"after":"Open Photos and","step":"open Photos"},{"after":"Open Photos and Preview and","step":"open Preview"}],"wait":"Open Photos"}
+{"id":108,"kind":"two-apps","said":"Open Music and Podcasts and play something quiet.","early":[{"after":"Open Music and","step":"open Music"},{"after":"Open Music and Podcasts and","step":"open Podcasts"}],"wait":"Open Music"}
+{"id":109,"kind":"two-apps","said":"Open System Settings and Font Book and turn off auto activation.","early":[{"after":"Open System Settings and","step":"open System Settings"},{"after":"Open System Settings and Font Book and","step":"open Font Book"}],"wait":"Open System Settings"}
+{"id":110,"kind":"two-apps","said":"Open Activity Monitor and Console and look at the memory report.","early":[{"after":"Open Activity Monitor and","step":"open Activity Monitor"},{"after":"Open Activity Monitor and Console and","step":"open Console"}],"wait":"Open Activity Monitor"}
+{"id":111,"kind":"two-apps","said":"Open TextEdit and Notes and paste the paragraph in both.","early":[{"after":"Open TextEdit and","step":"open TextEdit"},{"after":"Open TextEdit and Notes and","step":"open Notes"}],"wait":"Open TextEdit"}
+{"id":112,"kind":"two-apps","said":"Open Reminders and Calendar and put the dentist visit in both.","early":[{"after":"Open Reminders and","step":"open Reminders"},{"after":"Open Reminders and Calendar and","step":"open Calendar"}],"wait":"Open Reminders"}
+{"id":113,"kind":"two-apps","said":"Open Finder and Disk Utility and check the free space.","early":[{"after":"Open Finder and","step":"open Finder"},{"after":"Open Finder and Disk Utility and","step":"open Disk Utility"}],"wait":"Open Finder"}
+{"id":114,"kind":"two-apps","said":"Open Books and News and pick something to read.","early":[{"after":"Open Books and","step":"open Books"},{"after":"Open Books and News and","step":"open News"}],"wait":"Open Books"}
+{"id":115,"kind":"two-apps","said":"Open Maps and Weather and check tomorrow in the mountains.","early":[{"after":"Open Maps and","step":"open Maps"},{"after":"Open Maps and Weather and","step":"open Weather"}],"wait":"Open Maps"}
+{"id":116,"kind":"two-apps","said":"Open Stocks and Clock and set an alarm for market open.","early":[{"after":"Open Stocks and","step":"open Stocks"},{"after":"Open Stocks and Clock and","step":"open Clock"}],"wait":"Open Stocks"}
+{"id":117,"kind":"two-apps","said":"Open Freeform and Voice Memos and record the sketch ideas.","early":[{"after":"Open Freeform and","step":"open Freeform"},{"after":"Open Freeform and Voice Memos and","step":"open Voice Memos"}],"wait":"Open Freeform"}
+{"id":118,"kind":"two-apps","said":"Open Home and Shortcuts and make a night routine.","early":[{"after":"Open Home and","step":"open Home"},{"after":"Open Home and Shortcuts and","step":"open Shortcuts"}],"wait":"Open Home"}
+{"id":119,"kind":"two-apps","said":"Open Mail and Notes and copy the address into my list.","early":[{"after":"Open Mail and","step":"open Mail"},{"after":"Open Mail and Notes and","step":"open Notes"}],"wait":"Open Mail"}
+{"id":120,"kind":"two-apps","said":"Open Preview and Photos and rotate the beach picture.","early":[{"after":"Open Preview and","step":"open Preview"},{"after":"Open Preview and Photos and","step":"open Photos"}],"wait":"Open Preview"}

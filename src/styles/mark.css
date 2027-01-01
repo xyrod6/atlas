@@ -1,0 +1,23 @@
+/* The colour of the Atlas mark (ui/Mark.tsx), the one accent of the app, in the window and on the screen. */
+:root {
+  --mark: #3f74f2;
+  --mark-ball: #0f2f7d;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --mark: #6b96ff;
+    --mark-ball: #d3e0ff;
+  }
+}
+
+.mark path {
+  fill: var(--mark);
+  stroke: var(--mark);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.mark circle {
+  fill: var(--mark-ball);
+}

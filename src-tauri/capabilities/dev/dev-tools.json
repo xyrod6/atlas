@@ -1,0 +1,6 @@
+{
+  "identifier": "dev-tools",
+  "description": "Added only by a build with the feature dev-tools: the main window may send a typed request.",
+  "windows": ["main"],
+  "permissions": ["allow-atlas-command"]
+}

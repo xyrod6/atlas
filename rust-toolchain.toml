@@ -1,0 +1,4 @@
+[toolchain]
+# Pinned so that everyone gets the same format and lint results; a newer stable adds lints.
+channel = "1.95.0"
+components = ["rustfmt", "clippy"]

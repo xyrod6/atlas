@@ -1,0 +1,170 @@
+/* The look of the main window, light and dark as the Mac is set. Every pair of text and ground keeps a contrast of at
+   least 4.5 to 1. One accent: the blue of the Atlas mark (mark.css). */
+:root {
+  color-scheme: light dark;
+
+  --bg: #ffffff;
+  --side: #f0f2f5;
+  --raised: #f6f7f9;
+  --field: #ffffff;
+  --button: #ffffff;
+  --press: rgb(20 30 50 / 0.07);
+  --line: rgb(20 30 50 / 0.1);
+  --line-strong: rgb(20 30 50 / 0.2);
+  --field-line: #8b909a;
+
+  --text: #1a1d23;
+  --text-2: #565c67;
+
+  --accent: #2b5fdc;
+  --accent-text: #2656cc;
+  --accent-soft: #e8eefc;
+  --on-accent: #ffffff;
+
+  --good: #17703f;
+  --warn: #8a4b00;
+  --warn-soft: #fdf3e3;
+  --bad: #b3261e;
+  --bad-soft: #fcebea;
+
+  --key: #ffffff;
+  --key-edge: #c9ced8;
+  --key-side: #b4bac6;
+
+  --font: -apple-system, BlinkMacSystemFont, sans-serif;
+  --mono: ui-monospace, Menlo, monospace;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1b1d21;
+    --side: #24272c;
+    --raised: #24272c;
+    --field: #17191c;
+  --button: #33373f;
+    --press: rgb(255 255 255 / 0.08);
+    --line: rgb(255 255 255 / 0.09);
+    --line-strong: rgb(255 255 255 / 0.2);
+    --field-line: #767c88;
+
+    --text: #eceef2;
+    --text-2: #a9afba;
+
+    --accent: #3a69e0;
+    --accent-text: #93b2ff;
+    --accent-soft: #26324d;
+  
+    --good: #6fcf97;
+    --warn: #f0b45e;
+    --warn-soft: #362c1c;
+    --bad: #ff9188;
+    --bad-soft: #3c2422;
+
+    --key: #383c44;
+    --key-edge: #4c515b;
+    --key-side: #101114;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  height: 100%;
+}
+
+body {
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.5 var(--font);
+  -webkit-font-smoothing: antialiased;
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+h1,
+h2,
+p,
+ul,
+ol,
+figure {
+  margin: 0;
+  padding: 0;
+}
+
+ul,
+ol {
+  list-style: none;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+strong {
+  font-weight: 600;
+}
+
+:focus {
+  outline: none;
+}
+
+:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--accent) 60%, transparent);
+  outline-offset: 2px;
+}
+
+h1:focus-visible {
+  outline: none;
+}
+
+.muted {
+  color: var(--text-2);
+}
+
+.small {
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.nowrap {
+  white-space: nowrap;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.icon {
+  flex: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}

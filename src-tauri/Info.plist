@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- macOS has no text of ours in its Accessibility question; the setup window explains it. -->
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Atlas looks at the screen while it works on a request, to find what it has to click. The picture goes only to the planner you chose.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Atlas listens when you press its shortcut or, if you choose so, all the time it is on. What you say becomes text on this Mac; the sound is not stored and not sent anywhere.</string>
+</dict>
+</plist>
