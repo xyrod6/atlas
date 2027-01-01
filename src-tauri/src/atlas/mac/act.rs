@@ -50,6 +50,7 @@ use crate::atlas::mac::ax::{
 };
 use crate::atlas::model::{AppRef, DeskEvent, Node, NodeId, Rect, Snapshot, SnapshotId};
 use crate::atlas::refs::identity_of;
+use crate::atlas::trigger::Seen;
 use crate::atlas::walk::{
     find_again, inside_web_area, position_among, short_action, AppKind, AxNodeSource, RawAttrs,
     ReadErr, WalkBudget,
@@ -64,6 +65,8 @@ const FIELD_READ: Duration = Duration::from_millis(600);
 /// Messaging timeout for every element the actuator talks to. The walker leaves a deadline-sized
 /// timeout (down to 1 ms) on the elements it read, so each call site sets this first.
 const ACT_TIMEOUT_SECS: f32 = 1.0;
+/// For a control that a trigger looks at many times a second.
+const LOOK_TIMEOUT: Duration = Duration::from_millis(100);
 /// Deadline for one live attribute read.
 const READ_TIMEOUT: Duration = Duration::from_millis(250);
 /// The press-container check of a group reads at most this many children, each with this timeout.
@@ -149,6 +152,12 @@ impl MacAct {
     ) -> MacAct {
         self.events = Arc::new(events);
         self
+    }
+
+    /// The element `n` as it is now, in one message to the app. `None`: it is gone or gives no answer in time.
+    pub fn look(&self, n: NodeId) -> Option<Seen> {
+        self.ax
+            .seen(self.element(n)?, Instant::now() + LOOK_TIMEOUT)
     }
 
     /// What a field shows after the last act, if that was told.

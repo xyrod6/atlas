@@ -27,6 +27,7 @@ use objc2_core_foundation::{
 
 use crate::atlas::actuate::FrontPage;
 use crate::atlas::model::{Rect, Snapshot};
+use crate::atlas::trigger::Seen;
 use crate::atlas::walk::{
     action_names_from_items, attr_attempt_from_codes, classify_app, enable_outcome,
     poll_after_attempt, secure_role_decision, secure_with_one_retry, walk, walk_in_time,
@@ -73,6 +74,8 @@ pub struct AxElement(pub(crate) CFRetained<AXUIElement>);
 /// The real `AxNodeSource`: batch attribute reads with a per-call messaging timeout.
 pub struct MacAx {
     batch: CFRetained<CFArray<CFString>>,
+    /// What a trigger looks at (`MacAx::seen`).
+    seen: CFRetained<CFArray<CFString>>,
     children: CFRetained<CFString>,
     rows: CFRetained<CFString>,
     visible_rows: CFRetained<CFString>,
@@ -115,6 +118,10 @@ impl MacAx {
             BATCH_ATTRS.iter().map(|n| CFString::from_str(n)).collect();
         MacAx {
             batch: CFArray::from_retained_objects(&names),
+            seen: CFArray::from_retained_objects(
+                &["AXRole", "AXTitle", "AXDescription", "AXValue", "AXEnabled"]
+                    .map(CFString::from_static_str),
+            ),
             children: CFString::from_str("AXChildren"),
             rows: CFString::from_str("AXRows"),
             visible_rows: CFString::from_str("AXVisibleRows"),
@@ -145,6 +152,45 @@ pub(super) fn map_err(e: AXError) -> ReadErr {
         AXError::APIDisabled => ReadErr::Denied,
         other => ReadErr::Other(other.0),
     }
+}
+
+impl MacAx {
+    /// What a control shows now. `None`: it is gone, or did not answer until `deadline`.
+    pub(super) fn seen(&self, el: &AxElement, deadline: Instant) -> Option<Seen> {
+        set_timeout(&el.0, deadline);
+        let slots = batch_of(&el.0, &self.seen).ok()?;
+        // An element without a role is a dead one.
+        text(&slots[0])?;
+        Some(Seen {
+            title: text(&slots[1]).unwrap_or_default(),
+            desc: text(&slots[2]).unwrap_or_default(),
+            value: text(&slots[3]),
+            enabled: matches!(slots[4], Val::Bool(_)).then(|| flag(&slots[4])),
+        })
+    }
+}
+
+/// The values of the attributes `names`, in their order.
+fn batch_of(el: &AXUIElement, names: &CFArray<CFString>) -> Result<Vec<Val>, ReadErr> {
+    let mut out: *const CFArray = ptr::null();
+    // SAFETY: `el` and the attribute array are live; `out` is a valid out-pointer.
+    let err = unsafe {
+        el.copy_multiple_attribute_values(
+            names.as_ref(),
+            AXCopyMultipleAttributeOptions::empty(),
+            NonNull::from(&mut out),
+        )
+    };
+    if err != AXError::Success {
+        return Err(map_err(err));
+    }
+    // SAFETY: `copy_multiple_attribute_values` returned `Success`, so `out` is an owned `CFArray` or null.
+    let arr = unsafe { take(out) }.ok_or(ReadErr::Unsupported)?;
+    // SAFETY: the batch result holds one CF object per requested attribute.
+    let arr = unsafe { CFRetained::cast_unchecked::<CFArray<CFType>>(arr) };
+    Ok((0..names.len())
+        .map(|i| arr.get(i).map_or(Val::Other, |v| decode(&v)))
+        .collect())
 }
 
 /// Takes ownership of a `Copy*` out-parameter (+1 retained by the callee).
@@ -399,25 +445,7 @@ impl AxNodeSource for MacAx {
 
     fn read(&self, el: &AxElement, deadline: Instant) -> Result<RawAttrs, ReadErr> {
         set_timeout(&el.0, deadline);
-        let mut out: *const CFArray = ptr::null();
-        // SAFETY: `el.0` and the attribute array are live; `out` is a valid out-pointer.
-        let err = unsafe {
-            el.0.copy_multiple_attribute_values(
-                self.batch.as_ref(),
-                AXCopyMultipleAttributeOptions::empty(),
-                NonNull::from(&mut out),
-            )
-        };
-        if err != AXError::Success {
-            return Err(map_err(err));
-        }
-        // SAFETY: `copy_multiple_attribute_values` returned `Success`, so `out` is an owned `CFArray` or null.
-        let arr = unsafe { take(out) }.ok_or(ReadErr::Unsupported)?;
-        // SAFETY: the batch result holds one CF object per requested attribute.
-        let arr = unsafe { CFRetained::cast_unchecked::<CFArray<CFType>>(arr) };
-        let slots: Vec<Val> = (0..BATCH_ATTRS.len())
-            .map(|i| arr.get(i).map_or(Val::Other, |v| decode(&v)))
-            .collect();
+        let slots = batch_of(&el.0, &self.batch)?;
 
         // A failed role slot says why the element cannot be read; any other failure is a
         // missing attribute.

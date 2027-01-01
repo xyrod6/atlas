@@ -2882,6 +2882,85 @@ fn a_key_left_down_comes_up_when_the_turn_ends_and_when_anything_ends_the_task()
     assert!(!rig.desk.held.load(Ordering::SeqCst), "a refusal");
 }
 
+fn when_reply_is(rig: &mut Rig, words: &str, epoch: Epoch) -> Input {
+    use crate::atlas::trigger::{On, Step, Test, Trigger};
+    let snap = lock(&rig.planner_started).last().unwrap().snapshot.clone();
+    let reply = snap.nodes.iter().find(|n| n.title == "Reply").unwrap().id;
+    Input::Trigger {
+        epoch,
+        trigger: Box::new(Trigger {
+            what: "when Reply".to_string(),
+            on: On::Control(crate::atlas::actuate::anchor_of(&snap, reply)),
+            test: Test::Is(words.to_string()),
+            within_ms: 10_000,
+            steps: vec![Step::PressIt],
+            otherwise: vec![],
+        }),
+    }
+}
+
+#[test]
+fn a_trigger_is_looked_at_in_every_pass_and_acts_in_the_pass_that_finds_it_true() {
+    let env = Env::new();
+    let mut desk = FakeDeskPort::new(&env.clock);
+    let mut looks = 0;
+    desk.before_look = Some(Box::new(move |d| {
+        looks += 1;
+        if looks == 3 {
+            let id = d.id_of("Reply");
+            d.nodes[id.0 as usize].title = "Go".to_string();
+        }
+    }));
+    let mut rig = Rig::with(env, desk, SharedPlanner::new(), allowing_mail()).with_mail_in_front();
+    rig.text("have a look at what is new here");
+    let epoch = lock(&rig.planner_started).last().unwrap().epoch;
+    let set = when_reply_is(&mut rig, "Go", epoch);
+    rig.send(set);
+    rig.send(Input::PlannerReplan { epoch });
+    let readings = rig.desk.snapshot_count();
+    for pass in 1..=3 {
+        assert_eq!(rig.desk.perform_count(), 0, "{pass}");
+        let now = rig.env.now();
+        rig.exec.watch(now);
+    }
+    assert_eq!(rig.desk.perform_count(), 1, "{:?}", rig.ui.all());
+    // The window is read again only for the next turn, which begins now.
+    assert_eq!(rig.desk.snapshot_count(), readings + 1);
+    assert_eq!(lock(&rig.planner_started).len(), 2);
+    let now = rig.env.now();
+    rig.exec.watch(now);
+    assert_eq!(rig.desk.perform_count(), 1);
+}
+
+#[test]
+fn a_key_stays_down_while_a_trigger_stands() {
+    let mut rig = Rig::new(allowing_mail()).with_mail_in_front();
+    rig.text("have a look at what is new here");
+    let epoch = lock(&rig.planner_started).last().unwrap().epoch;
+    rig.send(Input::Action {
+        action: ResolvedAction {
+            action: Action::Key(KeyCombo {
+                key: "right".into(),
+                hold: Hold::Open,
+                ..Default::default()
+            }),
+            target: None,
+            ..press(0)
+        },
+        snap: SnapshotId(0),
+        anchor: None,
+        epoch,
+    });
+    let set = when_reply_is(&mut rig, "Go", epoch);
+    rig.send(set);
+    rig.send(Input::PlannerReplan { epoch });
+    assert!(rig.desk.held.load(Ordering::SeqCst));
+    rig.env.clock.advance(10_001);
+    let now = rig.env.now();
+    rig.exec.watch(now);
+    assert!(!rig.desk.held.load(Ordering::SeqCst), "the turn is over");
+}
+
 #[test]
 fn a_menu_is_closed_through_its_snapshot_unless_the_task_is_stopped() {
     let close = |epoch| Effect::CloseMenu {

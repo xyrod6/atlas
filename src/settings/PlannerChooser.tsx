@@ -1,6 +1,6 @@
 import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useAtlas, useProbe } from "../app/data";
-import { CLI_OF, LOCAL_SERVERS, modelName, plannerKind, plannerModel, plannerProblem, plannerReady, tooNew, type PlannerKind } from "../app/planner";
+import { CLAUDE_RECOMMENDED, CLI_OF, LOCAL_SERVERS, modelName, plannerKind, plannerModel, plannerProblem, plannerReady, tooNew, type PlannerKind } from "../app/planner";
 import { plannerChoose, plannerTest, providerKeyClear, providerKeySet, providerSet, type Cli, type PlannerTest, type Preset } from "../lib/appIpc";
 import type { LinkName } from "../lib/links";
 import { CopyLine, ExternalLink, Notice, Segmented } from "../ui/controls";
@@ -287,7 +287,7 @@ export default function PlannerChooser({ settings }: { settings?: boolean }) {
     setPicked(kind);
     setError(null);
     if (kind === current) return;
-    const value = { claude: "claude:sonnet", chatgpt: "chatgpt:default", none: "none", api: null, local: null }[kind];
+    const value = { claude: CLAUDE_RECOMMENDED, chatgpt: "chatgpt:default", none: "none", api: null, local: null }[kind];
     if (value === null) return;
     const r = await plannerChoose(value);
     if (r.ok) setPlanner(r.value);

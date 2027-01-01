@@ -17,6 +17,7 @@
 //!         | "move" mark num num | "resize" mark num num ["size" num] | "edit" mark jstr | "delete" mark
 //!         | "style" mark 1*style      (circle, box, arrow, label, note and draw may end in *style too, any order)
 //!         | "screenshot" ["screen" | "window" | region]   (saved to the Desktop and the clipboard)
+//!         | "when" cond ["within" seconds] ":" steps ["else" ":" steps]   (`plan/line/when.rs`)
 //!         | "then" "click" jstr       (for the next screen, with every line after it)
 //!         | "ask" jstr | "say" jstr | "done" [jstr] | "fail" jstr
 //! target  = ref / num num            (a numbered element, or SCREENSHOT PIXELS)
@@ -59,6 +60,9 @@
 
 use serde_json::de::Deserializer;
 
+mod when;
+pub use when::{Do, When, Who};
+
 use crate::atlas::action::{Hold, KeyCombo, Mods, MouseButton, Release};
 use crate::atlas::runtime::{InkAlign, InkColor, InkValign};
 
@@ -89,7 +93,7 @@ const MAX_NAME: usize = 200;
 const MAX_COORD: f64 = 99_999.0;
 
 /// Every verb of the grammar, in the order the prompt lists them.
-pub const VERBS: [&str; 43] = [
+pub const VERBS: [&str; 44] = [
     "click",
     "doubleclick",
     "tripleclick",
@@ -133,6 +137,7 @@ pub const VERBS: [&str; 43] = [
     "delete",
     "ignore",
     "then",
+    "when",
 ];
 
 /// Points of one `draw` line, and the text size of a note (points).
@@ -483,6 +488,8 @@ pub enum Cmd {
     /// `then click "name"`: on the screen the commands before it lead to, click the control of that name.
     /// It and the lines after it wait for that screen (`TurnCtx::queued`).
     Then(String),
+    /// Steps for the moment when a control shows something.
+    When(Box<When>),
     /// The words were not meant for Atlas (said to someone else): end quietly, do nothing.
     Ignore,
 }
@@ -516,6 +523,7 @@ impl Cmd {
                 | Cmd::OpenUrl(_)
                 | Cmd::Screenshot(_)
                 | Cmd::Then(_)
+                | Cmd::When(_)
         )
     }
 
@@ -588,6 +596,7 @@ pub enum LineError {
     BadUrl,
     WaitTooLong,
     HoldLength,
+    BadWhen,
     /// An argument the verb needs is not there.
     Missing,
     /// Something follows a complete command.
@@ -618,6 +627,10 @@ impl LineError {
             LineError::BadAmount => "bad amount".to_string(),
             LineError::WaitTooLong => format!("wait is at most {MAX_WAIT_MS}ms"),
             LineError::HoldLength => format!("a hold is {MIN_HOLD_MS} to {MAX_HOLD_MS}ms"),
+            LineError::BadWhen => {
+                "bad when (like: when @7 <= 5 within 60: click @9; key return else: key esc)"
+                    .to_string()
+            }
             LineError::Missing => "an argument is missing".to_string(),
             LineError::Trailing => "unexpected text after the command".to_string(),
             LineError::BatchCap => format!("more than {MAX_ACTIONS} actions in one turn"),
@@ -1398,6 +1411,8 @@ pub fn parse_line(line: &str) -> Result<Option<Cmd>, LineError> {
         }),
         "fail" => Cmd::Fail(c.string()?),
         "ignore" => Cmd::Ignore,
+        // "When the page is there, I click it." is prose.
+        "when" => Cmd::When(Box::new(when::parse(&mut c).map_err(prose)?)),
         // Only `then click "name"` is this command: "Then I click it." is prose and "then click @4" a mistake,
         // as for any other word.
         "then" => {

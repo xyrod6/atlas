@@ -59,10 +59,16 @@
 //!   emitter, so a UI that reacts to an event can answer it at once (`confirm_respond` checks the
 //!   board).
 //!
+//! # Triggers
+//! While the runtime has triggers (`Runtime::looks`), every pass of the loop ends with one look at their controls
+//! (`DeskPort::look`) and `Input::Looked`. The whole window is read for them only where that is needed, and then it
+//! rests for as long as the reading took. Their first step does not wait for the cursor (`Runtime::hurries`).
+//!
 //! # What is held down
 //! A key or the mouse button that an action left down (`Hold::Open`) is let go (`DeskPort::release_held`) after every
-//! input that ends the planner's turn, and after every input on which the runtime says that nothing may be held
-//! (`Runtime::may_hold`: a stop, a refused or failed command, the person's hands, no planner at work).
+//! input that ends the planner's turn (with triggers: when the last of them is over), and after every input on which
+//! the runtime says that nothing may be held (`Runtime::may_hold`: a stop, a refused or failed command, the person's
+//! hands, no planner at work).
 //!
 //! # The loop
 //! `EventLoop::iterate(now_ms)` is one pass: (1) poll every source in the order given, handling the
@@ -81,7 +87,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::action::{Action, Delivery, RefuseReason, ResolvedAction, VerifyOutcome};
 use super::actuate::{Actuation, Anchor};
@@ -98,6 +104,7 @@ use super::safety::AppPolicy;
 use super::settings::AtlasSettings;
 use super::speech::SpeechEvent;
 use super::takeover::Signal;
+use super::trigger::Seen;
 
 /// Tauri event name for a UI channel suffix.
 pub const EVENT_PREFIX: &str = "atlas://";
@@ -142,6 +149,10 @@ pub trait DeskPort: Send {
     ) -> Actuation;
     /// Closes the menu that `node` of the snapshot `snap` opened (`None`: one of the menu bar), if it is open.
     fn close_menu(&mut self, _snap: SnapshotId, _node: Option<NodeId>, _epoch: Epoch) {}
+    /// The element `node` of `snap` as it is now. `None`: it is gone or gives no answer.
+    fn look(&mut self, _snap: SnapshotId, _node: NodeId) -> Option<Seen> {
+        None
+    }
     /// What a field shows after the last `perform`, if that looked.
     fn take_shown(&mut self) -> Option<String> {
         None
@@ -670,6 +681,7 @@ pub struct Executor {
     /// The clock of the step being carried out, for the earcons' 2 s and 120 ms rules.
     now_ms: u64,
     answer_within: Duration,
+    watching: Option<Watching>,
 }
 
 /// Said while macOS asks about the picture of the screen.
@@ -684,6 +696,47 @@ const PICTURE_LOOK: Duration = Duration::from_millis(20);
 /// While it asks: each look goes through the windows on the screen.
 const QUESTION_LOOK: Duration = Duration::from_millis(100);
 const FRONT_COMES_BACK: Duration = Duration::from_millis(400);
+
+/// The least time between two readings of the whole window for a trigger.
+const TREE_REST: Duration = Duration::from_millis(50);
+
+/// The looks at the controls of the triggers that stand, counted for the log.
+struct Watching {
+    since: Instant,
+    looks: u32,
+    took: Duration,
+    longest: Duration,
+    next_tree: Option<Instant>,
+}
+
+impl Watching {
+    fn new() -> Watching {
+        Watching {
+            since: Instant::now(),
+            looks: 0,
+            took: Duration::ZERO,
+            longest: Duration::ZERO,
+            next_tree: None,
+        }
+    }
+
+    fn looked(&mut self, took: Duration) {
+        self.looks += 1;
+        self.took += took;
+        self.longest = self.longest.max(took);
+    }
+
+    fn log(&self) {
+        let all = self.since.elapsed().as_secs_f64().max(0.001);
+        crate::atlas::logfile::line(&format!(
+            "[atlas-watch] {} looks in {all:.1} s, {:.0} a second, the longest {} ms, {:.0} % of the time",
+            self.looks,
+            f64::from(self.looks) / all,
+            self.longest.as_millis(),
+            self.took.as_secs_f64() / all * 100.0
+        ));
+    }
+}
 
 /// How the wait for a picture ended.
 #[derive(Clone, Copy, PartialEq)]
@@ -715,6 +768,7 @@ impl Executor {
             earcon: None,
             now_ms: 0,
             answer_within: ANSWER_WITHIN,
+            watching: None,
         }
     }
 
@@ -831,6 +885,38 @@ impl Executor {
         self.drain(&mut inbox, now_ms);
     }
 
+    /// One look at what the triggers wait for (module doc, "Triggers").
+    pub fn watch(&mut self, now_ms: u64) {
+        let Some(looks) = self.runtime.looks() else {
+            if let Some(w) = self.watching.take() {
+                w.log();
+            }
+            return;
+        };
+        if self.kill.load(Ordering::SeqCst) {
+            return;
+        }
+        let began = Instant::now();
+        let w = self.watching.get_or_insert_with(Watching::new);
+        let desk = &mut self.ports.desk;
+        let panics = &mut self.panics;
+        let controls = (looks.controls.iter())
+            .map(|c| {
+                let (snap, node) = (*c)?;
+                catch("look", panics, || desk.look(snap, node)).flatten()
+            })
+            .collect();
+        let tree = (looks.tree).filter(|_| w.next_tree.is_none_or(|t| began >= t));
+        let tree = tree.and_then(|app| {
+            let read_began = Instant::now();
+            let read = catch("snapshot", panics, || desk.snapshot(&app)).and_then(Result::ok);
+            w.next_tree = Some(Instant::now() + read_began.elapsed().max(TREE_REST));
+            read.map(Box::new)
+        });
+        w.looked(began.elapsed());
+        self.handle(Input::Looked { controls, tree }, now_ms);
+    }
+
     /// Apply the Atlas settings (`Command::Settings`, and at launch): earcons on or off, and the runtime
     /// hears the rest, including whether the planner can speculate (its settings may have changed too).
     pub fn apply_settings(&mut self, settings: AtlasSettings, now_ms: u64) {
@@ -885,6 +971,7 @@ impl Executor {
                     | Input::PlannerEnded { .. }
                     | Input::PlannerDone { .. }
             );
+            let watched = self.runtime.watches();
             let step = catch("runtime step", &mut self.panics, || {
                 self.runtime.step(input, now_ms)
             });
@@ -892,7 +979,8 @@ impl Executor {
             if let Some(effects) = step {
                 self.apply(effects, inbox);
             }
-            if turn_is_over || !self.runtime.may_hold() {
+            let over = (turn_is_over || watched) && !self.runtime.watches();
+            if over || !self.runtime.may_hold() {
                 catch("release held", &mut self.panics, || {
                     self.ports.desk.release_held()
                 });
@@ -967,7 +1055,10 @@ impl Executor {
                         let path = cursor_path(&action.action, anchor.as_ref());
                         let mut arrived = true;
                         if let Some(((x, y), _, label, presses)) = &path {
-                            let ms = glide_ms(self.cursor_at, (*x, *y));
+                            let ms = match self.runtime.hurries(action_id) {
+                                true => 0,
+                                false => glide_ms(self.cursor_at, (*x, *y)),
+                            };
                             self.cursor_at = Some((*x, *y));
                             self.emit(UiEvent::Cursor {
                                 x: *x,
@@ -1092,6 +1183,11 @@ impl Executor {
     }
 }
 
+/// A command of the planner, which waits to hear that it was handled.
+fn is_planner_line(input: &Input) -> bool {
+    matches!(input, Input::Action { .. } | Input::Trigger { .. })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Flow {
     Continue,
@@ -1147,7 +1243,7 @@ impl EventLoop {
         let Some(mut before) = stop else { return };
         let mut i = 0;
         while i < before {
-            if matches!(self.held[i], Command::Input(Input::Action { .. })) {
+            if matches!(&self.held[i], Command::Input(i) if is_planner_line(i)) {
                 self.held.remove(i);
                 before -= 1;
                 self.exec.action_handled();
@@ -1176,7 +1272,7 @@ impl EventLoop {
             };
             match command {
                 Command::Input(input) | Command::Aside(input) => {
-                    let is_action = matches!(input, Input::Action { .. });
+                    let is_action = is_planner_line(&input);
                     self.exec.handle(input, now_ms);
                     if is_action {
                         self.exec.action_handled();
@@ -1188,6 +1284,7 @@ impl EventLoop {
                 Command::Shutdown => return Flow::Stopped,
             }
         }
+        self.exec.watch(now_ms);
         match self.last_tick {
             None => self.last_tick = Some(now_ms),
             Some(t) if now_ms.saturating_sub(t) >= self.cfg.tick_every_ms => {

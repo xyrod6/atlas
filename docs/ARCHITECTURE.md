@@ -203,6 +203,8 @@ with `"early_open": false`.
 A step that waits for something (when, after, until, at a time) is always the planner's: the small model only finds
 controls, it does not watch or wait.
 
+`when @N <= 5 within 60: click @M` lets Atlas wait by itself: it reads that one control many times a second and does the steps the moment the condition holds, through the same gate as every step. Stop, your hands on the Mac, a locked screen and the end of the task clear it.
+
 ## 5. The gate
 
 A model's answer is only a proposal. The same code judges it, whichever mind it came from. The checks run in this

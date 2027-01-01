@@ -932,6 +932,60 @@ describe("voice", () => {
     expect(b.state.settings.name_required).toBe(false);
   });
 
+  describe("always listening without the name: what is said in the room goes to the planner", () => {
+    const ROOM = /somebody else in the room/;
+    const page = () => screen.getByRole("main");
+    const always = (f: Fake) => void (f.voice.mode = "always");
+    const named = (f: Fake) => void (f.settings.name_required = true);
+
+    it("is said at the choice, before it is made, and not once the name is asked for", async () => {
+      await during("voice");
+      const choice = () => screen.getByRole("radio", { name: "Always listening: no key needed" });
+      const SAYS = "Every sentence Atlas hears then goes to your planner, also one meant for somebody else in the room.";
+      expect(choice()).toHaveAccessibleDescription(expect.stringContaining(SAYS));
+      await choose("Always listening: no key needed");
+      expect(choice()).toHaveAccessibleDescription(expect.stringContaining(SAYS));
+      await act(async () => void fireEvent.click(screen.getByRole("switch", { name: "Only when I say “Atlas” first" })));
+      expect(page()).not.toHaveTextContent(ROOM);
+    });
+
+    it.each([
+      ["none", undefined],
+      ["local:some-model", "http://localhost:1234/v1"],
+    ])("stays on this Mac with the planner %s", async (planner, local_url) => {
+      const f = settled();
+      f.planner = { ...f.planner, planner, local_url };
+      await start(f);
+      await go("Voice");
+      expect(page()).toHaveTextContent("Every sentence Atlas hears then stays on this Mac, also one meant for somebody else in the room.");
+      expect(page()).not.toHaveTextContent("goes to your planner");
+    });
+
+    it("is said on the planner page of the setup, also after the switch for the name was used", async () => {
+      await during("planner", always);
+      expect(page()).toHaveTextContent("While Atlas is on, every sentence it hears goes to Anthropic, through your Claude Code app, with what is on the screen, also one meant for somebody else in the room.");
+      expect(page()).not.toHaveTextContent("While you talk to Atlas");
+      await click("Continue");
+      await act(async () => void fireEvent.click(screen.getByRole("switch", { name: "Only when I say “Atlas” first" })));
+      await click("Back");
+      expect(page()).toHaveTextContent("While you talk to Atlas and while it works, your request");
+      expect(page()).not.toHaveTextContent(ROOM);
+    });
+
+    it("is said on the Privacy page, and only then", async () => {
+      for (const [change, room] of [[() => {}, false], [always, true], [(f: Fake) => (always(f), named(f)), false]] as const) {
+        const f = settled();
+        change(f);
+        await start(f);
+        await go("Privacy");
+        if (room) expect(page()).toHaveTextContent("From every sentence Atlas hears, also one meant for somebody else in the room, until the request is done: what was said,");
+        else expect(page()).toHaveTextContent("From the moment you start to talk until the request is done: what you ask,");
+        expect(ROOM.test(page().textContent ?? "")).toBe(room);
+        cleanup();
+      }
+    });
+  });
+
   it("the settings offer the same ways to talk, and to switch it off", async () => {
     await start(settled());
     await go("Voice");

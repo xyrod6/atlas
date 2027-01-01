@@ -79,8 +79,10 @@ struct Text {
     has_parts: bool,
     /// It tells the selected words.
     has_words: bool,
-    /// Each answer takes so long.
+    /// Each answer takes so long, on a clock of its own: the speed of the Mac does not count.
     slow: Duration,
+    began: Instant,
+    passed: Cell<Duration>,
     calls: Cell<usize>,
     /// The longest text that one call brought, in units.
     longest: Cell<usize>,
@@ -99,6 +101,8 @@ impl Text {
             has_parts: true,
             has_words: true,
             slow: Duration::ZERO,
+            began: Instant::now(),
+            passed: Cell::default(),
             calls: Cell::new(0),
             longest: Cell::new(0),
         }
@@ -125,8 +129,8 @@ impl Text {
     /// An answer that takes its time, but never longer than until `until`, as a message to an app.
     fn answer<T>(&self, until: Instant, get: impl FnOnce() -> Option<T>) -> Option<T> {
         self.calls.set(self.calls.get() + 1);
-        let left = until.saturating_duration_since(Instant::now());
-        std::thread::sleep(self.slow.min(left));
+        let left = until.saturating_duration_since(self.now());
+        self.passed.set(self.passed.get() + self.slow.min(left));
         (self.slow < left).then(get).flatten()
     }
 
@@ -140,6 +144,9 @@ impl Text {
 
 impl TextSource for Text {
     type El = ();
+    fn now(&self) -> Instant {
+        self.began + self.passed.get()
+    }
 
     fn focused(&self, _: i32, until: Instant) -> Option<Focused<()>> {
         let whole = self.whole.as_ref();
@@ -348,10 +355,9 @@ fn a_slow_app_costs_no_more_than_the_limit() {
             slow: Duration::from_millis(ms),
             ..Text::new("Packing list\nTent", 0, 12)
         };
-        let began = Instant::now();
-        let got = read(&text, &spot(text.role), began + MOST);
-        let took = began.elapsed();
-        assert!(took < MOST + Duration::from_millis(40), "{ms}: {took:?}");
+        let got = read(&text, &spot(text.role), text.began + MOST);
+        let took = text.passed.get();
+        assert!(took <= MOST, "{ms}: {took:?}");
         let words = Selection::Text("Packing list".to_string());
         assert_eq!(got, (ms == 5).then_some(words), "{ms}");
     }

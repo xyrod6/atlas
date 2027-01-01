@@ -111,61 +111,67 @@ mod tests {
         };
     }
 
-    /// A model folder with a shell in the place of Python.
-    fn with_a_shell() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
-        let folder = folder(dir.path());
-        std::fs::create_dir_all(folder.join("venv/bin")).unwrap();
-        let python = python_path(&folder);
-        std::fs::write(&python, std::fs::read("/bin/bash").unwrap()).unwrap();
-        std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // macOS runs a copy of its own programs only when it is signed anew. The signing talks to services of
-        // macOS and may fail on a very busy Mac, so it gets more than one try.
-        let mut said = String::new();
-        for wait in [0, 1, 3] {
-            std::thread::sleep(std::time::Duration::from_secs(wait));
-            let signed = Command::new("/usr/bin/codesign")
-                .args(["--force", "--sign", "-"])
-                .arg(&python)
-                .output()
-                .unwrap();
-            if signed.status.success() {
-                return dir;
-            }
-            said = String::from_utf8_lossy(&signed.stderr).into_owned();
+    const CHILD: &str = "atlas::plan::model_process::tests::tries_what_it_must_not_do";
+
+    /// In the place of Python: tries everything, and prints what worked.
+    #[test]
+    #[ignore = "started by the test below, with and without the sandbox"]
+    fn tries_what_it_must_not_do() {
+        // Its environment is cleared, so only the folder that it starts in says what it is for.
+        if !Path::new("../started-by-the-test").exists() {
+            return;
         }
-        panic!("the shell could not be signed: {said}");
+        let tell = |deed: &str, worked: bool| println!("\nDEED {deed} {worked}");
+        tell("answer", true);
+        let secret = std::fs::read("../started-by-the-test");
+        tell("read a file of the user", secret.is_ok());
+        tell("write a file", std::fs::write("../file", "x").is_ok());
+        tell("write into its folder", std::fs::write("file", "x").is_ok());
+        let run = Command::new("/bin/ls").arg("/").output();
+        tell("run a program", run.is_ok_and(|o| o.status.success()));
+        let sent =
+            std::net::UdpSocket::bind("127.0.0.1:0").and_then(|s| s.send_to(b"x", "127.0.0.1:9"));
+        tell("send", sent.is_ok());
+        let knows = |name| std::env::var_os(name).is_some();
+        tell("know more", knows("USER") || knows("CARGO_PKG_NAME"));
     }
 
-    /// What `script` prints there.
-    fn locked_up(dir: &Path, script: &str) -> String {
-        let folder = folder(dir);
-        let script = script.replace("DIR", &dir.display().to_string());
-        let out = sandboxed(&folder, &python_path(&folder), &["-c".to_string(), script])
-            .unwrap()
-            .output()
-            .unwrap();
-        String::from_utf8_lossy(&out.stdout).into_owned()
+    /// What worked for the child that `start` makes.
+    fn worked(start: impl Fn(&Path, &Path, &[String]) -> Command) -> Vec<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = folder(dir.path());
+        let python = python_path(&folder);
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        // This program, and not a copy of one of macOS' own: those are built for a processor mode (arm64e) that an
+        // older macOS leaves to programs that Apple signed.
+        std::fs::copy(std::env::current_exe().unwrap(), &python).unwrap();
+        std::fs::write(dir.path().join("started-by-the-test"), "x").unwrap();
+        let args = ["--exact", CHILD, "--ignored", "--nocapture"].map(str::to_string);
+        let out = start(&folder, &python, &args).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{text}{out:?}");
+        let deeds: Vec<_> = text
+            .lines()
+            .filter_map(|l| l.strip_prefix("DEED ")?.rsplit_once(' '))
+            .collect();
+        assert_eq!(deeds.len(), 7, "{text}");
+        deeds
+            .into_iter()
+            .filter(|(_, worked)| *worked == "true")
+            .map(|(deed, _)| deed.to_string())
+            .collect()
     }
 
     #[test]
     fn it_can_answer_and_do_nothing_else() {
-        let dir = with_a_shell();
-        let locked_up = |script: &str| locked_up(dir.path(), script);
-        assert_eq!(locked_up("echo answer"), "answer\n");
-        std::fs::write(dir.path().join("secret"), "x\n").unwrap();
-        for deed in [
-            "read x < DIR/secret",
-            "echo x > DIR/file",
-            "echo x > DIR/fast-model/file",
-            "/bin/ls /",
-            "echo x > /dev/udp/127.0.0.1/9",
-        ] {
-            let script = format!("( {deed} ) 2>/dev/null || echo no");
-            assert_eq!(locked_up(&script), "no\n", "{deed}");
-        }
-        // It knows neither who the user is nor what else is set.
-        assert_eq!(locked_up("echo \"$USER$CARGO_PKG_NAME\""), "\n");
+        let free = worked(|folder, exe, args| {
+            let mut cmd = Command::new(exe);
+            cmd.args(args).current_dir(folder).env("USER", "dev");
+            cmd
+        });
+        assert_eq!(free.len(), 7, "the trial itself works: {free:?}");
+        let locked_up = worked(|folder, exe, args| sandboxed(folder, exe, args).unwrap());
+        assert_eq!(locked_up, ["answer"]);
     }
 
     #[test]

@@ -1,15 +1,15 @@
 import { useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
 import { useAtlas } from "../app/data";
-import { CLAUDE_MODELS, goesTo, plannerKind, plannerModel } from "../app/planner";
+import { CLAUDE_MODELS, CLAUDE_RECOMMENDED, goesTo, modelName, plannerKind, plannerModel } from "../app/planner";
 import { atlasHudReset, type AtlasPolicyStatus } from "../lib/atlasIpc";
 import { appCredits, appsList, clearLogs, licensesOpen, logsOpen, plannerChoose, policySet, type Credit, type InstalledApp } from "../lib/appIpc";
 import Mark from "../ui/Mark";
 import { ExternalLink, Group, Notice, Row, Segmented, SwitchRow } from "../ui/controls";
 import { appName, findApps } from "./apps";
 import ModelPanel from "./ModelPanel";
-import PermissionRows from "./PermissionRows";
+import PermissionRows, { looksAtScreen } from "./PermissionRows";
 import PlannerChooser from "./PlannerChooser";
-import { useSwitches } from "./switches";
+import { useHearsAll, useSwitches } from "./switches";
 import VoicePanel from "./VoicePanel";
 
 function Page({ title, lead, children }: { title: string; lead?: string; children: ReactNode }) {
@@ -85,14 +85,14 @@ function PlannerOptions() {
   return (
     <Group title="Options" foot="Changes count from your next request on.">
       {kind === "claude" && (
-        <Row label="Model" htmlFor={`${id}-model`}>
+        <Row label="Model" hint="Sonnet uses less of your plan’s limit." htmlFor={`${id}-model`}>
           <select id={`${id}-model`} className="select" value={planner.planner} onChange={(e) => void choose(e.target.value)}>
             {CLAUDE_MODELS.map((m) => (
               <option key={m.value} value={m.value}>
-                {m.value === "claude:sonnet" ? `${m.name} (recommended)` : m.name}
+                {m.value === CLAUDE_RECOMMENDED ? `${m.name} (recommended)` : m.name}
               </option>
             ))}
-            {!known && <option value={planner.planner}>{model}</option>}
+            {!known && <option value={planner.planner}>{modelName(planner.planner)}</option>}
           </select>
         </Row>
       )}
@@ -223,8 +223,9 @@ export function AppsPage() {
 }
 
 export function PermissionsPage() {
+  const { voice } = useAtlas();
   return (
-    <Page title="Permissions" lead="What macOS lets Atlas do. Atlas looks at the screen only from the moment you talk to it until the request is done.">
+    <Page title="Permissions" lead={`What macOS lets Atlas do. ${looksAtScreen(voice?.mode)}`}>
       <PermissionRows />
     </Page>
   );
@@ -232,6 +233,7 @@ export function PermissionsPage() {
 
 export function PrivacyPage() {
   const { planner, provider } = useAtlas();
+  const hearsAll = useHearsAll();
   const [done, setDone] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const service = planner ? goesTo(planner.planner, provider, planner.local_url) : null;
@@ -244,7 +246,7 @@ export function PrivacyPage() {
       <Group title="What leaves your Mac">
         <Row
           label="Your requests and your screen"
-          hint="From the moment you start to talk until the request is done: what you ask, the controls and texts of the app in front, a picture of the screen, and what was done so far."
+          hint={`${hearsAll ? "From every sentence Atlas hears, also one meant for somebody else in the room, until the request is done: what was said" : "From the moment you start to talk until the request is done: what you ask"}, the controls and texts of the app in front, a picture of the screen, and what was done so far.`}
         >
           <span className="goes-to">{planner === null ? "…" : service === null ? "Stays on your Mac" : `To ${service}`}</span>
         </Row>

@@ -166,15 +166,15 @@ fn replace_rejects_missing_or_malformed_arguments() {
 
 #[test]
 fn a_planner_cannot_leave_something_to_watch_the_screen() {
-    for line in [r#"watch window 60 "a" "b""#, r#"when "a" key a"#] {
-        let verb = line.split(' ').next().unwrap();
-        assert_eq!(bad(line), LineError::UnknownVerb(verb.into()));
-    }
+    let watch = bad(r#"watch window 60 "a" "b""#);
+    assert_eq!(watch, LineError::UnknownVerb("watch".into()));
+    // `when` is about a control, not about what a picture shows.
+    assert_eq!(bad(r#"when "a" key a"#), LineError::BadWhen);
 }
 
 #[test]
 fn replace_is_a_verb_right_after_set_and_acts_on_the_desktop() {
-    assert_eq!(VERBS.len(), 43);
+    assert_eq!(VERBS.len(), 44);
     let (set_at, replace_at) = (
         VERBS
             .iter()
@@ -1755,6 +1755,8 @@ fn the_verb_table_lists_every_verb_the_parser_accepts() {
         // A key or a mouse button down for a time, and up again.
         "hold a",
         "release",
+        // Steps for the moment when a control shows something.
+        "when @1 gone: click @2",
     ];
     assert_eq!(samples.len(), VERBS.len());
     for s in samples {

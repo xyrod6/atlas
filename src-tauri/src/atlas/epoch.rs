@@ -93,6 +93,8 @@ pub enum NotFresh {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Freshness {
     last_unexpected_ms: Option<u64>,
+    /// Of those the last one that says more than that something in a window looks different now.
+    last_window_ms: Option<u64>,
 }
 
 impl Freshness {
@@ -119,7 +121,15 @@ impl Freshness {
             return;
         }
         // An older event arriving late must not lower the mark.
-        self.last_unexpected_ms = Some(self.last_unexpected_ms.map_or(at_ms, |t| t.max(at_ms)));
+        self.last_unexpected_ms = self.last_unexpected_ms.max(Some(at_ms));
+        if !matches!(ev, DeskEvent::Value { .. } | DeskEvent::Layout { .. }) {
+            self.last_window_ms = self.last_window_ms.max(Some(at_ms));
+        }
+    }
+
+    /// Whether no window or menu came or went and nothing else took the focus after `snap_ms`, as far as is known.
+    pub fn same_windows_since(&self, snap_ms: u64) -> bool {
+        self.last_window_ms.is_none_or(|t| snap_ms >= t)
     }
 
     pub fn may_act(&self, snap_ms: u64, now_ms: u64) -> Result<(), NotFresh> {

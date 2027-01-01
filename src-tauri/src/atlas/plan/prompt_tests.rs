@@ -77,7 +77,7 @@ fn small() -> Snapshot {
 
 /// Pinned: the system prompt is the prompt-cache key, so a change must be deliberate. Update this
 /// hash together with the prompt, and read the diff.
-const PINNED_SHA256: &str = "c554d73c80e3be56f2e8ce7d9cf39ad0482b16d0d838cefe8baf4b34030f11e2";
+const PINNED_SHA256: &str = "3554835e1aa48b35a8b7c8b38fb8147d3e07cf8eca05d4802b80a4b5b1b22326";
 
 // The model wrote tool-call markup as text (`<invoke`, 60% of rejected lines) and a sentence before
 // its first command. So the prompt says it calls no tools and writes no tags, that the first line is a
@@ -116,7 +116,7 @@ fn the_system_prompt_fits_its_budget() {
     // whole planner turn, or a command that no other command could do, is worth its tokens; anything
     // else has to make room elsewhere.
     assert!(
-        est_tokens(SYSTEM_PROMPT) <= 2608,
+        est_tokens(SYSTEM_PROMPT) <= 2767,
         "{} tokens",
         est_tokens(SYSTEM_PROMPT)
     );

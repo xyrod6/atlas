@@ -58,6 +58,7 @@ use crate::atlas::runtime::{
 use crate::atlas::settings::load_early_open;
 use crate::atlas::takeover::TakeoverCell;
 use crate::atlas::target::{link_app, link_argv, takes_links};
+use crate::atlas::trigger::Seen;
 use crate::atlas::walk::WalkBudget;
 use crate::atlas::{Parts, Platform, StartEnv, StartError};
 use crate::voice::Voice;
@@ -552,6 +553,10 @@ impl DeskPort for MacDesk {
         let done = actuate_with(&act.0, action, anchor, &self.key_quiet);
         self.shown = act.0.take_shown();
         done
+    }
+
+    fn look(&mut self, snap: SnapshotId, node: NodeId) -> Option<Seen> {
+        self.acts.get(snap)?.0.look(node)
     }
 
     fn take_shown(&mut self) -> Option<String> {

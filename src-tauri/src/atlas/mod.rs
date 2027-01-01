@@ -35,6 +35,7 @@ pub mod takeover;
 pub mod tap;
 pub mod target;
 pub mod trace;
+pub mod trigger;
 pub mod typing;
 pub mod usage;
 pub mod walk;

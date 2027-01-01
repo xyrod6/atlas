@@ -6,9 +6,9 @@ import { onboardingSet } from "../lib/appIpc";
 import { onAtlasSay } from "../lib/atlasIpc";
 import { visible } from "../components/atlas/ConfirmSheet";
 import ModelPanel from "../settings/ModelPanel";
-import PermissionRows from "../settings/PermissionRows";
+import PermissionRows, { looksAtScreen } from "../settings/PermissionRows";
 import PlannerChooser from "../settings/PlannerChooser";
-import { useNamed } from "../settings/switches";
+import { useHearsAll, useNamed } from "../settings/switches";
 import VoicePanel from "../settings/VoicePanel";
 import Icon from "../ui/Icon";
 import { Notice } from "../ui/controls";
@@ -87,6 +87,20 @@ function TryIt({ complete, ready }: { complete: boolean; ready: boolean }) {
   );
 }
 
+/** `service`: who gets it; null: nobody. */
+function WhatLeaves({ service }: { service: string | null }) {
+  const hearsAll = useHearsAll();
+  return (
+    <Notice kind="private">
+      {service === null
+        ? "With this choice, your requests and your screen stay on your Mac."
+        : hearsAll
+          ? `While Atlas is on, every sentence it hears goes to ${service}, with what is on the screen, also one meant for somebody else in the room.`
+          : `While you talk to Atlas and while it works, your request and what is on the screen go to ${service}.`}
+    </Notice>
+  );
+}
+
 /** The first start, one thing per page. Every page can be left for later, and nothing has to be confirmed twice: the
  *  pages notice by themselves when something is done. */
 export default function Setup({ onLeave }: { onLeave: () => void }) {
@@ -155,19 +169,13 @@ export default function Setup({ onLeave }: { onLeave: () => void }) {
       </Page>
     ),
     permissions: (
-      <Page title="Let Atlas see, hear and click" lead="macOS asks you for three permissions. Atlas looks at the screen only from the moment you talk to it until the request is done.">
+      <Page title="Let Atlas see, hear and click" lead={`macOS asks you for three permissions. ${looksAtScreen(voice?.mode)}`}>
         <PermissionRows />
       </Page>
     ),
     planner: (
       <Page title="Choose a planner" lead="The planner is a large model. It works out what has to happen when a request takes some thinking.">
-        {kind !== null && (
-          <Notice kind="private">
-            {service === null
-              ? "With this choice, your requests and your screen stay on your Mac."
-              : `While you talk to Atlas and while it works, your request and what is on the screen go to ${service}.`}
-          </Notice>
-        )}
+        {kind !== null && <WhatLeaves service={service} />}
         <PlannerChooser />
       </Page>
     ),

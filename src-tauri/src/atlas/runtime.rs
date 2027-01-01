@@ -315,10 +315,12 @@ mod gate;
 mod meanwhile;
 mod notes;
 mod phrases;
+mod trigger;
 mod ui_event;
 mod vet;
 mod voice;
 use crate::atlas::trace::Trace;
+use crate::atlas::trigger::{Seen, Trigger};
 pub use clauses::ClauseProbe;
 use clauses::{not_again, Clauses};
 use describe::{clip, describe, describe_as_seen, name_or_role};
@@ -532,6 +534,17 @@ pub enum Input {
     Snapshot {
         req: u64,
         result: Result<Snapshot, SnapshotError>,
+    },
+    /// A `when` line of the planner: steps for the moment when a control shows something (`runtime/trigger.rs`).
+    Trigger {
+        epoch: Epoch,
+        trigger: Box<Trigger>,
+    },
+    /// The controls of `Runtime::looks` as they are now, in that order (`None`: no answer), and the window if that
+    /// was asked for and read.
+    Looked {
+        controls: Vec<Option<Seen>>,
+        tree: Option<Box<Snapshot>>,
     },
     /// What the field of this act shows now. Comes before its `Delivered`.
     FieldShows {
@@ -782,6 +795,8 @@ enum Work {
         action: ResolvedAction,
         anchor: Option<Box<Anchor>>,
     },
+    /// A trigger to be set.
+    Watch(Box<Trigger>),
     /// Approved by the human; not classified again, re-bound to a fresh snapshot first.
     Approved(Box<Pending>),
     /// The planner's next turn, once there is a fresh snapshot to show it.
@@ -1040,6 +1055,11 @@ pub struct Runtime {
     /// The note text of each Perform in flight, by action id.
     /// (action id, what it was, does an uncertain delivery halt the turn: a `type` or a `spotlight`): the planner's lines in flight, for their notes.
     performing: Vec<(u64, String, bool)>,
+    /// The triggers of the turn, and whether the step that is being vetted is the first one of a trigger.
+    watch: Option<trigger::Watch>,
+    at_once: bool,
+    /// The act that is such a step.
+    hurries: Option<u64>,
     /// What the field of an act showed after it, by action id (`Input::FieldShows`).
     field_shows: Option<(u64, String)>,
     /// (session, now) of the latest `SpeechStart`: when the utterance being heard began.
@@ -1332,6 +1352,9 @@ impl Runtime {
             planner_noted: None,
             what: None,
             performing: Vec::new(),
+            watch: None,
+            at_once: false,
+            hurries: None,
             field_shows: None,
             speech_started: None,
             speech_refreshes: 0,
@@ -1412,6 +1435,25 @@ impl Runtime {
                     }
                 }
             }
+            Input::Trigger { epoch, trigger } => {
+                let heard = epoch == self.epoch.current()
+                    && self.asked_epoch != Some(epoch)
+                    && self.planner_active
+                    && epoch == self.planner_epoch;
+                if heard {
+                    self.checking = false;
+                    if self.planner_halted {
+                        self.planner_clean = false;
+                        self.note(SKIPPED.to_string());
+                    } else {
+                        self.what = None;
+                        self.begin(Work::Watch(trigger), now_ms, &mut fx);
+                    }
+                }
+            }
+            Input::Looked { controls, tree } => {
+                self.on_looked(controls, tree.map(|t| *t), now_ms, &mut fx)
+            }
             Input::PlannerIdle { epoch, waited } => {
                 if self.planner_active && epoch == self.planner_epoch {
                     self.planner_waited = waited;
@@ -1450,7 +1492,9 @@ impl Runtime {
                     // A turn without a done in it: refused dones are no longer consecutive.
                     self.planner_refused_done = None;
                     self.planner_port_refused = None;
-                    self.replan(now_ms, &mut fx);
+                    if !self.replan_waits() {
+                        self.replan(now_ms, &mut fx);
+                    }
                 }
             }
             Input::PlannerRefusedDone { epoch, lines } => {
@@ -1462,7 +1506,9 @@ impl Runtime {
                     // No done reached the runtime this turn, so its own guard starts over.
                     self.planner_refused_done = None;
                     self.planner_unseen = None;
-                    if self.planner_port_refused.as_ref() == Some(&lines) {
+                    if self.replan_waits() {
+                        self.planner_port_refused = None;
+                    } else if self.planner_port_refused.as_ref() == Some(&lines) {
                         self.planner_port_refused = None;
                         self.log_done_refused_twice();
                         self.end_task_failed("I couldn't do that.", &mut fx);
@@ -1557,6 +1603,7 @@ impl Runtime {
             Input::Stop => self.stop(&mut fx),
             Input::Reset => self.on_reset(&mut fx),
         }
+        self.go_on_watching(now_ms, &mut fx);
         self.resolve_done(now_ms, &mut fx);
         if let Some((req, why)) = self.unread.take() {
             self.on_snapshot(req, Err(SnapshotError::OffLimits(why)), now_ms, &mut fx);
@@ -1753,7 +1800,7 @@ impl Runtime {
             self.planner_done_pending = false;
             return;
         }
-        if self.turn.is_some() || self.inflight.is_some() {
+        if self.turn.is_some() || self.inflight.is_some() || self.watches() {
             return;
         }
         self.planner_done_pending = false;
@@ -3223,7 +3270,9 @@ impl Runtime {
                 .frontmost
                 .as_ref()
                 .is_some_and(|f| f.pid != snap.app.pid);
-        if moved || self.freshness.may_act(snap.taken_ms, now).is_err() {
+        // What a trigger is about is changing all the time.
+        let changes = matches!(turn.work, Work::Watch(_));
+        if moved || !changes && self.freshness.may_act(snap.taken_ms, now).is_err() {
             match approved_app.or_else(|| self.frontmost.clone()) {
                 Some(app) if turn.retakes < MAX_RETAKES => {
                     turn.retakes += 1;
@@ -3387,6 +3436,7 @@ impl Runtime {
                     Err(reason) => self.refuse(fx, reason),
                 }
             }
+            Work::Watch(trigger) => self.set_trigger(*trigger, snap, now, fx),
             Work::Approved(p) => {
                 let mut snap = snap;
                 // Only a new look at the point (`ReadPoint`) says that the name is still true.
@@ -3706,6 +3756,11 @@ impl Runtime {
         }
     }
 
+    /// The cursor does not glide to this act: its moment is now.
+    pub fn hurries(&self, action_id: u64) -> bool {
+        self.hurries == Some(action_id)
+    }
+
     /// Whether a key or the mouse button may stay down now: only between two commands of a planner's turn that goes
     /// on. What ends the turn itself is not seen here (`executor::Executor::drain`).
     pub fn may_hold(&self) -> bool {
@@ -3961,6 +4016,7 @@ impl Runtime {
         self.menu_opening = opens.then_some((snap, action.target));
         self.note_typed(&action, anchor.as_ref());
         let id = self.alloc_id();
+        self.hurries = self.at_once.then_some(id);
         self.comes_with(&action.action, id, now);
         self.inflight = Some(Inflight {
             id,

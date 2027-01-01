@@ -27,6 +27,7 @@ mod joined;
 mod meanwhile;
 mod names;
 mod off_limits;
+mod trigger;
 
 // ---------------------------------------------------------------------------
 // Harness

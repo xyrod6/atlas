@@ -21,6 +21,7 @@ use super::model::{AppRef, Epoch, NodeId, Snapshot, SnapshotId};
 use super::runtime::{Input, PlannerPort, PlannerRequest, Runtime, RuntimeConfig, SnapshotError};
 use super::safety::AppPolicy;
 use super::takeover::TakeoverCell;
+use super::trigger::Seen;
 use super::{Parts, Platform, StartEnv, StartError};
 
 pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -147,6 +148,9 @@ impl Env {
     }
 }
 
+/// Changes what the desktop shows.
+pub type ChangesDesk = Box<dyn FnMut(&mut FakeDesktop) + Send>;
+
 /// A desktop that answers from `FakeDesktop` (Mail), stamping snapshots with the injected clock.
 pub struct FakeDeskPort {
     pub log: Arc<DeskLog>,
@@ -157,6 +161,8 @@ pub struct FakeDeskPort {
     pub before_perform: Option<Box<dyn FnMut(u64) + Send>>,
     /// Runs inside `snapshot` (an utterance starting while the app is being read).
     pub before_snapshot: Option<Box<dyn FnMut() + Send>>,
+    /// Runs inside `look` (a page that changes while a trigger stands).
+    pub before_look: Option<ChangesDesk>,
     pub snapshot_panics: bool,
     /// What `perform` returns.
     pub result: Actuation,
@@ -174,6 +180,7 @@ impl FakeDeskPort {
             trace: None,
             before_perform: None,
             before_snapshot: None,
+            before_look: None,
             snapshot_panics: false,
             result: Actuation {
                 delivery: Delivery::Sent,
@@ -209,6 +216,19 @@ impl DeskPort for FakeDeskPort {
         let s = self.desk.snapshot(self.now.now_ms());
         self.known.push(s.id);
         Ok(s)
+    }
+
+    fn look(&mut self, _snap: SnapshotId, node: NodeId) -> Option<Seen> {
+        if let Some(h) = self.before_look.as_mut() {
+            h(&mut self.desk);
+        }
+        let n = self.desk.nodes.get(node.0 as usize)?;
+        Some(Seen {
+            title: n.title.clone(),
+            desc: n.desc.clone(),
+            value: n.value.clone(),
+            enabled: Some(true),
+        })
     }
 
     fn perform(

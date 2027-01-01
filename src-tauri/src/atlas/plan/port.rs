@@ -128,6 +128,7 @@ use crate::atlas::runtime::{
 use crate::atlas::safety::is_risky_key;
 use crate::atlas::serialize::request_fits;
 use crate::atlas::speech::TOO_LONG;
+use crate::atlas::trigger::{Compare, On, Step, Test, Trigger};
 use crate::atlas::usage::{load_limits, FileUsageStore, Limits, Refusal, UsageGate};
 
 use super::backend::{
@@ -143,7 +144,8 @@ use super::guards::{
 };
 use super::hand::{one_click, why_missed, Ask, FastHand, Seen, Since};
 use super::line::{
-    shape, Cmd, Dir, LineError, LineParser, Parsed, Ref, Region, ShotArea, Style, Target,
+    shape, Cmd, Dir, Do, LineError, LineParser, Parsed, Ref, Region, ShotArea, Style, Target, When,
+    Who,
 };
 use super::menu::MenuReader;
 use super::model_process::Engine;
@@ -564,6 +566,7 @@ pub fn to_action(
         | Cmd::Done(_)
         | Cmd::Fail(_)
         | Cmd::Then(_)
+        | Cmd::When(_)
         | Cmd::Ignore
         | Cmd::Point { .. }
         | Cmd::Answer { .. }
@@ -941,6 +944,7 @@ pub(super) fn verb_of(cmd: &Cmd) -> &'static str {
         Cmd::Fail(_) => "fail",
         Cmd::Ignore => "ignore",
         Cmd::Then(_) => "then",
+        Cmd::When(_) => "when",
     }
 }
 
@@ -1520,6 +1524,94 @@ impl<'a> TurnCtx<'a> {
         found
     }
 
+    /// A `when` line: its elements become those of the screen that the planner was shown, and the runtime keeps it.
+    fn set_trigger(&mut self, line: usize, w: When, gate: &mut UsageGate) {
+        if let Some(why) = self.batch_closed {
+            return self.feedback.push(format!("line {line} skipped: {why}"));
+        }
+        match self.trigger_of(&w) {
+            Err(why) => {
+                self.batch_closed = Some(AFTER_REJECTED);
+                self.feedback.push(format!("line {line} invalid: {why}"));
+            }
+            Ok(trigger) => {
+                let steps = w.steps.len() + w.otherwise.len();
+                for _ in 0..steps {
+                    if let Err(r) = gate.charge_step() {
+                        return self.end(End::Capped(r));
+                    }
+                }
+                self.dispatched += 1;
+                // The planner lets time pass, as with a `wait`: a picture that stays is no sign that it is stuck.
+                self.waited = true;
+                self.waited_ms += u32::from(w.within_s) * 1000;
+                self.first_action
+                    .get_or_insert_with(|| self.began.elapsed());
+                self.acted.push(Cmd::When(Box::new(w)));
+                self.send(Command::Input(Input::Trigger {
+                    epoch: self.req.epoch,
+                    trigger: Box::new(trigger),
+                }));
+            }
+        }
+    }
+
+    fn trigger_of(&self, w: &When) -> Result<Trigger, String> {
+        let snap = &self.req.snapshot;
+        let (on, who) = match &w.who {
+            Who::Named(name) => (On::Named(name.clone()), format!("{name:?}")),
+            Who::At(r) => {
+                let id = (self.refs.get(&r.0).copied())
+                    .ok_or_else(|| format!("@{} is not in the tree you were shown", r.0))?;
+                let n = &snap.nodes[id.0 as usize];
+                let name = [&n.title, &n.desc].into_iter().find(|t| !t.is_empty());
+                let who = name.map_or_else(|| format!("@{}", r.0), |t| format!("{t:?}"));
+                (On::Control(anchor_of(snap, id)), who)
+            }
+        };
+        let test = match &w.test {
+            Test::Is(t) => format!("is {t:?}"),
+            Test::Has(t) => format!("has {t:?}"),
+            Test::Number(how, n) => {
+                let sign = match how {
+                    Compare::Under => "<",
+                    Compare::AtMost => "<=",
+                    Compare::AtLeast => ">=",
+                    Compare::Over => ">",
+                };
+                format!("{sign} {n}")
+            }
+            Test::Enabled => "enabled".to_string(),
+            Test::Appears => "appears".to_string(),
+            Test::Gone => "gone".to_string(),
+        };
+        let made = |steps: &[Do]| {
+            let mut made = Vec::new();
+            for step in steps {
+                let Do::Cmd(cmd) = step else {
+                    made.push(Step::PressIt);
+                    continue;
+                };
+                let (action, anchor) = to_action(cmd, snap, &self.refs, self.shot.as_ref())?;
+                let times = match cmd {
+                    Cmd::KeyTimes(_, n) => usize::from(*n),
+                    _ => 1,
+                };
+                let anchor = anchor.map(Box::new);
+                made.extend(std::iter::repeat_n(Step::Do { action, anchor }, times));
+            }
+            Ok::<_, String>(made)
+        };
+        Ok(Trigger {
+            what: format!("when {who} {test}"),
+            on,
+            test: w.test.clone(),
+            within_ms: u64::from(w.within_s) * 1000,
+            steps: made(&w.steps)?,
+            otherwise: made(&w.otherwise)?,
+        })
+    }
+
     fn handle(&mut self, p: Parsed, gate: &mut UsageGate) {
         if self.ended.is_some() {
             return;
@@ -1563,10 +1655,10 @@ impl<'a> TurnCtx<'a> {
             return;
         }
         // Nobody would look before a `then` presses what the task may have pressed already.
-        if self.check.is_some() && matches!(cmd, Cmd::Then(_)) {
+        if self.check.is_some() && matches!(cmd, Cmd::Then(_) | Cmd::When(_)) {
             self.batch_closed.get_or_insert(AFTER_REJECTED);
             self.feedback.push(format!(
-                "line {line} skipped: no then in this turn, look at the new screen first"
+                "line {line} skipped: no then and no when in this turn, look at the new screen first"
             ));
             return;
         }
@@ -1647,6 +1739,7 @@ impl<'a> TurnCtx<'a> {
             Cmd::Ignore => self.end(End::Ignored),
             Cmd::Fail(s) => self.end(End::Fail(s)),
             Cmd::Ask(s) => self.end(End::Ask(s)),
+            Cmd::When(w) => self.set_trigger(line, *w, gate),
             shot @ Cmd::Screenshot(_)
                 if !wants_screenshot(&self.req.msg, &self.req.turn.memory) =>
             {

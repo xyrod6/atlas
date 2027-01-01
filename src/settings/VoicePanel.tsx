@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useAtlas, useRoomPoll } from "../app/data";
+import { goesTo } from "../app/planner";
 import { onVoiceLevel, voiceCancel, voiceInstall, voiceLogOpen, voiceRemove, voiceSet, voiceStatus, voiceTest, type Result, type VoiceMode, type VoiceStatus } from "../lib/appIpc";
 import { spokenShortcut } from "../lib/shortcut";
 import { useSwitches } from "./switches";
@@ -95,7 +96,7 @@ function VoiceTest() {
 
 /** Talking to Atlas: the speech model, how to talk, the keys and a test. The same in the setup and in the settings. */
 export default function VoicePanel({ settings }: { settings?: boolean }) {
-  const { voice, setVoice } = useAtlas();
+  const { voice, setVoice, planner, provider } = useAtlas();
   const [error, setError] = useState<string | null>(null);
   const take = useCallback(
     (r: Result<VoiceStatus>) => {
@@ -109,6 +110,8 @@ export default function VoicePanel({ settings }: { settings?: boolean }) {
   const mode = voice?.mode ?? "hold";
   const { settings: switches, change } = useSwitches();
   const named = switches?.name_required === true;
+  const stays = planner && goesTo(planner.planner, provider, planner.local_url) === null;
+  const room = planner && !named ? ` Every sentence Atlas hears then ${stays ? "stays on this Mac" : "goes to your planner"}, also one meant for somebody else in the room.` : "";
   const id = useId();
   const setShortcut = useCallback((keys: string) => void voiceSet(mode, keys).then(take), [mode, take]);
   if (!voice) return <p className="muted">One moment…</p>;
@@ -145,6 +148,7 @@ export default function VoicePanel({ settings }: { settings?: boolean }) {
                   </span>
                   <span className="muted" id={`${id}-${m.value}`}>
                     {m.text}
+                    {m.value === "always" && room}
                   </span>
                 </span>
               </label>

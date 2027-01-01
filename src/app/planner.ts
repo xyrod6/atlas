@@ -11,16 +11,20 @@ export function plannerKind(planner: string): PlannerKind | null {
 
 export const plannerModel = (planner: string): string => (planner.includes(":") ? planner.slice(planner.indexOf(":") + 1) : "");
 
-/** Aliases that follow the newest model of that name, so this list does not age. */
+/** The model that Atlas' numbers were measured with: what a new choice of the Claude subscription begins with. */
+export const CLAUDE_RECOMMENDED = "claude:claude-opus-5-6";
+/** The ones without a number are aliases that follow the newest model of that name. */
 export const CLAUDE_MODELS = [
+  { value: CLAUDE_RECOMMENDED, name: "Opus 5.6" },
   { value: "claude:sonnet", name: "Sonnet" },
-  { value: "claude:opus", name: "Opus" },
   { value: "claude:haiku", name: "Haiku" },
 ];
+/** Not offered, but it may be set. */
+const OTHER_NAMES: Record<string, string> = { "chatgpt:default": "the one that Codex chooses", "claude:opus": "Opus" };
 
 /** The model of a planner, in a person's words. */
 export const modelName = (planner: string): string =>
-  planner === "chatgpt:default" ? "the one that Codex chooses" : (CLAUDE_MODELS.find((m) => m.value === planner)?.name ?? plannerModel(planner));
+  CLAUDE_MODELS.find((m) => m.value === planner)?.name ?? OTHER_NAMES[planner] ?? plannerModel(planner);
 
 export const CLI_OF: Partial<Record<PlannerKind, Cli>> = { claude: "claude", chatgpt: "codex" };
 

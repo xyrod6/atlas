@@ -57,7 +57,7 @@ rust() {
   local manifest=src-tauri/Cargo.toml
   step rust-format cargo fmt --manifest-path "$manifest" --all -- --check
   step rust-lint cargo clippy --manifest-path "$manifest" --workspace --all-targets --locked -- -D warnings
-  step rust-tests cargo test --manifest-path "$manifest" --workspace --locked
+  step rust-tests cargo test --manifest-path "$manifest" --workspace --locked --no-fail-fast
 }
 
 say "Running all checks."

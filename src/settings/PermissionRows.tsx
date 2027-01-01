@@ -1,13 +1,17 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useAtlas } from "../app/data";
 import { atlasOpenPrivacy, type AtlasPrivacyPane } from "../lib/atlasIpc";
-import { voiceMicRequest, type ScreenCheck } from "../lib/appIpc";
+import { voiceMicRequest, type ScreenCheck, type VoiceMode } from "../lib/appIpc";
 import { accessName, accessWarns, WIDE } from "../lib/macos";
 import Icon, { type IconName } from "../ui/Icon";
 import { ExternalLink, Group, Notice, Row } from "../ui/controls";
 import { useBeside } from "./beside";
 
 const PANE: Record<Exclude<AtlasPrivacyPane, "accessibility">, string> = { screen_recording: "Screen & System Audio Recording", microphone: "Microphone" };
+
+/** When Atlas looks at the screen. Without a key it cannot know who speaks, and looks at every voice. */
+export const looksAtScreen = (mode: VoiceMode | undefined): string =>
+  `Atlas looks at the screen only from the moment ${mode === "always" ? "it hears someone speak" : "you talk to it"} until the request is done.`;
 
 const NOT_SEEN: Record<NonNullable<ScreenCheck["error"]>, string> = {
   permission: "Screen Recording is still off for Atlas. Switch it on in System Settings, then try again.",

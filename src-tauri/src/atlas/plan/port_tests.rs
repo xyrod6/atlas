@@ -477,6 +477,45 @@ fn a_line_becomes_an_action_for_the_snapshot_the_planner_saw_then_a_replan() {
 }
 
 #[test]
+fn a_when_line_goes_to_the_runtime_with_the_anchors_of_what_the_planner_saw() {
+    use crate::atlas::trigger::{Compare, On, Step, Test, Trigger};
+    fn triggers(got: &[Command]) -> Vec<&Trigger> {
+        (got.iter())
+            .filter_map(|c| match c {
+                Command::Input(Input::Trigger { trigger, .. }) => Some(&**trigger),
+                _ => None,
+            })
+            .collect()
+    }
+    let mut rig = Rig::new(&replies(
+        "when @5 <= 5 within 60: click @2; key right x2 else: click it\n",
+    ));
+    let req = request("catch it", 0);
+    let snap = req.snapshot.clone();
+    rig.port().start(req);
+    let got = rig.until_replan();
+    let all = triggers(&got);
+    assert_eq!(all.len(), 1, "{got:?}");
+    let t = all[0];
+    assert_eq!(t.on, On::Control(anchor_of(&snap, snap.nodes[5].id)));
+    assert_eq!(t.test, Test::Number(Compare::AtMost, 5.0));
+    assert_eq!((t.within_ms, t.steps.len()), (60_000, 3));
+    assert_eq!(t.otherwise, [Step::PressIt]);
+    let Step::Do { action, anchor } = &t.steps[0] else {
+        panic!("{:?}", t.steps);
+    };
+    assert_eq!(action.target, Some(snap.nodes[2].id));
+    assert_eq!(anchor.as_deref(), Some(&anchor_of(&snap, snap.nodes[2].id)));
+    assert!(actions(&got).is_empty(), "nothing is done yet: {got:?}");
+
+    // What is not in the tree is said, and nothing is set.
+    let mut rig = Rig::new(&replies("when @99 <= 5: click @2\n"));
+    rig.port().start(request("catch it", 0));
+    let got = rig.until_replan();
+    assert!(triggers(&got).is_empty() && actions(&got).is_empty());
+}
+
+#[test]
 fn the_turn_message_is_the_world_text_with_the_users_words() {
     let mut rig = Rig::new(&replies("done\n"));
     rig.port().start(request("click the reply button", 0));

@@ -1,6 +1,6 @@
 // What Atlas is doing right now, from its status and its state events.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { atlasGetStatus, atlasSetEnabled, onAtlasState, type AtlasAvailability, type AtlasPermissions, type AtlasStatus, type AtlasUiState, type AtlasVoice } from "../lib/atlasIpc";
+import { atlasGetStatus, atlasSetEnabled, onAtlasLayout, onAtlasState, type AtlasAvailability, type AtlasPermissions, type AtlasStatus, type AtlasUiState, type AtlasVoice } from "../lib/atlasIpc";
 
 export interface Live {
   availability: AtlasAvailability;
@@ -36,21 +36,27 @@ export function useLive(permissions: AtlasPermissions | null): LiveControl {
   }, []);
 
   useEffect(() => {
-    let off: (() => void) | null = null;
+    const offs: (() => void)[] = [];
     let gone = false;
+    const keep = (p: Promise<(() => void) | null>) =>
+      void p.then((f) => {
+        if (gone) f?.();
+        else if (f) offs.push(f);
+      });
     refresh();
-    void onAtlasState((e) => {
-      newest.current++;
-      setLive({ availability: "running", state: e.state, voice: e.voice, reason: e.reason });
-    }).then((f) => {
-      if (gone) f?.();
-      else off = f;
-    });
+    keep(
+      onAtlasState((e) => {
+        newest.current++;
+        setLive({ availability: "running", state: e.state, voice: e.voice, reason: e.reason });
+      }),
+    );
+    // Switched off, maybe from the pill or the menu bar. No state event tells that.
+    keep(onAtlasLayout((e) => e.reset && refresh()));
     // What keeps Atlas from running can have changed while the person was elsewhere, for example in System Settings.
     window.addEventListener("focus", refresh);
     return () => {
       gone = true;
-      off?.();
+      for (const off of offs) off();
       window.removeEventListener("focus", refresh);
     };
   }, [refresh]);

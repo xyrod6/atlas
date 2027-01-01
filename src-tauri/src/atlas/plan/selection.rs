@@ -65,6 +65,9 @@ pub struct Focused<E> {
 /// An app's text; `None` is a read that failed or was not over at `until`.
 pub trait TextSource {
     type El;
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
     fn focused(&self, pid: i32, until: Instant) -> Option<Focused<Self::El>>;
     fn selected(&self, el: &Self::El, until: Instant) -> Option<String>;
     fn part(&self, el: &Self::El, at: usize, len: usize, until: Instant) -> Option<String>;
@@ -104,7 +107,7 @@ pub fn read<S: TextSource>(src: &S, spot: &Spot, until: Instant) -> Option<Selec
     match is_all(src, &f, until) {
         Some(true) => Some(Selection::All),
         // It may be all the text: that was not to be found out in time.
-        None if Instant::now() >= until => None,
+        None if src.now() >= until => None,
         _ => Some(Selection::Text(cut(&words, SEEN))),
     }
 }
