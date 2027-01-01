@@ -5,7 +5,6 @@ import { bytes } from "../lib/rate";
 import DownloadPanel from "../ui/DownloadPanel";
 import { ExternalLink, Group, Notice, Row } from "../ui/controls";
 
-/** Sleight-2B: what it brings, its download, and in the settings its version and how to remove it. */
 export default function ModelPanel({ settings }: { settings?: boolean }) {
   const { model, setModel } = useAtlas();
   const [error, setError] = useState<string | null>(null);
@@ -27,8 +26,14 @@ export default function ModelPanel({ settings }: { settings?: boolean }) {
       </Notice>
     );
   }
+  const other = model.other_model;
   return (
     <>
+      {settings && other && (
+        <Notice kind={other.problem ? "warn" : "plain"}>
+          {other.problem ? `Your own model in ${other.folder} cannot be used, so no fast model is running. ${other.problem}` : `Using your own model from ${other.folder}. Atlas has not checked it.`}
+        </Notice>
+      )}
       <Group>
         <div className="pad">
           <DownloadPanel name="Sleight-2B" size="2.2 GB" status={model} onInstall={() => void modelInstall().then(take)} onCancel={() => void modelCancel().then(take)} onLog={() => void modelLogOpen().then((r) => setError(r.ok ? null : r.error))}>

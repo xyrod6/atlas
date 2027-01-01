@@ -6,8 +6,7 @@ use crate::install::tests::{until, wait};
 use crate::install::{Installer, State, Status};
 use crate::test_server::{bytes, sha, Act, Server};
 
-/// In place of uv. It writes down how it was called, and makes what uv would make. `fail-<command>` and
-/// `hang-<command>` beside the folder of the installation make it fail or never end.
+/// `fail-<command>` and `hang-<command>` beside the folder of the installation make it fail or never end.
 const FAKE_UV: &str = r#"#!/bin/sh
 echo "uv $*" >> ../calls
 /usr/bin/env >> ../env
@@ -80,7 +79,6 @@ impl Case {
             archive: on("uv.tar.gz", &self.archive, "tools/uv.tar.gz"),
             uv: (FAKE_UV.len() as u64, sha(FAKE_UV.as_bytes())),
             files: vec![on("weights", &self.weights, "model/weights")],
-            // The fake Python is a script that writes down how it was called.
             locked_up: |_, exe| Command::new(exe),
         }
     }
@@ -448,7 +446,6 @@ fn the_environment_installs_for_real() {
     println!("{}", String::from_utf8_lossy(&out.stdout));
     assert!(out.stdout.starts_with(b"0.33.0 3.12.16"));
 
-    // A part of a file goes on, also with the real servers.
     let whole = dir.join("model/tokenizer.json");
     let part = dir.join("model/tokenizer.json.part");
     std::fs::rename(&whole, &part).unwrap();

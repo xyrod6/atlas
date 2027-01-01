@@ -1,5 +1,4 @@
-// The risky words of every language, by labels as they stand on buttons and in menus. Of each language also labels that
-// must not ask: a wrong word would ask on every press of a harmless button.
+// Of each language also labels that must not ask: a wrong word would ask on every press of a harmless button.
 
 use proptest::prelude::*;
 
@@ -492,7 +491,6 @@ fn labels_of(lang: &str) -> &'static Labels {
     LABELS.iter().find(|l| l.lang == lang).expect("no labels")
 }
 
-/// Both lists of one language, and five harmless labels at the least.
 fn check(lang: &str) {
     let l = labels_of(lang);
     assert!(l.free.len() >= 5, "{lang}");
@@ -606,7 +604,6 @@ fn risky() -> impl Strategy<Value = &'static str> {
 }
 
 proptest! {
-    /// Hidden characters, letters of full width and the case change nothing.
     #[test]
     fn no_way_to_write_it_makes_a_risky_label_safe(
         label in risky(),
@@ -639,7 +636,6 @@ proptest! {
         prop_assert!(is_risky_label(&written), "{written:?}");
     }
 
-    /// Any text at all is judged without a panic.
     #[test]
     fn any_label_is_judged(label in "\\PC{0,40}") {
         is_risky_label(&label);

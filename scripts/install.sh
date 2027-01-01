@@ -31,7 +31,6 @@ for arg in "$@"; do
   esac
 done
 
-# Runs a command that changes something; with --dry-run it is only shown.
 run() {
   if [ "$dry" = 1 ]; then
     say "  would run: $*"

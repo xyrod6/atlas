@@ -1,8 +1,5 @@
-// Accessibility hardware tests: need a host whose responsible app has the Accessibility (TCC) grant.
-// All are #[ignore]; run with
+// All #[ignore]: the app that launched cargo needs the Accessibility (TCC) grant. Run with
 //   cargo test --lib atlas::mac::hw_tests::hw_ax -- --ignored --test-threads=1 --nocapture
-//
-// They fail loudly, naming the app that needs the grant, when AXIsProcessTrusted() is false.
 
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -12,7 +9,6 @@ use crate::atlas::model::{Node, Snapshot};
 use crate::atlas::walk::{walk, SystemWalkClock, WalkBudget};
 use crate::atlas::walk_tests::check_invariants;
 
-// Public HIServices API, linked from the ApplicationServices framework.
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
     fn AXIsProcessTrusted() -> bool;
@@ -70,8 +66,7 @@ fn budget() -> WalkBudget {
     WalkBudget::default()
 }
 
-/// A Finder window this test opened itself, on a fresh temp directory. Closed (by its id) and the
-/// directory removed on drop, even on panic; no other Finder window is touched. Finder is never
+/// A Finder window this test opened itself: only it is closed, on drop, even on panic. Finder is never
 /// activated or quit.
 struct ScratchFinderWindow {
     dir: std::path::PathBuf,
@@ -167,17 +162,12 @@ const TARGETS: [(&str, &str); 8] = [
     ("Atlas", "Atlas"),
 ];
 
-/// Read-only walk of an app this test did not launch: `walk` with the real reader and clock
-/// only reads. It never goes through `snapshot_pid`, which performs Chromium/Electron enablement, i.e.
-/// writes `AXManualAccessibility` / `AXEnhancedUserInterface` into the user's own Chrome, Slack, Teams
-/// or VS Code. Their web content may therefore show up sparse here; that is the honest number for an
-/// app nobody switched accessibility on for.
+/// Not `snapshot_pid`, whose Chromium/Electron enablement writes `AXManualAccessibility` /
+/// `AXEnhancedUserInterface` into the user's own apps; their web content may therefore show up sparse.
 fn read_only_snapshot(pid: i32) -> Snapshot {
     walk(&MacAx::new(), pid, &budget(), &SystemWalkClock)
 }
 
-/// Prints an AX coverage table for whichever target apps are running. It asserts only that the
-/// reader returns structurally valid snapshots.
 /// It only READS: no enablement switch is written into any of the apps.
 #[test]
 #[ignore = "hardware: needs Accessibility; prints the AX coverage table"]
@@ -228,20 +218,9 @@ fn hw_ax_coverage_table() {
     );
 }
 
-// ---------------------------------------------------------------------------------------
-// Actuator hardware tests (hw_act_*).
-//
+// These act ONLY on scratch targets they create (a TextEdit document, a Calculator they launched) and never move the
+// real pointer. They also need Automation permission to drive TextEdit.
 //   cargo test --lib atlas::mac::hw_tests::hw_act -- --ignored --test-threads=1 --nocapture
-//
-// Safety rules for these tests:
-// - They act ONLY on scratch targets they create themselves: a TextEdit document made by the test
-//   (closed again at the end, even on panic) and a Calculator the test launched (refused when
-//   Calculator was already running). Before acting, the snapshot's window title must be the scratch
-//   document's own name; otherwise the test fails without touching anything.
-// - They never move the real pointer; `pointer()` is compared before and after.
-// - They need Accessibility for the app that launched cargo, and Automation permission for it to
-//   drive TextEdit through osascript (the scratch document is created and read back that way).
-// ---------------------------------------------------------------------------------------
 
 use std::ffi::c_void;
 
@@ -270,7 +249,6 @@ extern "C" {
     fn CFRelease(cf: *const c_void);
 }
 
-/// The real pointer position (a fresh null event reports the current cursor location).
 fn pointer() -> Pt {
     // SAFETY: CGEventCreate(NULL) returns an owned event (or NULL); it is read once and released.
     unsafe {
@@ -308,8 +286,7 @@ fn app_running(exact_name: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// A TextEdit document this test created. Closed (without saving) on drop; TextEdit is quit only if
-/// the test launched it.
+/// Closed without saving on drop; TextEdit is quit only if the test launched it.
 struct ScratchDoc {
     name: String,
     launched_textedit: bool,
@@ -335,9 +312,8 @@ impl ScratchDoc {
         ))
     }
 
-    /// Whether the document holds `want`, ignoring ASCII case: TextEdit's "capitalize automatically"
-    /// text service may upper-case a first letter some time after it was typed ("hello" -> "Hello",
-    /// "a" -> "A"), depending on the user's settings and timing. Delivery is what is under test.
+    /// Ignores ASCII case: TextEdit's "capitalize automatically" may upper-case a first letter some time
+    /// after it was typed.
     fn text_is(&self, want: &str) -> bool {
         self.text().eq_ignore_ascii_case(want)
     }
@@ -548,7 +524,6 @@ fn hw_act_key_and_scroll_events_leave_the_pointer_where_it_was() {
     let watch = RealInputWatch::start();
     let before = pointer();
 
-    // Type a line, select all with cmd+a (a key combo with flags), then scroll the text area.
     let typed = actuate(
         &act,
         &resolved(
@@ -637,8 +612,6 @@ fn digits(s: &str) -> String {
     s.chars().filter(|c| c.is_ascii_digit()).collect()
 }
 
-/// Read-only: prints what Calculator's actionable nodes call themselves (role, title, desc, id), so
-/// the resolver's spoken-number/operator normalisation is written against the real labels.
 #[test]
 #[ignore = "hardware: needs Accessibility; launches and quits its own Calculator (refuses if one is already running)"]
 fn hw_ax_calculator_labels() {
@@ -727,31 +700,9 @@ fn hw_act_calculator_press_seven_shows_in_the_display() {
     }
 }
 
-// ---------------------------------------------------------------------------------------
-// Observer, input tap and frontmost tracking (hw_tap_*, hw_observer_*, hw_frontmost_*).
-//
+// A session CGEventTap does NOT see events posted with `CGEventPostToPid` (measured on real hardware), so the tap
+// tests stand in for the user with HID-level posts. Only their own scratch TextEdit documents are touched.
 //   cargo test --lib atlas::mac::hw_tests::hw_tap -- --ignored --test-threads=1 --nocapture
-//   cargo test --lib atlas::mac::hw_tests::hw_observer -- --ignored --test-threads=1 --nocapture
-//   cargo test --lib atlas::mac::hw_tests::hw_frontmost -- --ignored --test-threads=1 --nocapture
-//
-// Same safety rules as the actuator tests: the only things touched are TextEdit scratch documents
-// the test makes itself (the window title is checked before anything is posted) and nothing else the
-// user owns. The real pointer is never moved.
-//
-// A session CGEventTap does NOT see events posted with `CGEventPostToPid` (measured on real
-// hardware); it sees only the user's real mouse and keys. So the agent's own events (all
-// `PostToPid`) can never reach the tap, and the tag filter is a second line only. To simulate "the
-// user" the tap tests post with `CGEventPost(kCGHIDEventTap)` instead, which the tap does see. That
-// post goes to whatever app is frontmost, so `post_hid_key` first checks that the front process is
-// the scratch TextEdit and posts only letters and Esc, which are harmless in a scratch document.
-//
-// A person is usually at the machine while these run: tests that depend on a quiet keyboard and
-// mouse wait up to ~3 s for quiet and otherwise report SKIPPED (environmental) instead of failing.
-//
-// The tap is active but pass-through (Accessibility only, no Input Monitoring). The tap
-// tests print `CGPreflightListenEventAccess()` so a run on a host WITHOUT Input Monitoring shows
-// that the tap works with Accessibility alone.
-// ---------------------------------------------------------------------------------------
 
 use std::sync::mpsc::Receiver;
 
@@ -775,9 +726,8 @@ fn own_pid() -> i32 {
     std::process::id() as i32
 }
 
-/// The `own_pid` the tap tests give the tap. A `CGEventPost` from this process carries this process's
-/// pid as its source pid (the tap ignores its own process's events, rule 2 in `tap.rs`), whereas real
-/// hardware events have source pid 0. 0 turns the rule off so a HID-level post stands in for the user.
+/// The tap ignores events with its own pid as source. 0 turns that off (real hardware events have source
+/// pid 0), so a HID-level post from this process stands in for the user.
 const SIMULATED_USER_PID: i32 = 0;
 
 /// One key event to `pid` only. `tag` None = untagged (what real hardware looks like to the tap).
@@ -805,13 +755,11 @@ fn post_hid_key(pid: i32, code: u16, down: bool) {
     CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&e));
 }
 
-/// A key press (down then up) at the HID level.
 fn hid_press(pid: i32, code: u16) {
     post_hid_key(pid, code, true);
     post_hid_key(pid, code, false);
 }
 
-/// Brings the scratch TextEdit to the front and waits until the window server agrees.
 fn front_scratch_textedit(pid: i32) {
     osascript("tell application \"TextEdit\" to activate");
     assert!(
@@ -861,8 +809,6 @@ fn only_untagged_nonzero_motion_and_clicks_count_as_real_pointer_input() {
     }));
 }
 
-/// A raw tap that only records whether a person moved the mouse, for tests that compare the real
-/// pointer before and after.
 struct RealInputWatch {
     _tap: MacInputTap,
     rx: Receiver<UserInput>,
@@ -892,8 +838,7 @@ impl RealInputWatch {
     }
 }
 
-/// Waits up to `total` for `quiet` without any input on a raw tap. False = a person kept using the
-/// machine; the caller reports SKIPPED. Everything read meanwhile is discarded.
+/// False = a person kept using the machine; the caller reports SKIPPED.
 fn wait_for_quiet_input(rx: &Receiver<UserInput>, quiet: Duration, total: Duration) -> bool {
     let deadline = Instant::now() + total;
     let mut last_input = Instant::now();
@@ -954,7 +899,6 @@ fn hw_tap_a_post_to_pid_event_is_invisible_to_the_tap_and_still_reaches_the_app(
          so the tag filter is a live defence again; update the docs in tap.rs and input_tap.rs"
     );
 
-    // Pass-through, and the key was delivered: TextEdit typed it although the tap never saw it.
     assert!(
         wait_until(Duration::from_secs(3), || doc.text_is("a")),
         "scratch document holds {:?}, expected \"a\" (the PostToPid key was not delivered)",
@@ -962,7 +906,7 @@ fn hw_tap_a_post_to_pid_event_is_invisible_to_the_tap_and_still_reaches_the_app(
     );
 
     // Positive control: a HID-level post IS seen, so the silence above is about PostToPid and not a
-    // dead tap. The tap passes it through too ("ab").
+    // dead tap.
     front_scratch_textedit(pid);
     hid_press(pid, 11);
     let seen_b = drain_for(&rx, Duration::from_secs(3), |g| {
@@ -1027,8 +971,6 @@ fn hw_tap_an_untagged_key_pauses_and_esc_esc_kills() {
         }
     }
 
-    // A HID-level key with no tag (what a human typing looks like; PostToPid would be invisible to the
-    // tap) pauses. A letter is harmless in the scratch document.
     hid_press(pid, 0);
     pump(&rx, &mut t, &mut signals, start, 500);
     assert_eq!(
@@ -1053,9 +995,7 @@ fn hw_tap_an_untagged_key_pauses_and_esc_esc_kills() {
     tap.stop();
 }
 
-// The executor's `MacAct` gate reads Secure Event Input live on every check, so the
-// function must be callable from outside the tap module. A compile-level check: taking the function
-// pointer is enough, nothing is called (the answer depends on what the user has focused).
+// A compile-level check: nothing is called, since the answer depends on what the user has focused.
 #[test]
 fn secure_input_enabled_is_public_for_the_executors_gate() {
     let live: fn() -> bool = secure_input_enabled;
@@ -1073,12 +1013,8 @@ fn wait_until(timeout: Duration, cond: impl Fn() -> bool) -> bool {
     cond()
 }
 
-// The production entry point, `start_takeover`, through a real tap. The other
-// hw_tap tests use the raw `start` and run the `Takeover` machine in the test; this one checks what
-// the runtime actually reads: the shared cell and the signal channel, timed by the CGEvent
-// timestamps. A wrong timestamp unit (mach ticks read as ns, or the other way round) shows up here as
-// a pause that never lifts, lifts at once, or a dead Esc pair. The tap logs the TsUnit it chose once
-// ("[atlas-tap] ..."): read it in the --nocapture output; it cannot be asserted from here.
+// A wrong timestamp unit (mach ticks read as ns, or the other way round) shows up here as a pause that never lifts,
+// lifts at once, or a dead Esc pair.
 #[test]
 #[ignore = "hardware: needs Accessibility and Automation for TextEdit; creates and closes its own scratch document"]
 fn hw_tap_takeover_publishes_pause_resume_and_kill_to_the_shared_cell() {
@@ -1088,8 +1024,7 @@ fn hw_tap_takeover_publishes_pause_resume_and_kill_to_the_shared_cell() {
     let (pid, _snap, _act) = doc.snapshot();
     let (tap, cell, rx) = MacInputTap::start_takeover(SIMULATED_USER_PID)
         .expect("the production tap must start with Accessibility alone");
-    // A person at the machine pauses a fresh tap too. Wait (up to ~3 s) for the cell to stay unpaused
-    // for 1 s, discard any transition the person caused, and otherwise report SKIPPED.
+    // A person at the machine pauses a fresh tap too.
     let quiet_since = Instant::now();
     let quiet = loop {
         if cell.paused() {
@@ -1116,8 +1051,6 @@ fn hw_tap_takeover_publishes_pause_resume_and_kill_to_the_shared_cell() {
     front_scratch_textedit(pid);
     println!("secure event input at start: {}", secure_input_enabled());
 
-    // 1. An untagged key (what a human typing looks like; HID-level, PostToPid is invisible to the tap)
-    //    publishes a pause and sends the transition.
     let t0 = Instant::now();
     hid_press(pid, 0);
     assert!(
@@ -1127,7 +1060,6 @@ fn hw_tap_takeover_publishes_pause_resume_and_kill_to_the_shared_cell() {
     assert!(!cell.killed());
     assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(Signal::Pause));
 
-    // 2. 1.5 s of quiet lifts it, measured on the event clock: not before, and not never.
     let lifted = wait_until(Duration::from_secs(5), || !cell.paused());
     let after = t0.elapsed();
     assert!(
@@ -1146,7 +1078,6 @@ fn hw_tap_takeover_publishes_pause_resume_and_kill_to_the_shared_cell() {
     assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(Signal::Resume));
     assert!(cell.since_ms() > 0, "the cell dates its transitions");
 
-    // 3. Esc, Esc inside 600 ms kills, and the cell says so.
     front_scratch_textedit(pid);
     for _ in 0..2 {
         hid_press(pid, ESC_KEYCODE);
@@ -1265,10 +1196,8 @@ fn hw_observer_focus_events_arrive_with_p50_under_50ms() {
 #[ignore = "hardware: needs Accessibility and Automation for TextEdit; creates and closes its own scratch document"]
 fn hw_frontmost_follows_the_scratch_textedit_and_reports_app_activated() {
     require_trusted("hw_frontmost_follows_the_scratch_textedit_and_reports_app_activated");
-    // The tracker seeds itself silently with whoever is in front when it starts: that is not a change,
-    // so no AppActivated follows for it. A previous test (or the user) may have left TextEdit in front,
-    // and then activating it again is no transition (this made the first hardware run fail). Put
-    // Finder in front first, so TextEdit's activation is a real change.
+    // The tracker seeds itself silently with the front app, so activating that one again gives no event:
+    // put Finder in front first, in case TextEdit was left there.
     let finder = find_pid("Finder").expect("Finder is not running");
     osascript("tell application \"Finder\" to activate");
     assert!(
@@ -1345,9 +1274,6 @@ fn hw_window_order_names_an_app_behind_the_one_in_front() {
     println!("behind the front app ({front}): {behind:?}");
 }
 
-/// On the real desktop: "open the calculator app" (a fuzzy name) launches Calculator through the same
-/// `open_app` the actuator and the target-less path use, and the frontmost probe then finds it (this
-/// app, or here the test, is never the target).
 #[test]
 #[ignore = "hardware: launches and quits its own Calculator (refuses if one is already running)"]
 fn hw_open_launches_calculator_by_a_fuzzy_name_and_the_probe_finds_it() {
@@ -1395,10 +1321,7 @@ fn hw_open_launches_calculator_by_a_fuzzy_name_and_the_probe_finds_it() {
     }
 }
 
-/// `Action::Spotlight` on the real desktop. The act is aimed at Finder's snapshot handle (an app
-/// that is always running and takes no text from this test), and must still open Spotlight globally through the HID
-/// tap, type the name there and launch Calculator, leaving the driven app alone. Run it with the Mac unlocked and no
-/// other app grabbing cmd+space:
+/// Run it with the Mac unlocked and no other app grabbing cmd+space:
 ///   cargo test --lib atlas::mac::hw_tests::hw_spotlight -- --ignored --test-threads=1 --nocapture
 #[test]
 #[ignore = "hardware: needs Accessibility; presses cmd+space and launches (then quits) its own Calculator, refuses if one is already running"]
@@ -1450,19 +1373,11 @@ fn hw_spotlight_opens_calculator_by_name_through_the_global_hid_tap() {
         );
         std::thread::sleep(Duration::from_millis(100));
     }
-    // The receipt is the contract's own: the frontmost app changed within ~1500 ms, so it is verified.
     println!("SPOTLIGHT receipt: {:?}", receipt(r.delivery, r.verify));
 }
 
-// ---------------------------------------------------------------------------------------
-// ClickAt / DragAt / OpenUrl on the real desktop.
-//
+// The user's own Chrome is only touched by the OpenUrl test, which closes the tab it opened.
 //   cargo test --lib atlas::mac::hw_tests::hw_v2 -- --ignored --test-threads=1 --nocapture
-//
-// Each test opens and quits what it uses (Calculator, a scratch TextEdit document, a throwaway
-// Chrome profile on a file:// fixture). The user's own Chrome is only touched by the OpenUrl test, which
-// closes the tab it opened.
-// ---------------------------------------------------------------------------------------
 
 use crate::atlas::action::MouseButton;
 use crate::atlas::model::Rect;
@@ -1573,7 +1488,6 @@ fn hw_double_click_at_selects_a_word_in_a_scratch_textedit_document() {
     // the text only puts the caret at the end); 30 pt in and 8 pt down is over its first letters.
     let (x, y) = (f.x + 30.0, f.y + 8.0);
 
-    // Nothing is selected before (a click first would only place the caret).
     let (_, probe) = MacAct::snapshot(pid, &budget());
     let before = probe
         .read_target(area)
@@ -1619,7 +1533,6 @@ fn hw_double_click_at_selects_a_word_in_a_scratch_textedit_document() {
 #[ignore = "hardware: opens https://example.com in the default browser and closes that tab again"]
 fn hw_open_url_opens_the_page_in_the_default_browser() {
     require_trusted("hw_open_url_opens_the_page_in_the_default_browser");
-    // Any bound app will do as the actuator's handle; a scratch TextEdit document is the one this suite owns.
     let doc = ScratchDoc::open();
     let (pid, _, act) = doc.snapshot();
     let url = "https://example.com/?atlas-hw";
@@ -1739,7 +1652,6 @@ fn hw_click_at_lands_in_chrome_web_content() {
     let pid = chrome.child.id() as i32;
     let (snap, act) = MacAct::snapshot(pid, &budget());
     let win = snap.nodes[0].frame.expect("the Chrome window has a frame");
-    // Well inside the page, below the toolbar.
     let (x, y) = (win.x + win.w / 2.0, win.y + win.h / 2.0 + 60.0);
     let watch = RealInputWatch::start();
     let before = pointer();

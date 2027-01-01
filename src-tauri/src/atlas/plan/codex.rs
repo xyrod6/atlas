@@ -1,16 +1,5 @@
-//! A planner's turn through the `codex` program that the user installed and signed in to with their ChatGPT plan
-//! (`chatgpt:<model>`). `codex_tests.rs` is the spec; it runs a stand-in script, never the real one.
-//!
-//! One process for each turn, `codex exec`. It gives its answer in one piece and takes about half a second to start, so a
-//! turn is slower than with `claude`. The mode that would stay warm and stream (`codex app-server`) always loads the
-//! user's own configuration, with its MCP servers and hooks, and these have no business in a program that reads the
-//! screen.
-//!
-//! What it may do: answer. Its own tools, plugins, hooks, apps, web search and subagents are switched off, the user's
-//! configuration and rules are not loaded, it asks for no approval, and what is left (an editor for files) runs into its
-//! read-only sandbox. It works in an empty folder of its own, keeps no session, and is killed with Atlas.
-//!
-//! The sign-in stays codex's own business: Atlas does not read it, and gives it no key either.
+//! A planner's turn through the user's own `codex`, one `codex exec` a turn, allowed only to answer.
+//! Not `codex app-server`: it always loads the user's configuration, MCP servers and hooks included.
 
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
@@ -31,11 +20,10 @@ use crate::programs;
 use crate::support::write_private_file;
 
 const POLL: Duration = Duration::from_millis(20);
-/// The model that codex itself takes.
 pub const DEFAULT_MODEL: &str = "default";
 
-/// Everything that can do more than answer. A version of codex that does not know a name refuses to start, so only those
-/// it lists are switched off (`known_features`).
+/// Everything that can do more than answer. Codex refuses to start on an unknown name, so only listed ones are
+/// switched off.
 const OFF: [&str; 25] = [
     "shell_tool",
     "unified_exec",
@@ -63,26 +51,23 @@ const OFF: [&str; 25] = [
     "workspace_dependencies",
     "statsig_gates",
 ];
-/// Without this name in its list the program is too old, or too new, to be locked up as above.
+/// Without this feature the program is too old or too new to be locked up.
 const NEEDED: &str = "shell_tool";
-/// The newest version whose tools are all known to be off or harmless with the arguments below. A newer one may have a
-/// new tool that is on by itself, so it is not used until somebody has looked at it.
+/// Newest version checked: a newer one may have a new tool that is on by itself.
 pub const CHECKED: &str = "0.180.0";
 pub const NOT_CHECKED: &str = "codex version not checked";
 
-/// "0.180.0" as numbers. An early version ("0.181.0-alpha.1") counts as the finished one.
+/// A pre-release counts as the finished version.
 fn numbers(version: &str) -> Option<(u32, u32, u32)> {
     let mut parts = version.split(['.', '-']).map(|p| p.parse().ok());
     Some((parts.next()??, parts.next()??, parts.next()??))
 }
 
-/// Whether a codex of this version may be started.
 pub fn is_checked(version: &str) -> bool {
     numbers(version).is_some_and(|v| numbers(CHECKED).is_some_and(|newest| v <= newest))
 }
 
-/// The arguments after the program. Nothing of the user or the screen is among them: other users of this Mac can see
-/// the arguments of a process.
+/// Nothing of the user or the screen goes in: other users of this Mac can see a process's arguments.
 fn argv(
     model: &str,
     effort: &str,
@@ -130,12 +115,11 @@ fn argv(
     if picture {
         args.extend(["-i".into(), dir.join("screen.jpg").display().to_string()]);
     }
-    // The message comes on stdin.
     args.push("-".into());
     args
 }
 
-/// The features that the program at `exe` has; asked once.
+/// Asked once per program.
 fn known_features(exe: &Path) -> Result<HashSet<String>, String> {
     static ASKED: Mutex<Option<(PathBuf, HashSet<String>)>> = Mutex::new(None);
     let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
@@ -164,7 +148,6 @@ fn known_features(exe: &Path) -> Result<HashSet<String>, String> {
     Ok(known)
 }
 
-/// What one line of `--json` means for the turn.
 #[derive(Debug, PartialEq)]
 enum Said {
     Text(String),
@@ -202,7 +185,7 @@ fn said(line: &str) -> Said {
 }
 
 pub struct Codex {
-    /// `None`: the user's own, looked for at every turn.
+    /// `None`: looked for at every turn.
     pub(super) program: Option<PathBuf>,
     model: String,
     effort: String,
@@ -297,7 +280,7 @@ impl Codex {
     }
 }
 
-/// A running turn; dropping it kills the process and deletes its folder.
+/// Dropping it kills the process and deletes its folder.
 struct Turn {
     child: Child,
     killer: Killer,

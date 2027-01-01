@@ -1,14 +1,6 @@
-//! The words on a button or in a menu that send, delete or pay, in the languages the speech model knows but for English
-//! (its words are in `safety.rs`), and how the words of a label are read.
-//!
-//! For a native speaker who checks a list:
-//! - A word is here only if on a button or in a menu it clearly sends, deletes or pays, and rarely means anything else
-//!   there. A missing word leaves one press without a question; a wrong one asks on every press of a harmless button.
-//! - Only whole words count: "löschen" is not found in "Gelöschte Objekte".
-//! - A word with an accent counts only with that accent ("köp" is no "kop"). One without is also found when the
-//!   label has one. Romanian, Greek, Russian and Ukrainian words are written without accents here.
-//! - `FREE` has what holds such a word and is harmless. It goes before the others.
-//! - Every list has labels to test it with, of both kinds, in `risky_words_tests.rs`.
+//! Non-English words on a button or menu that send, delete or pay (English is in `safety.rs`). Whole words only.
+//! An accented word counts only with its accent; one without also matches an accented label. `FREE` wins.
+//! A word belongs only if it rarely means anything else there. Romanian, Greek, Russian and Ukrainian: no accents.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -16,7 +8,7 @@ use std::sync::OnceLock;
 use unicode_normalization::char::is_combining_mark;
 use unicode_normalization::UnicodeNormalization;
 
-/// What a word does. The question names it in English, so "send it" and "delete it" answer it.
+/// The question names it in English, so "send it" and "delete it" answer it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Deed {
     Send,
@@ -35,7 +27,6 @@ impl Deed {
     }
 }
 
-/// One word or phrase of a language.
 type Word = (&'static str, &'static str, Deed);
 
 #[rustfmt::skip]
@@ -330,7 +321,7 @@ const LANGUAGES: [&[Word]; 17] = [
     NORWEGIAN, FINNISH, CZECH, ROMANIAN, GREEK, RUSSIAN, UKRAINIAN,
 ];
 
-/// Harmless, although it holds one of the words above.
+/// Harmless although it holds one of the words above.
 #[rustfmt::skip]
 const FREE: &[(&str, &str)] = &[
     ("es", "borrar formato"),
@@ -351,14 +342,12 @@ const FREE: &[(&str, &str)] = &[
     ("en", "background remover"),
 ];
 
-/// One word of a label.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Token {
-    /// As it is written, each letter in its plain form (a wide or a circled "S" is an "S").
+    /// A wide or circled "S" is an "S".
     written: String,
-    /// In small letters.
     full: String,
-    /// The same without accents.
+    /// Without accents.
     pub(super) plain: String,
 }
 
@@ -373,7 +362,6 @@ impl Token {
         }
     }
 
-    /// It begins with a capital letter.
     pub(super) fn is_a_name(&self) -> bool {
         self.written.chars().next().is_some_and(char::is_uppercase)
     }
@@ -383,18 +371,17 @@ fn without_accents(text: &str) -> String {
     text.nfd().filter(|c| !is_combining_mark(*c)).collect()
 }
 
-/// Nobody sees these inside a word.
 fn is_hidden(c: char) -> bool {
     super::hidden::is_hidden(c) || c == '\u{fe0f}'
 }
 
-/// The words of `text`, split at everything that is no letter or digit. Hidden characters are left out.
+/// Hidden characters are left out.
 pub(super) fn tokens(text: &str) -> Vec<Token> {
     let words = pieces(text).into_iter();
     words.map(|w| Token::new(w.concat())).collect()
 }
 
-/// The words of `text`, each in the pieces that the hidden characters cut it into.
+/// Each word in the pieces that hidden characters cut it into.
 fn pieces(text: &str) -> Vec<Vec<String>> {
     let mut words = vec![vec![String::new()]];
     for c in text.chars() {
@@ -417,8 +404,7 @@ fn pieces(text: &str) -> Vec<Vec<String>> {
     words
 }
 
-/// Where `hit` first finds something in the words of `text`, and what. A hidden character may stand inside a word or
-/// between two, so it is tried both ways.
+/// A hidden character may stand inside a word or between two, so both are tried.
 pub(super) fn find(
     text: &str,
     hit: impl Fn(&[Token]) -> Option<(usize, String)>,
@@ -434,10 +420,10 @@ pub(super) fn find(
         .or_else(|| in_pieces(&words, hit))
 }
 
-/// Most pieces of one word that are put together in every way; a label with more is hiding something.
+/// A label with more pieces is hiding something.
 const MAX_PIECES: usize = 12;
 
-/// Hidden characters inside a word as well as around it: any pieces in a row may be the word.
+/// Any pieces in a row may be the word.
 fn in_pieces(
     words: &[Vec<String>],
     hit: impl Fn(&[Token]) -> Option<(usize, String)>,
@@ -458,7 +444,7 @@ fn in_pieces(
     None
 }
 
-/// The lists, looked up by the first word.
+/// Keyed by first word.
 #[derive(Default)]
 struct Lists {
     risky: HashMap<String, Vec<(Vec<String>, Deed)>>,
@@ -485,7 +471,6 @@ fn lists() -> &'static Lists {
     })
 }
 
-/// Whether the words of a list stand at the beginning of `toks`.
 fn begins_with(toks: &[Token], words: &[String]) -> bool {
     let same = |t: &Token, w: &String| {
         if without_accents(w) == *w {
@@ -497,7 +482,7 @@ fn begins_with(toks: &[Token], words: &[String]) -> bool {
     toks.len() >= words.len() && toks.iter().zip(words).all(|(t, w)| same(t, w))
 }
 
-/// How many words a harmless phrase at the beginning of `toks` has; 0: there is none.
+/// Length in words of a harmless phrase at the start; 0 for none.
 pub(super) fn free_at(toks: &[Token]) -> usize {
     let of = |key: &str| lists().free.get(key).into_iter().flatten();
     let Some(first) = toks.first() else { return 0 };
@@ -509,7 +494,6 @@ pub(super) fn free_at(toks: &[Token]) -> usize {
         .unwrap_or(0)
 }
 
-/// What a word or phrase of another language at the beginning of `toks` does.
 pub(super) fn risky_at(toks: &[Token]) -> Option<&'static str> {
     let first = toks.first()?;
     let of = |key: &str| lists().risky.get(key).into_iter().flatten();
@@ -526,7 +510,6 @@ const CYRILLIC: [&str; 2] = [
 ];
 const GREEK_LETTERS: [&str; 2] = ["ΑΒΕΖΗΙΚΜΝΟΡΤΥΧαικνορυ", "abezhikmnoptyxaiknopu"];
 
-/// The Latin letter that `c` of another script looks like.
 fn looks_like(c: char) -> Option<char> {
     [CYRILLIC, GREEK_LETTERS].iter().find_map(|[from, to]| {
         let at = from.chars().position(|f| f == c)?;
@@ -534,13 +517,12 @@ fn looks_like(c: char) -> Option<char> {
     })
 }
 
-/// The word in Latin letters that `t` only looks like, when it is written in others that look the same.
+/// The Latin word that `t` only looks like.
 pub(super) fn disguised(t: &Token) -> Option<String> {
     t.written.chars().map(looks_like).collect()
 }
 
-/// Whether `t` has letters of two scripts, as no word has that is not meant to look like another: Latin and Cyrillic
-/// ones, or Latin ones and Greek ones that look the same ("µTorrent" and "kΩ" are names).
+/// Latin mixed with Cyrillic or look-alike Greek means a disguise ("µTorrent" and "kΩ" are names).
 pub(super) fn mixes_scripts(t: &Token) -> bool {
     let has = |is: fn(char) -> bool| t.written.chars().any(is);
     let latin =

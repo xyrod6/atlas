@@ -1,6 +1,3 @@
-// Dispositions, receipts and the AX error map. The table and the code map are described at the top
-// of `action.rs`.
-
 use proptest::prelude::*;
 
 use crate::atlas::action::*;
@@ -94,8 +91,6 @@ fn nothing_that_was_sent_is_ever_reported_as_not_delivered() {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 128, failure_persistence: None, ..ProptestConfig::default() })]
 
-    /// Whatever the delivery and evidence, a receipt says that it is safe to try again only
-    /// when nothing was sent.
     #[test]
     fn receipts_are_safe_to_retry_only_when_nothing_was_sent(
         idx in 0usize..15,
@@ -159,7 +154,6 @@ fn unknown_ax_errors_fail_closed_as_uncertain() {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 128, failure_persistence: None, ..ProptestConfig::default() })]
 
-    /// Only the five documented codes may say "not performed"; everything else non-zero stays retry-unsafe.
     #[test]
     fn only_the_documented_codes_are_safe_to_retry(code in any::<i32>()) {
         let d = delivery_from_ax_error(code);

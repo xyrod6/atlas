@@ -1,88 +1,5 @@
-//! Local resolver: short utterances to an action without a model.
-//!
-//! `parse_utterance` (grammar) then `resolve` (match against the snapshot); `resolve_utterance`
-//! does both and sends everything the grammar does not cover to the planner.
-//!
-//! # Grammar (`parse_utterance`)
-//! Words are split on whitespace; ASR punctuation (`. , ! ? ; : " ' ( )` and a hyphen inside
-//! "right-click") is ignored. Matching is case-insensitive.
-//! - A spoken address at the very start is dropped first: atlas, hey/ok/okay atlas, with ASR
-//!   punctuation after it. Just the name is `NoMatch` in `resolve_utterance`.
-//! - `None` (-> planner) when: empty; more than 12 words (counted before filler removal); the
-//!   words "and then" appear; an `open`/`launch`/`switch to` name holds the word "and" with more
-//!   words after it ("open textedit and write a haiku": a compound request); the verb is not in
-//!   this list; a verb has no object.
-//! - Fillers are dropped everywhere except inside typed text: please, um, uh, uhh, er, hmm, just,
-//!   kindly, hey, and the lead-ins "can you", "could you", "would you", "will you". Articles
-//!   a/an/the and the particle "on" (after a click verb) are dropped from targets.
-//! - Control, whole utterance only (after fillers): stop | stop it | cancel | never mind |
-//!   nevermind -> `Stop`; wait | hold on -> `Wait`; yes | yeah | yep | go ahead | do it -> `Yes`;
-//!   no | nope | no thanks | don't | do not | don't do it -> `No`.
-//! - Click verbs: click, press, tap, select, choose, pick. `right click` / `right-click` ->
-//!   `RightClick`. `open` followed by an ordinal or a role noun is a `Click`; `open`/`launch`/
-//!   `switch to` followed by anything else is `OpenApp` (name as spoken, original case, trailing
-//!   punctuation dropped). `double click`, `focus`, etc. are not local (`None`).
-//! - `Target`: `label` = the remaining words lower-cased, single-spaced (may be empty); `role`
-//!   from a role noun (removed from the label): button(s) -> Button; link(s) -> Link; tab(s) ->
-//!   Tab; checkbox -> Checkbox; field, textbox, input -> TextInput; email(s), message(s),
-//!   result(s), row(s), item(s) -> Row. `ordinal`: first..tenth, 1st..10th -> `Nth(n)`, last ->
-//!   `Last` (removed from the label). A target with an empty label, no role and no ordinal is
-//!   not a target (`None`).
-//! - `type <text> [in|into [the] <target>]`: `text` is the verbatim remainder (fillers NOT removed,
-//!   inner punctuation kept) with trailing `.`, `!`, `?` removed. The text is split at the LAST
-//!   " in " or " into " when 1 to 3 words follow it. `type` alone is `None`, and so is a text that ends in a key
-//!   to press ("... and press enter").
-//! - `scroll <dir> [amount]`: dir up|down|left|right; amount: none or "a little" or "a bit" -> 1;
-//!   "a lot" -> 5; a number or number word (1..20) with an optional "pages"/"page" -> that,
-//!   clamped to 20.
-//! - `choose|select|pick|click <item> from [the] <menu> menu` -> `Menu{path:[menu, item]}` in
-//!   the spoken case (checked before the plain click rule).
-//!
-//! # Matching (`resolve`)
-//! Candidates must be actionable for the verb (and never anything else):
-//! - Click: `"press"` in `actions`, or an editor role (clicking a field focuses it);
-//! - RightClick: `"menu"` in `actions`;
-//! - Type `into`: an editor role (AXTextField, AXTextArea, AXSearchField, AXComboBox) that is
-//!   not secure (role or subrole `AXSecureTextField`).
-//!
-//! Role mapping for `RoleClass`: Button: AXButton, AXPopUpButton, AXMenuButton; Link: AXLink;
-//! Row: AXRow, AXCell; Tab: AXTab, AXRadioButton; Checkbox: AXCheckBox; TextInput: AXTextField,
-//! AXTextArea, AXSearchField, AXComboBox.
-//!
-//! Label text of a node = its title, or its desc when the title is empty (the better of the two
-//! scores). Both sides are normalized: lower-case, diacritics removed (NFD, marks dropped),
-//! non-alphanumerics become spaces, runs of spaces collapse.
-//! - An exact normalized match scores 1.0 and when exactly one candidate matches exactly it wins,
-//!   whatever else scores (no margin check).
-//! - A 1-edit (Levenshtein) typo matches a word of 5 or more chars; shorter words and 2 or more
-//!   edits do not match. Words containing a digit (on either side) are exact only: a number one
-//!   digit off is another number, not a typo.
-//! - Spoken and written numbers and operators compare equal: zero..twenty are digits, and
-//!   plus/add/+, minus/subtract/-/−, times/multiply/×/*, divide/divided/÷//, equals/equal/=,
-//!   point/dot/. are one token each (a symbol only when it is the whole label). Number words become
-//!   digits first, so they get no typo tolerance either.
-//! - A role noun in the utterance is a strong prior: with `role` set, nodes of that role class
-//!   beat same-label nodes of other classes.
-//! - Accept the best candidate only with score >= 0.80; otherwise `NoMatch`. Without an exact
-//!   unique match, a second candidate within 0.15 of the best makes the result `Ambiguous`,
-//!   listing every candidate within 0.15 of the best (and >= 0.80) in visual order.
-//! - Ordinals pick the n-th (or last) of the candidates in visual order: frame y, then x; nodes
-//!   without a frame come after those with one, in snapshot order. Candidates within the margin
-//!   that matched exactly are the only ones counted when any exist (typo matches count only when
-//!   there is no exact one: "the second reply" skips "Replay"). An ordinal bypasses the
-//!   ambiguity check; out of range is `NoMatch`. With an empty label the candidates are all
-//!   nodes of the role class. With no label and no ordinal, a lone candidate of the role wins,
-//!   several are `Ambiguous`.
-//!
-//! # Results
-//! `Local(ResolvedAction{action, target, pid: snapshot.app.pid, bundle_id: snapshot.app.bundle_id})`:
-//! Click -> `Press`; RightClick -> `ShowMenu`; Type -> `TypeText(text)` (target `None` when no
-//! `into`); Scroll up/down -> `Scroll{dy}` in pages, down positive; Menu -> `MenuPath`;
-//! OpenApp -> `OpenApp(name)`, unless exactly one node with a `press` action has a title or
-//! description equal to the name (normalized): then it is `Press` on that node ("open Safari"
-//! with a Safari button on screen; two such nodes still launch the app). The Menu, Scroll and
-//! OpenApp results have `target: None`. Scroll left/right is
-//! `NeedsPlanner`. `Control` intents resolve to `Resolution::Control`.
+//! Local resolver: short utterances to an action without a model. Whatever the grammar does not cover
+//! goes to the planner.
 
 use unicode_normalization::char::is_combining_mark;
 use unicode_normalization::UnicodeNormalization;
@@ -156,9 +73,8 @@ pub enum Intent {
     OpenUrl {
         url: String,
     },
-    /// A keyboard shortcut or a named key: "paste", "new tab", "go back", "press escape".
     Key(KeyCombo),
-    /// "take a screenshot" (`window: false`, the whole screen) or "screenshot this window".
+    /// `window: false` is the whole screen.
     Screenshot {
         window: bool,
     },
@@ -173,18 +89,12 @@ pub enum Resolution {
     NeedsPlanner,
 }
 
-// ---------------------------------------------------------------------------
-// Parsing
-// ---------------------------------------------------------------------------
-
 const MAX_WORDS: usize = 12;
 const FILLERS: [&str; 8] = ["please", "um", "uh", "uhh", "er", "hmm", "just", "kindly"];
-// `hey` is a filler too; kept apart only to keep the line short.
 const FILLERS_MORE: [&str; 1] = ["hey"];
-/// Spoken lead words that only start a sentence ("So could you open terminal?"). They are skipped
-/// before the verb and nowhere else: inside a command "and" or "now" may belong to a name or a label.
+/// Skipped before the verb only: inside a command "and" or "now" may belong to a name or a label.
 const LEAD_FILLERS: [&str; 7] = ["so", "okay", "ok", "now", "and", "well", "alright"];
-/// Polite openings before the verb, longest first.
+/// Longest first.
 const LEAD_INS: [&[&str]; 8] = [
     &["would", "you", "mind"],
     &["is", "it", "possible", "to"],
@@ -195,7 +105,6 @@ const LEAD_INS: [&[&str]; 8] = [
     &["can", "we"],
     &["could", "we"],
 ];
-/// What joins a request to the one before it, or says that it is one.
 const JOINS: [&[&str]; 4] = [
     &["then"],
     &["i", "want", "you", "to"],
@@ -210,12 +119,10 @@ fn is_filler(w: &str) -> bool {
     w.is_empty() || FILLERS.contains(&w) || FILLERS_MORE.contains(&w)
 }
 
-/// What the user calls this assistant.
 const ADDRESS_NAMES: [&str; 2] = ["atlas", "atlas"];
-/// Words that may come right before the name: "hey Atlas", "ok Atlas".
+/// May come right before the name.
 const ADDRESS_LEADS: [&str; 3] = ["hey", "ok", "okay"];
 
-/// The first whitespace-separated token and everything after it.
 fn first_token(s: &str) -> (&str, &str) {
     let s = s.trim_start();
     match s.find(char::is_whitespace) {
@@ -224,16 +131,14 @@ fn first_token(s: &str) -> (&str, &str) {
     }
 }
 
-/// A token as the ASR wrote it, without the punctuation around it ("Atlas," -> "atlas").
+/// Without ASR punctuation, lower-cased.
 fn bare(token: &str) -> String {
     token
         .trim_matches(|c: char| !c.is_alphanumeric())
         .to_lowercase()
 }
 
-/// The utterance without a spoken address at its very start: "Atlas, open Calculator", "hey atlas
-/// click send", "ok Atlas ...". Only the start counts: "open Atlas Maps" and "the
-/// atlas app" keep the word, as it is part of what was asked. The rest is returned as said.
+/// Drops a spoken address at the very start only: "open Atlas Maps" keeps the word.
 pub fn strip_address(t: &str) -> &str {
     let (a, after) = first_token(t);
     let a = bare(a);
@@ -249,25 +154,23 @@ pub fn strip_address(t: &str) -> &str {
     t.trim_start()
 }
 
-/// Only the name was said ("Atlas.", "hey atlas"): the user getting attention, not a command.
+/// Only the name was said: not a command.
 pub fn is_address_only(t: &str) -> bool {
     let t = t.trim_start();
     let rest = strip_address(t);
     rest.len() < t.len() && rest.trim_matches(|c: char| !c.is_alphanumeric()).is_empty()
 }
 
-/// A one-word follow-up to what Atlas just did. A grammar of its own, beside `Intent`: the
-/// words mean nothing without the session memory, so the runtime decides what to do with them.
+/// Not part of `Intent`: these words mean nothing without the session memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FollowUp {
-    /// Carry on with the task the user interrupted.
+    /// Carry on with the interrupted task.
     Continue,
-    /// Do the last thing again, or undo it: the planner reads the session memory.
+    /// The planner reads the session memory.
     Again,
 }
 
-/// The whole utterance, after a spoken address, punctuation, case and "please", is a follow-up word.
-/// Anything longer ("click next", "continue reading the article") is no follow-up.
+/// Only the whole utterance counts.
 pub fn parse_follow_up(text: &str) -> Option<FollowUp> {
     let words: Vec<String> = strip_address(text)
         .split_whitespace()
@@ -291,8 +194,7 @@ pub fn parse_follow_up(text: &str) -> Option<FollowUp> {
     }
 }
 
-/// One whitespace-separated word: as said (`raw`), without ASR punctuation (`orig`, original
-/// case) and lower-cased (`lower`).
+/// `raw` as said, `orig` without ASR punctuation, `lower` also lower-cased.
 pub(super) struct Word {
     pub(super) raw: String,
     orig: String,
@@ -313,7 +215,7 @@ impl Word {
         }
     }
 
-    /// "right-click" is the only hyphenated word the grammar knows: it is two words.
+    /// "right-click" is two words.
     fn split(raw: &str) -> Vec<Word> {
         let w = Word::new(raw);
         if w.lower == "right-click" {
@@ -335,7 +237,6 @@ fn ordinal(w: &str) -> Option<Ordinal> {
     if let Some(i) = NAMES.iter().position(|n| *n == w) {
         return Some(Ordinal::Nth(i as u32 + 1));
     }
-    // 1st .. 10th
     let digits = w
         .strip_suffix("st")
         .or_else(|| w.strip_suffix("nd"))
@@ -360,8 +261,7 @@ fn role_noun(w: &str) -> Option<RoleClass> {
     })
 }
 
-/// A target phrase: articles dropped, the first ordinal and the first role noun lifted out, the
-/// rest is the label. A phrase with nothing left is not a target.
+/// The first ordinal and role noun are lifted out; the rest is the label.
 fn parse_target(words: &[&str]) -> Option<Target> {
     let mut label: Vec<&str> = Vec::new();
     let (mut role, mut ord) = (None, None);
@@ -446,14 +346,13 @@ fn parse_control(w: &[&str]) -> Option<Control> {
         ["wait"] | ["hold", "on"] => Control::Wait,
         ["yes"] | ["yeah"] | ["yep"] | ["go", "ahead"] | ["do", "it"] => Control::Yes,
         ["no"] | ["nope"] | ["no", "thanks"] => Control::No,
-        // `Word::new` drops apostrophes: "don't" is `dont`.
+        // Apostrophes are already dropped.
         ["dont"] | ["do", "not"] | ["dont", "do", "it"] | ["do", "not", "do", "it"] => Control::No,
         _ => return None,
     })
 }
 
-/// Does a second command about a key end the words ("... and press enter", "... then hit tab")? The
-/// planner tells such a tail from text to type.
+/// "... and press enter": the planner tells such a tail from text to type.
 fn has_key_tail(words: &[Word]) -> bool {
     const KEYS: [&str; 7] = ["enter", "return", "tab", "escape", "esc", "space", "delete"];
     words.windows(2).enumerate().any(|(i, w)| {
@@ -466,14 +365,13 @@ fn has_key_tail(words: &[Word]) -> bool {
     })
 }
 
-/// `type <text> [in|into [the] <target>]` over the words after `type`. The text is verbatim.
+/// The text is verbatim.
 fn parse_type(after: &[Word]) -> Option<Intent> {
     if has_key_tail(after) {
         return None;
     }
     let mut text_end = after.len();
     let mut into = None;
-    // Only the LAST "in" or "into" can split, and only when 1 to 3 words follow it.
     if let Some(j) = after
         .iter()
         .rposition(|w| matches!(w.lower.as_str(), "in" | "into"))
@@ -496,7 +394,7 @@ fn parse_type(after: &[Word]) -> Option<Intent> {
     (!text.is_empty()).then_some(Intent::Type { text, into })
 }
 
-/// `<item> from [the] <menu> menu` after the verb, in the spoken case: path is `[menu, item]`.
+/// Path is `[menu, item]`.
 fn parse_menu(rest: &[&Word]) -> Option<Intent> {
     let from = rest.iter().position(|w| w.lower == "from")?;
     if rest.last()?.lower != "menu" || from + 1 >= rest.len() {
@@ -550,7 +448,7 @@ fn parse_command(rest: &[&Word]) -> Option<Intent> {
                 return parse_target(args).map(Intent::Click);
             }
             if has_compound_tail(args) {
-                // "open youtube.com and play lofi": a URL with more asked after it. Not a glued URL.
+                // A URL with more asked after it.
                 return parse_app(&rest[1..]);
             }
             parse_url(&rest[1..]).or_else(|| parse_app(&rest[1..]))
@@ -573,8 +471,7 @@ fn parse_command(rest: &[&Word]) -> Option<Intent> {
     }
 }
 
-/// Shortcuts said by name, as phrases with the articles, "this", "that", "it" and "current" left
-/// out: (phrases, key, cmd, shift, ctrl). Standard macOS and browser bindings.
+/// (phrases without pointing words, key, cmd, shift, ctrl)
 const SHORTCUTS: &[(&[&str], &str, bool, bool, bool)] = &[
     (&["copy"], "c", true, false, false),
     (&["paste"], "v", true, false, false),
@@ -651,8 +548,7 @@ const SHORTCUTS: &[(&[&str], &str, bool, bool, bool)] = &[
     ),
 ];
 
-/// The words of a short command without the words that only point ("the", "this", "it"), and
-/// without a closing "for me" or "now".
+/// Drops words that only point, and a closing "for me" or "now".
 fn core_words<'a>(lowers: &[&'a str]) -> Vec<&'a str> {
     let mut w: Vec<&str> = lowers
         .iter()
@@ -689,9 +585,7 @@ fn parse_shortcut(lowers: &[&str]) -> Option<Intent> {
         .map(|(_, key, cmd, shift, ctrl)| Intent::Key(combo(key, *cmd, *shift, *ctrl)))
 }
 
-/// `press|hit [modifiers] <key> [key]`: a named key ("escape", "page down", "the down arrow", "F5"),
-/// or a letter or digit only after a modifier ("command shift t"). A bare letter or a number word
-/// is a button name ("press seven"), not a key.
+/// A letter or digit counts only after a modifier: "press seven" is a button name.
 fn parse_key(lowers: &[&str]) -> Option<Intent> {
     let (verb, rest) = lowers.split_first()?;
     if !["press", "hit"].contains(verb) {
@@ -747,7 +641,6 @@ fn parse_key(lowers: &[&str]) -> Option<Intent> {
     Some(Intent::Key(k))
 }
 
-/// `+` for a space, `%XX` for every byte that is not unreserved: a query string value.
 fn query_encode(q: &str) -> String {
     let mut out = String::new();
     for b in q.bytes() {
@@ -762,13 +655,11 @@ fn query_encode(q: &str) -> String {
     out
 }
 
-/// "google X", "search google|the web for X", "search for X on google|youtube", "look up X on
-/// google": the search engine's result page. A bare "search for X" may mean the app's own search
-/// field, so it is not one of these.
+/// A bare "search for X" may mean the app's own search field, so an engine has to be named.
 fn parse_search(rest: &[&Word]) -> Option<Intent> {
     let l: Vec<&str> = rest.iter().map(|w| w.lower.as_str()).collect();
     let engine_of = |w: &[&str]| -> Option<bool> {
-        // true: YouTube, false: the web (Google).
+        // true: YouTube.
         match w
             .iter()
             .copied()
@@ -813,7 +704,6 @@ fn parse_search(rest: &[&Word]) -> Option<Intent> {
     Some(Intent::OpenUrl { url })
 }
 
-/// "[take|grab] a screenshot [of [the|this] [whole|entire] screen|window]".
 fn parse_screenshot(lowers: &[&str]) -> Option<Intent> {
     let mut w: Vec<&str> = lowers
         .iter()
@@ -842,8 +732,7 @@ fn parse_screenshot(lowers: &[&str]) -> Option<Intent> {
     }
 }
 
-/// The words carry a compound request: the whole word "and" with something after it. Run together,
-/// "youtube.com and play lofi" would become one glued host, so the planner gets the request instead.
+/// Run together, "youtube.com and play lofi" would become one glued host.
 fn has_compound_tail(words: &[&str]) -> bool {
     words
         .iter()
@@ -851,8 +740,7 @@ fn has_compound_tail(words: &[&str]) -> bool {
         .is_some_and(|i| i + 1 < words.len())
 }
 
-/// A web address as spoken or typed: "youtube.com", "YouTube dot com", "bbc dot co dot uk",
-/// "www.apple.com", "https://example.com/a". Becomes `https://<host>[path]`, host lower-cased.
+/// Typed or spoken ("youtube dot com").
 fn parse_url(rest: &[&Word]) -> Option<Intent> {
     let mut rest = rest;
     if rest
@@ -877,7 +765,6 @@ fn parse_url(rest: &[&Word]) -> Option<Intent> {
             });
         }
     }
-    // Spoken dots: "youtube dot com" is "youtube.com"; spaces never belong to a host.
     let joined = raw
         .iter()
         .map(|w| {
@@ -907,12 +794,11 @@ fn parse_url(rest: &[&Word]) -> Option<Intent> {
 }
 
 fn parse_app(rest: &[&Word]) -> Option<Intent> {
-    // "open textedit and write a haiku": a compound request, the planner's whole (like "and then").
-    // Read as one app name it would fail as an unknown app. Apps with "and" in their name are rare.
+    // A compound request is the planner's; apps with "and" in their name are rare.
     if rest.iter().rev().skip(1).any(|w| w.lower == "and") {
         return None;
     }
-    // Spoken padding around the name: "open up the Chrome app for me now".
+    // "open up the Chrome app for me now"
     let mut rest = rest;
     if rest.first().is_some_and(|w| w.lower == "up") {
         rest = &rest[1..];
@@ -941,12 +827,11 @@ fn parse_app(rest: &[&Word]) -> Option<Intent> {
     (!name.is_empty()).then_some(Intent::OpenApp { name })
 }
 
-/// Where the verb is: after the lead-ins and fillers.
 pub(super) fn verb_at(words: &[Word]) -> usize {
     after_leads(words, &LEAD_INS)
 }
 
-/// The same, also after what joins it to the request before it.
+/// Also skips what joins it to the request before.
 pub(super) fn joined_verb_at(words: &[Word]) -> usize {
     after_leads(words, &[&LEAD_INS[..], &JOINS].concat())
 }
@@ -972,20 +857,17 @@ fn after_leads(words: &[Word], leads: &[&[&str]]) -> usize {
 /// A sentence that begins with an app to open: "open my notes and make a new one".
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenFirst {
-    /// What stands where the app's name does, without "my" or "the". Nobody has looked whether it is an app.
+    /// Not checked to be an app.
     pub name: String,
-    /// "the" stood before it.
     pub article: bool,
-    /// "go to", "switch to" or "bring up": it may as well be a place in the app in front.
+    /// "go to", "switch to" or "bring up": it may be a place in the app in front.
     pub place: bool,
     /// "and" or "then" came right after it: the name is over.
     pub joined: bool,
-    /// What is said after that, from the first word that is no filler and no other "then".
     pub rest: Vec<String>,
 }
 
-/// `OpenFirst` of a whole sentence, or of the first words of one. Only for an app opened while the user still
-/// speaks (`parse_early_open`) and the final after it: everything else is `parse_utterance`'s.
+/// Only for an app opened while the user still speaks and the final after it.
 pub fn parse_open_first(t: &str) -> Option<OpenFirst> {
     let words: Vec<Word> = strip_address(t).split_whitespace().map(Word::new).collect();
     let said: Vec<&Word> = words[verb_at(&words)..]
@@ -1005,7 +887,7 @@ pub fn parse_open_first(t: &str) -> Option<OpenFirst> {
         .position(joins)
         .map_or(said.len(), |i| from + i);
     match lowers.get(from) {
-        // "open a mail and ..." is about a new one, not about the app.
+        // "open a mail" is about a new one, not the app.
         Some(&"a" | &"an") => return None,
         Some(&"my") => from += 1,
         _ => {}
@@ -1025,15 +907,13 @@ pub fn parse_open_first(t: &str) -> Option<OpenFirst> {
     })
 }
 
-/// "Open Google Sheets", "go to YouTube": the front page of the app in the browser that `t` asks for, when it asks for
-/// nothing else.
+/// Only when `t` asks for the web app and nothing else.
 pub(super) fn web_app_named(t: &str) -> Option<(&'static str, OpenFirst)> {
     let open = parse_open_first(t).filter(|o| !o.joined)?;
     Some((address_of(&open.name)?, open))
 }
 
-/// Words after which nothing is opened before the whole sentence is known: it takes something back, or asks for
-/// what cannot be undone (besides the words of `is_risky_label`).
+/// Takes something back or cannot be undone: nothing is opened before the whole sentence is known.
 pub(super) const NOT_YET: [&str; 40] = [
     "dont",
     "not",
@@ -1077,11 +957,8 @@ pub(super) const NOT_YET: [&str; 40] = [
     "restart",
 ];
 
-/// The app to open while the user is still speaking and `t` is what was heard so far: named right at the start, with
-/// an "and" or a "then" after it. Never at the name alone, whose next word may change what is meant ("open Notes
-/// settings"). The caller waits for the first word of `rest`, which is often where the user takes it back or asks for
-/// harm ("and no, Reminders", "and delete ..."). What comes later in the sentence is out of reach: "open Notes and
-/// make a list, no, open Reminders" opens Notes.
+/// Never at the name alone, as the next word may change the meaning. The caller waits for the first word of
+/// `rest`, often where the user takes it back; anything later is out of reach.
 pub fn parse_early_open(t: &str) -> Option<OpenFirst> {
     let held = t
         .split_whitespace()
@@ -1090,7 +967,7 @@ pub fn parse_early_open(t: &str) -> Option<OpenFirst> {
         return None;
     }
     let mut open = parse_open_first(t).filter(|o| o.joined)?;
-    // These say nothing before the next word: "do not", "I mean".
+    // "do not", "I mean": unclear before the next word.
     if matches!(open.rest.first().map(String::as_str), Some("do" | "i")) {
         open.rest.remove(0);
     }
@@ -1114,7 +991,7 @@ pub fn parse_utterance(t: &str) -> Option<Intent> {
     let first = words.get(start)?;
     if first.lower == "type" {
         if joined {
-            // Where it goes depends on what was said before.
+            // Depends on what was said before.
             return None;
         }
         return parse_type(&words[start + 1..]);
@@ -1127,12 +1004,7 @@ pub fn parse_utterance(t: &str) -> Option<Intent> {
     parse_command(&rest).filter(|i| !(joined && matches!(i, Intent::Control(_))))
 }
 
-// ---------------------------------------------------------------------------
-// Matching
-// ---------------------------------------------------------------------------
-
-/// Scores are permille: an exact label is 1000, a one-edit typo 900, a node of another role
-/// class than the spoken noun loses 200.
+/// Scores are permille.
 const EXACT: u32 = 1000;
 const TYPO: u32 = 900;
 const ROLE_PENALTY: u32 = 200;
@@ -1165,10 +1037,7 @@ fn class_of(role: &str) -> Option<RoleClass> {
     })
 }
 
-/// The spelling both sides of a comparison are reduced to for a spoken or written number or
-/// calculator operator: the speech model writes digits, people say words, and Calculator labels its keys
-/// "7", "Add", "Subtract", "Multiply", "Divide", "Equals", "Point" while
-/// other apps use the symbol. Numbers become digits, operators one canonical word.
+/// The speech model writes digits, people say words, Calculator labels keys "Add" and others use symbols.
 fn canonical_word(w: &str) -> Option<&'static str> {
     const NUMBERS: [&str; 21] = [
         "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16",
@@ -1211,8 +1080,7 @@ fn canonical_word(w: &str) -> Option<&'static str> {
     })
 }
 
-/// A label that is nothing but one operator symbol. Only a whole label counts: a hyphen in
-/// "E-mail" or a dot in "Mr. Smith" is a separator, not "minus" or "point".
+/// Whole label only: the hyphen in "E-mail" is not "minus".
 fn operator_symbol(s: &str) -> Option<&'static str> {
     Some(match s.trim() {
         "+" => "plus",
@@ -1225,9 +1093,7 @@ fn operator_symbol(s: &str) -> Option<&'static str> {
     })
 }
 
-/// Lower-case, diacritics dropped (NFD, marks removed), every non-alphanumeric run is one space,
-/// number words are digits and operator words/symbols one canonical word (see `canonical_word`).
-/// Idempotent.
+/// `fold` plus canonical numbers and operators. Idempotent.
 pub(crate) fn normalize(s: &str) -> String {
     if let Some(op) = operator_symbol(s) {
         return op.into();
@@ -1239,13 +1105,12 @@ pub(crate) fn normalize(s: &str) -> String {
         .join(" ")
 }
 
-/// Whether two names are the same words, however they are written. Symbols alone must be the same ones.
+/// Symbols alone must be the same ones.
 pub(crate) fn same_words(a: &str, b: &str) -> bool {
     let words = normalize(a);
     a.trim() == b.trim() || (!words.is_empty() && words == normalize(b))
 }
 
-/// Lower-case, diacritics dropped (NFD, marks removed), every non-alphanumeric run is one space.
 fn fold(s: &str) -> String {
     fn collapse(chars: impl Iterator<Item = char>, cap: usize) -> String {
         let mut out = String::with_capacity(cap);
@@ -1273,7 +1138,7 @@ fn fold(s: &str) -> String {
     }
 }
 
-/// `a` and `b` differ by exactly one insertion, deletion or substitution (and both have 5+ chars).
+/// Exactly one edit, and both have 5+ chars.
 fn one_edit<T: PartialEq>(a: &[T], b: &[T]) -> bool {
     if a.len().min(b.len()) < 5 || a.len().abs_diff(b.len()) > 1 {
         return false;
@@ -1287,8 +1152,7 @@ fn one_edit<T: PartialEq>(a: &[T], b: &[T]) -> bool {
 }
 
 fn near(a: &str, b: &str) -> bool {
-    // Identifiers are exact: an invoice, order or version number that is one digit off is another
-    // thing, not a speech error.
+    // A number one digit off is another thing, not a speech error.
     if a.chars().chain(b.chars()).any(char::is_numeric) {
         return false;
     }
@@ -1302,8 +1166,7 @@ fn near(a: &str, b: &str) -> bool {
     }
 }
 
-/// 1000 when the normalized label is the query, 900 when it is the query with one typo in one
-/// word, else 0. A label that merely contains the query words does not match.
+/// A label that merely contains the query words does not match.
 fn label_score(label: &str, query: &[&str]) -> u32 {
     let label = normalize(label);
     if label.is_empty() {
@@ -1325,8 +1188,7 @@ fn label_score(label: &str, query: &[&str]) -> u32 {
     }
 }
 
-/// Visual order: frame y, then x; nodes without a frame last (the sort is stable, so they keep
-/// snapshot order).
+/// Nodes without a frame go last, in snapshot order.
 fn visual_cmp(s: &Snapshot, a: usize, b: usize) -> std::cmp::Ordering {
     let key = |i: usize| s.nodes[i].frame.map(|f| (f.y, f.x));
     match (key(a), key(b)) {
@@ -1343,12 +1205,10 @@ enum Pick {
     None,
 }
 
-/// Choose among `cands` (node indices that can take the verb) for the spoken target.
 fn pick(s: &Snapshot, cands: Vec<usize>, t: &Target) -> Pick {
     let q = normalize(&t.label);
-    // (node, score, the label matched without a typo)
+    // (node, score, matched without a typo)
     let scored: Vec<(usize, u32, bool)> = if q.is_empty() {
-        // Nothing to compare: every node of the spoken role class (or of the verb) is a contender.
         cands
             .into_iter()
             .filter(|&i| {
@@ -1388,8 +1248,7 @@ fn pick(s: &Snapshot, cands: Vec<usize>, t: &Target) -> Pick {
     let mut contenders: Vec<usize> = near_best.iter().map(|(i, _, _)| *i).collect();
     contenders.sort_by(|a, b| visual_cmp(s, *a, *b));
     if let Some(o) = t.ordinal {
-        // "The second reply" counts replies, not near-misses: typo matches take part in the
-        // count only when there is no exact one.
+        // "The second reply" counts replies, not near-misses like "Replay".
         if near_best.iter().any(|(_, _, exact)| *exact) {
             let exact: Vec<usize> = near_best
                 .iter()
@@ -1407,7 +1266,7 @@ fn pick(s: &Snapshot, cands: Vec<usize>, t: &Target) -> Pick {
             None => Pick::None,
         };
     }
-    // One exact label beats everything that scored lower, whatever the margin.
+    // A unique exact label wins, whatever the margin.
     let mut exact = scored.iter().filter(|(_, sc, _)| *sc == EXACT);
     if let (Some((i, _, _)), None) = (exact.next(), exact.next()) {
         return Pick::One(*i);
@@ -1418,7 +1277,6 @@ fn pick(s: &Snapshot, cands: Vec<usize>, t: &Target) -> Pick {
     }
 }
 
-/// The pressable nodes whose title or description is exactly `name` (normalized).
 fn press_labels<'a>(s: &'a Snapshot, name: &str) -> impl Iterator<Item = usize> + 'a {
     let q = normalize(name);
     (1..s.nodes.len()).filter(move |&k| {
@@ -1429,12 +1287,11 @@ fn press_labels<'a>(s: &'a Snapshot, name: &str) -> impl Iterator<Item = usize> 
     })
 }
 
-/// Whether a control on the screen is called `name`.
 pub fn has_press_label(s: &Snapshot, name: &str) -> bool {
     press_labels(s, name).next().is_some()
 }
 
-/// The one of the `press_labels`, if there is exactly one. Two of them is a guess, so it is none.
+/// Two of one name would be a guess, so that is `None`.
 fn unique_press_label(s: &Snapshot, name: &str) -> Option<usize> {
     let mut hits = press_labels(s, name);
     match (hits.next(), hits.next()) {
@@ -1452,7 +1309,7 @@ pub fn resolve(i: &Intent, s: &Snapshot) -> Resolution {
             bundle_id: s.app.bundle_id.clone(),
         })
     };
-    // Index 0 is the window root: never a target.
+    // Index 0 is the window root.
     let cands = |fits: &dyn Fn(&Node) -> bool| -> Vec<usize> {
         (1..s.nodes.len()).filter(|&k| fits(&s.nodes[k])).collect()
     };
@@ -1499,14 +1356,14 @@ pub fn resolve(i: &Intent, s: &Snapshot) -> Resolution {
         Intent::Scroll { .. } => Resolution::NeedsPlanner,
         Intent::Menu { path } => local(Action::MenuPath(path.clone()), None),
         Intent::OpenApp { name } => match unique_press_label(s, name) {
-            // "Open Safari" with a "Safari" button on screen means that button, not the app.
+            // "Open Safari" with a "Safari" button on screen means the button.
             Some(k) => local(Action::Press, Some(k)),
             None => local(Action::OpenApp(name.clone()), None),
         },
         Intent::OpenUrl { url } => local(Action::OpenUrl(url.clone()), None),
         Intent::Key(k) => local(Action::Key(k.clone()), None),
         Intent::Screenshot { window: false } => local(Action::Screenshot { rect: None }, None),
-        // The window's frame as the tree knows it; none known: the planner finds the window.
+        // Without a known frame the planner finds the window.
         Intent::Screenshot { window: true } => match s
             .nodes
             .iter()
@@ -1519,12 +1376,8 @@ pub fn resolve(i: &Intent, s: &Snapshot) -> Resolution {
     }
 }
 
-/// The user's answer to "Which one? Say the number." for `n` numbered badges: the 1-based badge, or
-/// `None` when the whole utterance is anything but a choice (then it is a new command). After a spoken
-/// address, punctuation, case and filler words, a choice is: a digit or a number word (one..nine); an
-/// ordinal ("the second", "second one please"); "number 2"; "first"; "last" (the last badge). The speech
-/// model often hears "two" as "to" or "too", so a lone "to" or "too" counts for 2. A number outside
-/// `1..=n` is none.
+/// The 1-based answer to "Which one?"; `None` means a new command. The speech model often hears "two" as
+/// "to" or "too", so a lone one counts as 2.
 pub fn parse_choice(text: &str, n: usize) -> Option<usize> {
     const NAMES: [&str; 9] = [
         "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
@@ -1555,16 +1408,14 @@ pub fn parse_choice(text: &str, n: usize) -> Option<usize> {
     };
     let k = match words.as_slice() {
         [w] => word(w)?,
-        // "the second one": only an ordinal may be followed by "one".
+        // Only an ordinal may be followed by "one".
         [w, "one"] if ordinal(w).is_some() => word(w)?,
         _ => return None,
     };
     (1..=n).contains(&k).then_some(k)
 }
 
-/// What `text` (the command that was ambiguous) does on the node the user picked: Click -> `Press`,
-/// RightClick -> `ShowMenu`, Type into a target -> `TypeText`. Any other intent, and a node that is not
-/// in the snapshot (the window root, index 0, is never a target), is `None`.
+/// What the ambiguous command `text` does on the picked node.
 pub fn action_for_pick(text: &str, s: &Snapshot, pick: NodeId) -> Option<ResolvedAction> {
     let at = pick.0 as usize;
     if at == 0 || at >= s.nodes.len() {
@@ -1587,9 +1438,8 @@ pub fn action_for_pick(text: &str, s: &Snapshot, pick: NodeId) -> Option<Resolve
     })
 }
 
-/// `parse_utterance`, then `resolve`; an utterance the grammar does not cover is `NeedsPlanner`.
 pub fn resolve_utterance(t: &str, s: &Snapshot) -> Resolution {
-    // Just the name: nothing to do, and nothing for the planner to guess at.
+    // Nothing for the planner to guess at.
     if is_address_only(t) {
         return Resolution::NoMatch;
     }
@@ -1599,23 +1449,17 @@ pub fn resolve_utterance(t: &str, s: &Snapshot) -> Resolution {
     }
 }
 
-// ---------------------------------------------------------------------------------------
-// Names of places
-// ---------------------------------------------------------------------------------------
-
 /// How the name of a place was found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum By {
-    /// The tree the planner was shown has it.
     Tree,
-    /// Only the accessibility element under the point.
+    /// The accessibility element under the point.
     Element,
-    /// Only the text in the picture.
+    /// The text in the picture.
     Text,
 }
 
-/// What a click on a bare point hits. An element keeps its role and name as in the snapshot, a text that was read is
-/// an `AXStaticText`; a text box may have no name.
+/// What a click on a bare point hits; a text box may have no name.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AtPoint {
     pub role: String,
@@ -1623,23 +1467,22 @@ pub struct AtPoint {
     pub name: String,
     pub frame: Option<Rect>,
     pub by: By,
-    /// The name is that of a text in it, not its own.
+    /// The name is that of a text in it.
     pub lent: bool,
 }
 
-/// `Identity::identifier` of what `AtPoint::anchor` describes: no element of the snapshot.
+/// Identifier of an anchor that is no element of the snapshot.
 pub const SEEN: &str = "atlas:seen";
 
 impl AtPoint {
-    /// Whether it is a box for text: what stands in it is typed, no name.
+    /// What stands in a text box is typed text, no name.
     pub fn is_box(&self) -> bool {
         EDITORS.contains(&self.role.as_str())
             || self.role == "AXSecureTextField"
             || self.subrole.as_deref() == Some("AXSecureTextField")
     }
 
-    /// As the anchor of a click that names no element (`Input::Action`). Only that of an element that was read at
-    /// the point has no `duplicates` (`is_live`).
+    /// Only that of an element read at the point has no `duplicates` (`is_live`).
     pub fn anchor(&self) -> Anchor {
         Anchor {
             identity: Identity {
@@ -1658,16 +1501,15 @@ impl AtPoint {
     }
 }
 
-/// Whether the anchor a click on a point brought along is of the element that was read there right before it.
+/// Read at the point right before the click.
 pub fn is_live(a: &Anchor) -> bool {
     a.duplicates == 0
 }
 
-/// An image or a group larger than this on both sides (points) is a view: its name is not that of a point in it.
+/// In points. A larger image or group is a view, whose name is not that of a point in it.
 pub(super) const MAX_ICON: f64 = 64.0;
 
-/// `n` as the name of a point in it; `innermost`: no other element is nearer. `inside` gives a control without a
-/// name of its own the name of what it holds.
+/// `inside` lends a nameless control the name of what it holds.
 fn name_by(
     n: &Node,
     innermost: bool,
@@ -1685,7 +1527,7 @@ fn name_by(
     };
     let own = || names_of(n, secure_focus).next().map(str::to_string);
     if is_editor(n) || is_secure(n) {
-        // What was typed is no name of the box.
+        // Typed text is no name of the box.
         let label = [&n.title, &n.desc].into_iter().find(|t| !t.is_empty());
         return Some(at(label.cloned().unwrap_or_default()));
     }
@@ -1708,11 +1550,10 @@ fn name_by(
     own().filter(|_| alone).map(at)
 }
 
-/// What the tree has at a point.
 pub fn name_in_tree(s: &Snapshot, x: f64, y: f64) -> Option<AtPoint> {
     let node = |id: NodeId| s.nodes.get(id.0 as usize);
     let up = std::iter::successors(node_at(s, x, y).and_then(node), |n| n.parent.and_then(node));
-    // A parent chain is never longer than the tree, whatever the snapshot says.
+    // Bounded, whatever the snapshot says.
     up.take(s.nodes.len())
         .enumerate()
         .find_map(|(i, n)| name_by(n, i == 0, s.secure_focus, || text_in(s, n), By::Tree))
@@ -1720,8 +1561,7 @@ pub fn name_in_tree(s: &Snapshot, x: f64, y: f64) -> Option<AtPoint> {
 
 const ROWS: [&str; 2] = ["AXRow", "AXCell"];
 
-/// The first text in `n` that is not in a control of its own: "Delete" on a button of a mail is not what the mail
-/// is called. An icon in a button is, in a row it is not.
+/// Skips texts of nested controls: "Delete" on a button of a mail is not what the mail is called.
 fn text_in(s: &Snapshot, n: &Node) -> Option<String> {
     let row = ROWS.contains(&n.role.as_str());
     let mut todo = std::collections::VecDeque::from(n.children.clone());
@@ -1741,20 +1581,18 @@ fn text_in(s: &Snapshot, n: &Node) -> Option<String> {
     None
 }
 
-/// The same for the elements read at the point (`Capturer::elements_at`).
 pub fn name_in_elements(elements: &[Node]) -> Option<AtPoint> {
     let mut up = elements.iter().enumerate();
     up.find_map(|(i, n)| name_by(n, i == 0, false, || None, By::Element))
 }
 
-/// Words of one line that belong together, with their place.
 struct Piece {
     text: String,
     rect: Rect,
     line: usize,
 }
 
-/// Words of a line further apart than their height are separate labels: buttons side by side, columns.
+/// Words further apart than their height are separate labels.
 fn pieces(words: &[ReadWord]) -> Vec<Piece> {
     let mut out: Vec<Piece> = Vec::new();
     for w in words {
@@ -1777,7 +1615,6 @@ fn pieces(words: &[ReadWord]) -> Vec<Piece> {
     out
 }
 
-/// The smallest rectangle with both in it.
 fn around(a: &Rect, b: &Rect) -> Rect {
     let (x, y) = (a.x.min(b.x), a.y.min(b.y));
     Rect {
@@ -1799,7 +1636,7 @@ fn text_here(p: Piece) -> AtPoint {
     }
 }
 
-/// The text at a point, or at most half its height beside it.
+/// Allows half a text height beside it.
 pub fn text_at(words: &[ReadWord], x: f64, y: f64) -> Option<AtPoint> {
     let away = |r: &Rect| {
         let dx = (r.x - x).max(x - r.x - r.w).max(0.0);
@@ -1813,13 +1650,11 @@ pub fn text_at(words: &[ReadWord], x: f64, y: f64) -> Option<AtPoint> {
         .map(text_here)
 }
 
-/// A line of a paragraph has at least this many words.
 const PARAGRAPH_WORDS: usize = 4;
-/// Lines of a paragraph are closer than this many times their height; buttons and rows are not.
+/// Times the line height; buttons and rows are further apart.
 const PARAGRAPH_GAP: f64 = 0.55;
 
-/// The place of the one label that says `name`, when no element of the tree does. A word in a sentence is no
-/// label, and of two equal ones neither is taken.
+/// A word in a sentence is no label, and of two equal ones neither is taken.
 pub fn label_on_screen(s: &Snapshot, words: &[ReadWord], name: &str) -> Option<AtPoint> {
     let asked = normalize(name);
     let says = |t: &str| normalize(t) == asked;
@@ -1853,10 +1688,8 @@ pub fn label_on_screen(s: &Snapshot, words: &[ReadWord], name: &str) -> Option<A
     hit.next().map(|(p, _)| text_here(p))
 }
 
-/// Gives the bare point of a click its name in the snapshot the click is judged on, as an element on top of what
-/// is there: the rules, the question and the note then know it like any other. `seen` is the anchor the click
-/// brought along; what the tree calls the point comes first. A name only ever makes a click more careful: an
-/// element that says itself what it is stays, but for a risky word that is shown on it.
+/// Adds the point's name to the snapshot so the rules judge it like any element. A name only ever makes a
+/// click more careful.
 pub(super) fn add_name(s: &mut Snapshot, a: &ResolvedAction, seen: Option<&Anchor>) {
     let (Action::ClickAt { x, y, .. }, None) = (&a.action, a.target) else {
         return;
@@ -1881,7 +1714,6 @@ pub(super) fn add_name(s: &mut Snapshot, a: &ResolvedAction, seen: Option<&Ancho
         w: 1.0,
         h: 1.0,
     };
-    // The smallest element at the point is the one that counts.
     let place = named.frame.map_or(point, |f| around(&f, &point));
     let frame = under
         .and_then(|n| n.frame)
@@ -1904,15 +1736,14 @@ pub(super) fn add_name(s: &mut Snapshot, a: &ResolvedAction, seen: Option<&Ancho
         frame: Some(frame),
     };
     if s.secure_focus && node.identifier == SEEN {
-        // Not shown while a password is typed, as a text of the tree is not; the rules see its value (`facts_of`).
+        // Text is not shown while a password is typed; the rules see its value.
         if is_text_role(&node.role) {
             return;
         }
         node.role = "AXStaticText".to_string();
         node.value = Some(std::mem::take(&mut node.title));
     }
-    // A mail that only mentions a risky word: the words of a text, a row or a cell are judged like a text there,
-    // and so are those that anything but a button only holds.
+    // A mail that only mentions a risky word must not count as a risky button.
     let button = matches!(class_of(&node.role), Some(RoleClass::Button));
     let holds = ROWS.contains(&node.role.as_str()) || (!button && tree.is_some_and(|t| t.lent));
     if (holds || node.role == "AXStaticText")
@@ -1934,7 +1765,6 @@ pub(super) fn add_name(s: &mut Snapshot, a: &ResolvedAction, seen: Option<&Ancho
     }
 }
 
-/// Whether the rules already know what `n` is called.
 fn names_itself(n: &Node, secure_focus: bool) -> bool {
     name_by(n, true, secure_focus, || None, By::Tree).is_some()
 }

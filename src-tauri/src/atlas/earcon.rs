@@ -1,8 +1,5 @@
-//! Earcons: the short sounds Atlas plays. `earcon_tests.rs` is the spec. Pure state machine:
-//! it reads the UI events the executor emits and the ticks, and says which sound to play, if any.
-//! When Atlas hears everything that is said in the room (`set_open`), a sentence is not known to be for it: `Heard` then
-//! waits until the first thing is done about it, and no thinking sounds before that.
-//! The clock is an argument; the player (`afplay` on macOS) lives in `mac/platform.rs`.
+//! Earcons: which short sound to play, if any, from the executor's UI events and ticks. When Atlas hears the whole
+//! room (`set_open`), `Heard` and thinking sounds wait until the first thing is done about the sentence.
 
 use std::path::Path;
 
@@ -27,15 +24,14 @@ pub struct Earcons {
     enabled: bool,
     /// Thinking or Acting was seen since the last Idle, Paused or Killed.
     active: bool,
-    /// When the current stretch of Thinking began; `None` while not thinking or once it sounded.
+    /// `None` once the thinking sound played.
     thinking_since: Option<u64>,
-    /// The task's one Thinking sound has played (or was dropped).
+    /// Played or dropped: one per task.
     thinking_sounded: bool,
-    /// The task already ended on its own sound (an Error or an Ask), or was none: no Done after it.
+    /// No Done sound after it: the task ended on its own sound, or was none.
     ended: bool,
-    /// A confirm sheet is open: if the task goes Idle from here it was refused, not done.
+    /// Going Idle from here means refused, not done.
     awaiting_confirm: bool,
-    /// `set_open`.
     open: bool,
     /// A sentence was heard that may not be for Atlas.
     undecided: bool,
@@ -67,7 +63,7 @@ impl Earcons {
         self.enabled = on;
     }
 
-    /// Whether nobody has to hold a key or to say the name (`Runtime::hears_the_room`).
+    /// Open: nobody has to hold a key or say the name.
     pub fn set_open(&mut self, open: bool) {
         self.open = open;
     }
@@ -82,7 +78,7 @@ impl Earcons {
                 text,
                 stage: TranscriptStage::Final,
             } => {
-                // Words that are shown while a task runs were taken for it.
+                // Words shown while a task runs were taken for it.
                 let meant = !self.open || is_addressed(text) || (self.active && !self.undecided);
                 self.undecided = !meant;
                 meant.then_some(Earcon::Heard)
@@ -122,7 +118,6 @@ impl Earcons {
             return None;
         }
         let since = self.thinking_since?;
-        // A clock that ran backwards reads as "just started".
         if now_ms.saturating_sub(since) < THINKING_AFTER_MS {
             return None;
         }
@@ -140,7 +135,7 @@ impl Earcons {
                 }
                 None
             }
-            UiState::Acting => {
+            UiState::Acting | UiState::Waiting => {
                 self.begin_task();
                 self.thinking_since = None;
                 self.awaiting_confirm = false;
@@ -177,7 +172,6 @@ impl Earcons {
         self.undecided = false;
     }
 
-    /// The 120 ms rule: a second sound that close to the last is dropped.
     fn gate(&mut self, e: Earcon, now_ms: u64) -> Option<Earcon> {
         if let Some(last) = self.last_sound {
             if now_ms.saturating_sub(last) < MIN_GAP_MS {
@@ -189,7 +183,7 @@ impl Earcons {
     }
 }
 
-/// The `sounds` setting in `atlas-settings.json`: on unless the file says JSON `false`.
+/// On unless `atlas-settings.json` says `"sounds": false`.
 pub fn load_sounds(dir: &Path) -> bool {
     std::fs::read_to_string(dir.join(SETTINGS_FILE))
         .ok()

@@ -1,19 +1,4 @@
-// The Atlas settings of `atlas-settings.json` (`settings.rs`).
-//
-// Contract under test:
-// - `AtlasSettings { name_required: bool, sounds: bool }`, `Default` = `{ false, true }`; wire form
-//   `{"name_required":..,"sounds":..}`.
-// - `load(dir)`: reads `<dir>/atlas-settings.json`; a missing or corrupt file, a missing key or a value
-//   that is not a JSON bool is the default for that key (same rule as `earcon::load_sounds`).
-// - `merge_patch(existing, patch) -> Result<String, String>`: both are JSON text (`existing` may be
-//   empty: no file yet). The patch is an object whose `name_required` / `sounds` (bools only) replace
-//   those keys of `existing`; every other key of the patch is ignored (the settings screen must not be a
-//   way to change `planner`), every other key of `existing` is kept as it was (`planner`,
-//   `planner_daily_cap`, `hedge_after_ms`, keys of a later version). Any invalid input is `Err` and
-//   nothing is written by the caller.
-// - `apply_patch(dir, patch) -> Result<AtlasSettings, String>`: reads the file, `merge_patch`es, writes
-//   it back atomically (no stray temp file) and returns the settings now in force. On `Err` the file is
-//   byte-for-byte as it was (or still missing).
+// A patch from the settings screen must not be a way to change `planner`.
 
 use proptest::prelude::*;
 use serde_json::{json, Value};
@@ -49,8 +34,6 @@ fn the_wire_form_is_the_two_bools_by_name() {
     .unwrap();
     assert_eq!(v, json!({"name_required": true, "sounds": false}));
 }
-
-// ---- load ------------------------------------------------------------------------------------------
 
 fn dir_with(file: Option<&str>) -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
@@ -108,8 +91,6 @@ fn load_ignores_a_value_that_is_not_a_json_bool() {
         assert_eq!(load(d.path()), AtlasSettings::default(), "{bad}");
     }
 }
-
-// ---- merge_patch -----------------------------------------------------------------------------------
 
 #[test]
 fn a_patch_over_no_file_makes_an_object_with_just_the_patched_keys() {
@@ -206,8 +187,6 @@ fn an_existing_file_that_is_not_a_json_object_is_an_error_not_overwritten_knowle
 proptest! {
     #![proptest_config(ProptestConfig { cases: 128, failure_persistence: None, ..ProptestConfig::default() })]
 
-    /// Whatever else the file holds survives any run of patches, and `load` reads what the last
-    /// patches said.
     #[test]
     fn other_keys_survive_and_the_last_write_wins(
         extras in prop::collection::btree_map("[a-z_]{1,12}", prop_oneof![
@@ -236,8 +215,6 @@ proptest! {
         prop_assert_eq!(load(d.path()), AtlasSettings { name_required: name, sounds });
     }
 }
-
-// ---- apply_patch (the file) ------------------------------------------------------------------------
 
 fn file_text(d: &tempfile::TempDir) -> Option<String> {
     std::fs::read_to_string(d.path().join(SETTINGS_FILE)).ok()
@@ -269,7 +246,6 @@ fn apply_patch_keeps_the_planner_settings_in_the_file() {
         parse(&file_text(&d).unwrap()),
         json!({"planner":"claude:haiku","planner_daily_cap":5,"sounds":false})
     );
-    // The planner side reads its own keys from the same file and still finds them.
     assert_eq!(
         crate::atlas::plan::backend::load_choice(d.path()).id(),
         "claude:haiku"

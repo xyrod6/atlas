@@ -1,8 +1,6 @@
 import { useEffect, useState } from "react";
 
-/** A low-frequency JS-stepped blink for "alive" signals. A CSS `infinite` animation would advance on every
- *  compositor vsync and pin the GPU (see src/styles/no-continuous-animation.test.ts); a state toggle repaints
- *  only on its own beats, and CSS just transitions between the two. Idle (no timer at all) while `active` is false. */
+/** A JS-stepped blink: a CSS `infinite` animation would repaint at every vsync and pin the GPU. */
 export function usePulse(active: boolean, periodMs: number): boolean {
   const [high, setHigh] = useState(false);
   useEffect(() => {

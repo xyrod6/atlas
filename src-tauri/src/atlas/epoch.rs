@@ -1,18 +1,4 @@
-//! Turn epoch and the freshness gate with event attribution.
-//!
-//! Contract:
-//! - `EpochCell::default()` starts at `Epoch(0)`; `bump` returns the new value (first bump is 1),
-//!   is lock-free and never returns the same value twice across threads. `check(e)` is Ok only
-//!   when `e == current()`.
-//! - `Freshness::on_event` records the time of the last *unexpected* change on the target pid:
-//!   - events of another pid are ignored;
-//!   - `SelectedText` (caret/selection) is noise: always ignored;
-//!   - `WindowCreated`/`WindowClosed` always count, even when self-caused (a window-count change
-//!     is never noise);
-//!   - every other event is self-caused (ignored) when `last_self_action_ms = Some(t)` and
-//!     `t <= at_ms <= t + 1500`; otherwise it counts.
-//! - `may_act(snap_ms, now_ms)`: `now - snap > 2000` (saturating) -> `TooOld`; a snapshot taken
-//!   before the last unexpected change -> `ChangedSince`; equal times are fresh.
+//! Turn epoch, and the gate that refuses to act on a snapshot the screen has moved on from.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -25,9 +11,8 @@ const MAX_SNAPSHOT_AGE_MS: u64 = 2000;
 #[derive(Debug, Default)]
 pub struct EpochCell {
     cur: AtomicU64,
-    /// `claim`: the session and one more, 0 for none.
+    /// The claimed session plus one, 0 for none.
     claimed: AtomicU64,
-    /// `set_goes_on`.
     goes_on: AtomicBool,
 }
 
@@ -93,7 +78,7 @@ pub enum NotFresh {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Freshness {
     last_unexpected_ms: Option<u64>,
-    /// Of those the last one that says more than that something in a window looks different now.
+    /// The last unexpected change that is more than a window looking different.
     last_window_ms: Option<u64>,
 }
 
@@ -127,7 +112,7 @@ impl Freshness {
         }
     }
 
-    /// Whether no window or menu came or went and nothing else took the focus after `snap_ms`, as far as is known.
+    /// No window or menu came or went and the focus stayed after `snap_ms`, as far as is known.
     pub fn same_windows_since(&self, snap_ms: u64) -> bool {
         self.last_window_ms.is_none_or(|t| snap_ms >= t)
     }

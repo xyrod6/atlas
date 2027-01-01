@@ -1,5 +1,3 @@
-//! One installation: what is there, and doing it on a thread of its own.
-//!
 //! `State::Ready` is never guessed. `folder::MARKER` is deleted before anything changes and written when everything is
 //! done and checked; its text names exactly what was installed, so another version does not count either.
 
@@ -20,7 +18,6 @@ use crate::Stop;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
-    /// This Mac cannot run it.
     Unsupported,
     Absent,
     Installing,
@@ -56,16 +53,14 @@ pub struct Status {
     pub version: Option<String>,
 }
 
-/// Hears every change, on the thread that makes it. It may ask for the `status`, but must not call `install`, `cancel` or
+/// Called on the thread that makes the change. It may ask for the `status`, but must not call `install`, `cancel` or
 /// `remove`: they wait for that thread.
 pub type Tell = Arc<dyn Fn(&Status) + Send + Sync>;
 
-/// What is installed, and how.
 pub(crate) trait Plan: Send + Sync {
     fn version(&self) -> &str;
     /// Other text for anything that is installed differently.
     fn mark(&self) -> String;
-    /// Why this Mac cannot run it.
     fn unsupported(&self) -> Option<String> {
         None
     }
@@ -80,7 +75,6 @@ pub(crate) trait Plan: Send + Sync {
     fn run(&self, work: &Work) -> Result<(), Stop>;
 }
 
-/// What a running `Plan` has at hand.
 pub(crate) struct Work<'a> {
     shared: &'a Shared,
     pub(crate) folder: &'a Folder,
@@ -109,7 +103,7 @@ impl Work<'_> {
         self.shared.change(false, |s| s.done_bytes = done);
     }
 
-    /// Downloads `files`; `before` bytes of the whole installation were done already.
+    /// `before`: bytes of the whole installation that were done already.
     pub(crate) fn fetch(&self, files: &[Download], before: u64) -> Result<(), Stop> {
         self.fetcher.all(files, self.folder, self.cancel(), &|n| {
             self.progress(before + n);
@@ -140,7 +134,6 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
-    /// Changes the status and tells it, unless the last time was just now and it is not worth it (`now`).
     fn change(&self, now: bool, f: impl FnOnce(&mut Status)) {
         let status = {
             let mut i = lock(&self.inner);
@@ -164,7 +157,6 @@ impl Shared {
             && self.plan.is_there(&self.dir)
     }
 
-    /// Sets what is on the disk, when nothing runs.
     fn look(&self, s: &mut Status) {
         (s.state, s.error) = match self.plan.unsupported() {
             Some(why) => (State::Unsupported, Some(why)),
@@ -177,7 +169,6 @@ impl Shared {
         s.version = ready.then(|| self.plan.version().to_string());
     }
 
-    /// What has to be free before it starts.
     fn need(&self) -> u64 {
         let missing = self.plan.room().saturating_sub(size_of(&self.dir));
         missing.saturating_add(SPARE)
@@ -277,7 +268,6 @@ impl Installer {
         }
     }
 
-    /// Who hears every change.
     pub fn on_change(&self, tell: Tell) {
         *lock(&self.shared.tell) = Some(tell);
     }
@@ -384,7 +374,6 @@ impl Drop for Installer {
     }
 }
 
-/// A plan that is only files.
 struct Files {
     version: String,
     files: Vec<Download>,
@@ -418,7 +407,6 @@ impl Plan for Files {
     }
 }
 
-/// The text of the marker: the version, and a fingerprint of everything that makes up the installation.
 pub(crate) fn mark(version: &str, files: &[Download], more: &str) -> String {
     let mut hash = Sha256::new();
     for f in files {

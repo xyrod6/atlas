@@ -93,7 +93,6 @@ fn the_status_says_how_much_has_to_be_free() {
     let c = case(vec![]);
     let i = c.installer();
     assert_eq!(i.status().need_bytes, Some(280_000 + SPARE));
-    // What an earlier run has left there is not needed again.
     std::fs::create_dir(i.dir()).unwrap();
     std::fs::write(i.dir().join("part"), vec![0; 80_000]).unwrap();
     assert_eq!(i.status().need_bytes, Some(200_000 + SPARE));
@@ -145,7 +144,6 @@ fn half_an_installation_is_never_ready() {
     assert!(end.error.unwrap().contains("404"));
     assert!(c.dir().join("one.bin").exists());
     assert_eq!(c.installer().status().state, State::Absent);
-    // The second try has only the rest to do.
     i.install();
     assert_eq!(wait(&i).state, State::Ready);
     assert_eq!(c.server.count(), 3);
@@ -265,7 +263,6 @@ fn a_folder_of_somebody_else_is_left_alone() {
     assert_eq!(wait(&i).state, State::Failed);
     assert_eq!(std::fs::read_dir(c.dir()).unwrap().count(), 1);
 
-    // A link to the folder of a real installation: neither ready, nor installed into, nor deleted.
     let c = case(vec![]);
     let i = c.installer();
     i.install();

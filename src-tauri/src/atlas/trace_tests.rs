@@ -1,5 +1,3 @@
-//! Spec of the trace's own part (`trace`): who may write it, and that writing never disturbs.
-
 use serde_json::{json, Value};
 
 use super::trace::Trace;

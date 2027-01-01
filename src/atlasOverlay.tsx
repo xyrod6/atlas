@@ -1,5 +1,4 @@
-// Entry of Atlas's overlay windows (atlas-overlay.html?view=hud|highlight|scene&idx=N&macos=V), created by the backend only
-// while Atlas runs. A separate, small entry: the main window's App is not loaded here.
+// The overlay windows' own small entry: the main window's App is not loaded here.
 import React from "react";
 import ReactDOM from "react-dom/client";
 import AtlasOverlayRoot from "./components/atlas/AtlasOverlayRoot";

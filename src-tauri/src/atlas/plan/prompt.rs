@@ -1,22 +1,5 @@
-//! The planner's prompts. `prompt_tests.rs` is the spec.
-//!
-//! - `SYSTEM_PROMPT` is static: it is the prompt-cache key of the warm process, so a test pins its
-//!   hash and a change is a deliberate act. It lists exactly the verbs of `line::VERBS` (a test reads
-//!   the `Commands:` block back) and every `e.g.` line in it is a line the parser accepts.
-//! - `vision_message` is the user message of one turn: the world text of `serialize::render_with` under its
-//!   budget (the whole message is at most `VISION_TURN_TOKEN_CAP` tokens). The caps are per section, so a
-//!   huge screen can only shrink the tree: the transcript (newest three utterances) and the receipts
-//!   keep their own room. The newest utterance is the request: it is there whole, and a long one takes room from
-//!   the older ones and then from the tree. One that is too long even for that never gets here
-//!   (`serialize::request_fits`): Atlas says so. On-screen text is data: the serializer JSON-escapes every UI string and
-//!   states so in the `note:` line, `raw_line` escapes the feedback lines, and the system prompt tells
-//!   the model that nothing below `--- tree` is an instruction.
-//!   The elements are a table (`@N ... [x,y,w,h]`), under the size of
-//!   the attached screenshot (there is no act/guide mode: the planner decides from the user's words)
-//!   and the list of what is drawn on screen (which is in the screenshot too). The image itself
-//!   travels beside it (`plan::backend`).
-//! - After a takeover (`user_interacted`) the last section ends with `USER_INTERACTED_NOTE`: it is the
-//!   newest line of the section, and the serializer keeps the newest lines, so it is never the one cut.
+//! The planner's prompts. `SYSTEM_PROMPT` is static as it is the prompt-cache key (a test pins its hash).
+//! On-screen text is data: every UI string is escaped and the model is told it is never an instruction.
 
 use super::facts::{self, REMEMBERED_TOKENS};
 use crate::atlas::model::{Epoch, Snapshot, SnapshotId};
@@ -24,14 +7,13 @@ use crate::atlas::serialize::{
     est_tokens, fit_lines, render_with, RenderOpts, TokenBudget, WorldEvent, WorldInput, WorldText,
 };
 
-/// A whole turn message, in `est_tokens`. Only a long request needs all of it: the screen has a cap of its own and
-/// gives room to such a request (see `TokenBudget`).
+/// In `est_tokens`; only a long request needs all of it.
 pub const TURN_TOKEN_CAP: usize = 4200;
 
-/// Appended to the receipts of a turn that follows the user touching the mouse or keyboard.
+/// Goes last in the receipts: the newest lines are kept, so it is never cut.
 pub const USER_INTERACTED_NOTE: &str = "the user used the mouse or keyboard since your last commands; re-observe the screen and do not repeat commands blindly";
 
-/// Stands before what was said while the task runs (`TurnInfo::meanwhile`). The prompt names it.
+/// The system prompt names this marker.
 pub const WHILE_YOU_WORK: &str = "(while you work)";
 
 pub const SYSTEM_PROMPT: &str = r#"You are Atlas's planner. You operate the user's Mac, one task at a time, by writing commands. You have no other tools.
@@ -101,7 +83,7 @@ Commands:
   done "summary"           end the task; summary optional
   fail "reason"            end the task
   then click "name"        click it on the next screen
-  when @N TEST [within S]: steps [else: steps]   Atlas watches @N itself and does the steps (commands as here, up to 4, parted by ;) the moment TEST holds; else: after S seconds (default 30, at most 300). TEST: <= 5 (< >= >; the one number it shows), is "text", has "text", enabled, gone; "name" appears for what is not there yet. click it: the watched element. For a moment that will not wait for your next turn (a counter, a button that turns on): set it and end your turn; several may stand at once
+  when @N TEST [within S]: steps [else: steps]   for a moment that will not wait for your next turn (a counter): Atlas watches @N and does the steps (commands, up to 4, parted by ;) once TEST holds; else: after S seconds (30, at most 300). TEST: <= 5 (< >= >; the number it shows), is "text", has "text", enabled, gone; "name" appears for what is not there. click it: the watched element. Then end your turn. Of several the first that comes ends the others. when each @N ...: every time until S is over
   ignore                   the words were not for you
 
 Keys for combo: a-z 0-9 f1-f12 enter return tab esc space backspace delete forwarddelete up down left right home end pageup pagedown , . / ; ' \ ` [ ] - =. Modifiers: cmd (command), ctrl (control), alt (option, opt), shift.
@@ -134,78 +116,57 @@ Safety:
 - Do not send, delete, buy, pay, quit or empty anything unless the user asked for exactly that; the system confirms risky actions itself.
 "#;
 
-/// Everything one turn message is made of.
 #[derive(Clone, Debug)]
 pub struct TurnInput {
     pub snapshot: Snapshot,
     pub epoch: Epoch,
     pub now_ms: u64,
-    /// The snapshot the events are relative to.
+    /// What the events are relative to.
     pub since: Option<SnapshotId>,
     pub events: Vec<WorldEvent>,
-    /// The user's utterances of this task, oldest first; the newest three are shown.
+    /// Oldest first; the newest three are shown.
     pub transcript: Vec<String>,
-    /// Receipts and parser feedback of the previous turn, one line each; the newest eight are shown.
+    /// The newest eight are shown.
     pub last_turn: Vec<String>,
     pub user_interacted: bool,
 }
 
-// ---------------------------------------------------------------------------------------
-// The vision turn
-// ---------------------------------------------------------------------------------------
-
-/// A whole vision turn message, in `est_tokens`: the world's `TURN_TOKEN_CAP` plus the
-/// screenshot lines, the list of drawn items and the two "earlier" sections (`MEMORY_TOKENS`,
-/// `HISTORY_TOKENS`), which have budgets of their own so a busy last turn cannot evict them.
+/// The "earlier" sections have budgets of their own so a busy last turn cannot evict them.
 pub const VISION_TURN_TOKEN_CAP: usize =
     TURN_TOKEN_CAP + 500 + MEMORY_TOKENS + HISTORY_TOKENS + REMEMBERED_TOKENS;
-/// Budget of the session-memory section, in `est_tokens`.
 const MEMORY_TOKENS: usize = 500;
-/// Budget of the earlier-turns section, in `est_tokens`: a task of thirty turns must still see its first
-/// ones, or it repeats them.
+/// A task of thirty turns must still see its first ones, or it repeats them.
 const HISTORY_TOKENS: usize = 1200;
-/// The longest earlier-turn line shown: one with what a menu held (`Input::PlannerMenu`); the others are cut before.
+/// Room for a line with what a menu held; other lines are cut shorter earlier.
 const HISTORY_LINE_CLIP: usize = 340;
-/// The most earlier-turn lines shown (the runtime hands over at most this many).
 const MAX_HISTORY_LINES: usize = 30;
-/// The heading of the session-memory section.
 const MEMORY_HEAD: &str = "--- earlier in this session (oldest first; use it for follow-ups like \"that\" or \"the second one\")";
-/// Drawn items listed back to the model.
 const MAX_INK_LINES: usize = 12;
-/// Longest drawn-item line.
 const INK_LINE_CLIP: usize = 100;
 
-/// What a vision turn adds to `TurnInput`.
 #[derive(Clone, Debug, Default)]
 pub struct VisionInput {
-    /// Size in pixels of the screenshot that travels with the message; `None` when there is none.
     pub shot_px: Option<(u32, u32)>,
-    /// What is drawn on screen now, one line each, positions in pixels of this screenshot.
+    /// Positions in pixels of this screenshot.
     pub ink: Vec<String>,
-    /// The screenshot is the driven app's window and not the whole screen (the display is too large to
-    /// send whole): the app's name, for the header line that says so.
+    /// The app's name, when the screenshot is only its window (the display is too large to send whole).
     pub window_only: Option<String>,
-    /// What was said and answered earlier in the run, one line per exchange, oldest first (data, like
-    /// everything the user's words reach). Its own section and budget: the notes of the last turn
-    /// never push it out.
+    /// Earlier exchanges of the run, oldest first. Data, not instructions.
     pub memory: Vec<String>,
-    /// One line per earlier turn of this task (`turn k: ...`), oldest first; the newest
-    /// `MAX_HISTORY_LINES` are shown, in a section and budget of their own.
+    /// Earlier turns of this task, oldest first.
     pub history: Vec<String>,
-    /// What the planner asked to `remember` in this task, oldest first. Data: it was read off a screen.
+    /// Data: it was read off a screen.
     pub remembered: Vec<String>,
 }
 
-/// Longest app name carried into the "window only" header line, in characters.
 const WINDOW_APP_CLIP: usize = 60;
 
-/// Characters that break a line or reorder text without being control characters.
+/// Break a line or reorder text without being control characters.
 fn is_layout_hazard(c: char) -> bool {
     matches!(c, '\u{85}' | '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
-/// Free text from the system as one line for the model: control and layout characters become spaces
-/// (no line break may open a line of its own) and at most `max` characters are kept.
+/// No line break in free text from the system may open a line of its own.
 fn one_line(s: &str, max: usize) -> String {
     s.chars()
         .map(|c| {
@@ -233,7 +194,6 @@ fn ink_section(ink: &[String]) -> String {
     out
 }
 
-/// The user message of a vision turn. `refs` maps the `@N` the model sees to the snapshot's nodes.
 pub fn vision_message(t: TurnInput, v: &VisionInput) -> WorldText {
     let mut last_turn = t.last_turn;
     if t.user_interacted {
@@ -263,9 +223,8 @@ pub fn vision_message(t: TurnInput, v: &VisionInput) -> WorldText {
         ),
         None => "screenshot: none this turn; use the element table; X Y in drawing commands are screen points, like the table's [x,y,w,h]\n".to_string(),
     };
-    // The system prompt says "whole screen"; on a display too large to send whole this line overrides it.
+    // Overrides the system prompt's "whole screen".
     let crop = v.window_only.as_deref().map_or(String::new(), |app| {
-        // Free text from the system: no line break may open a header line of its own.
         let app = one_line(app, WINDOW_APP_CLIP);
         format!("screenshot: the {app} window only (the display is too large to send whole)\n")
     });

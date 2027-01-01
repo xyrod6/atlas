@@ -21,7 +21,7 @@ export type Step = (typeof STEPS)[number];
 
 const NAME: Record<Step, string> = { welcome: "Welcome", permissions: "Permissions", planner: "Planner", voice: "Voice", model: "Fast model", try: "Try it" };
 
-/** Where the person was, so that the setup goes on there: also after the restart that Screen Recording needs. */
+/** The setup goes on where it was, also after the restart that Screen Recording needs. */
 const PLACE = "atlas.setup.step";
 const savedStep = (): Step => STEPS.find((s) => s === localStorage.getItem(PLACE)) ?? "welcome";
 
@@ -40,12 +40,10 @@ function Page({ title, lead, children }: { title: string; lead: string; children
   );
 }
 
-/** Harmless things to say first. */
 const EXAMPLES = ["Open Notes and start a new note", "Make the text bigger", "What does this button do?"];
-/** As they have to be said: with the name first where the person wants that. */
 export const examples = (named: boolean): string[] => (named ? EXAMPLES.map((e) => `Atlas, ${e[0].toLowerCase()}${e.slice(1)}`) : EXAMPLES);
 
-/** Nothing is drawn on the screen during the setup, so this page shows what Atlas says. `complete`: nothing from the pages before is missing; `ready`: Atlas runs, too. Nobody is invited to talk before Atlas can hear and act. */
+/** Nothing is drawn on the screen during the setup, so this page shows what Atlas says. */
 function TryIt({ complete, ready }: { complete: boolean; ready: boolean }) {
   const { activity, live, switching, setEnabled } = useAtlas();
   const named = useNamed();
@@ -101,8 +99,6 @@ function WhatLeaves({ service }: { service: string | null }) {
   );
 }
 
-/** The first start, one thing per page. Every page can be left for later, and nothing has to be confirmed twice: the
- *  pages notice by themselves when something is done. */
 export default function Setup({ onLeave }: { onLeave: () => void }) {
   const { live, permissions, screen, voice, planner, provider, probes, model, setInfo } = useAtlas();
   const [step, setStep] = useState<Step>(savedStep);

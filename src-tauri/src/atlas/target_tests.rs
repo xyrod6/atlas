@@ -1,7 +1,3 @@
-// The pure parts of "which app does Atlas act on, and which app does 'open X' mean": the window-order
-// picker (the frontmost app other than Atlas when Atlas itself is in front) and the fuzzy app-name match.
-// Contract: the module doc of `target.rs`.
-
 use std::collections::HashMap;
 
 use crate::atlas::model::AppRef;
@@ -33,10 +29,6 @@ fn pick(query: &str, installed: &[InstalledApp]) -> Option<String> {
     match_app(query, installed, &[], &HashMap::new()).map(|a| a.name.clone())
 }
 
-// ---------------------------------------------------------------------------
-// The window-order picker
-// ---------------------------------------------------------------------------
-
 #[test]
 fn the_first_window_in_front_to_back_order_names_the_target() {
     assert_eq!(pick_target_pid(&[win(20), win(30)], OWN), Some(20));
@@ -56,11 +48,7 @@ fn only_atlas_windows_means_no_target() {
     assert_eq!(pick_target_pid(&[], OWN), None);
 }
 
-// `pick_target_pid_incl_own(windows, own_pid)` is `pick_target_pid` with Atlas's own pid allowed:
-// the first ordinary window front to back (layer 0, alpha > 0, both sides >= 40) wins, whoever owns
-// it. Atlas's overlay windows (HUD, scene, bubble,
-// highlight: they sit on a non-zero layer, are click-through slivers or fully transparent) therefore
-// never count, so a Chrome window behind them is still the target when Chrome is in front.
+// Atlas' overlay windows sit on a non-zero layer, are click-through slivers or fully transparent, so they never count.
 
 #[test]
 fn atlas_main_window_is_a_target_when_it_is_the_first_ordinary_window() {
@@ -148,10 +136,6 @@ fn a_window_without_a_pid_is_ignored() {
     assert_eq!(pick_target_pid(&[win(0), win(-1), win(20)], OWN), Some(20));
 }
 
-// ---------------------------------------------------------------------------
-// The fuzzy app-name match
-// ---------------------------------------------------------------------------
-
 #[test]
 fn an_exact_name_matches_in_any_case() {
     let a = apps(&["Safari", "Calculator", "Mail"]);
@@ -207,8 +191,7 @@ fn a_word_of_the_name_is_enough_when_it_is_unique() {
 
 #[test]
 fn an_ambiguous_start_picks_nothing() {
-    // The shortest name breaks a tie between names of different length, so this is ambiguous only
-    // when nothing (running, recency, length) tells them apart: the two names are equally long.
+    // Equally long names, so not even the shortest-name rule tells them apart.
     let a = apps(&["System Alpha", "System Bravo"]);
     assert_eq!(pick("system", &a), None);
 }
@@ -268,16 +251,6 @@ fn the_launch_argv_uses_the_resolved_path_and_falls_back_to_the_spoken_name() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Several installed apps may start with the same word ("open the forge application"). A tier that
-// finds several different names is decided by (a) a running app among them, else (b) the most
-// recently used (last-used time by bundle path), else (c) the single shortest name, else it is
-// ambiguous (None).
-//
-// `running` holds display names (compared ignoring case and punctuation, like the match itself);
-// `last_used` is keyed by the app's path, a larger value is more recent.
-// ---------------------------------------------------------------------------
-
 const B5: &str = "Forge Pro";
 const B5_LONG: &str = "Forge Pro 2.1";
 const BD: &str = "Forge Beta";
@@ -290,7 +263,6 @@ fn running(names: &[&str]) -> Vec<String> {
     names.iter().map(|n| n.to_string()).collect()
 }
 
-/// Last-used times by the path `apps()` gives an app of that name.
 fn used(times: &[(&str, f64)]) -> HashMap<String, f64> {
     times
         .iter()
@@ -368,7 +340,6 @@ fn with_no_signal_the_shortest_name_wins() {
 #[test]
 fn a_tie_on_the_shortest_name_is_still_ambiguous() {
     assert_eq!(among(&["Forge Alpha", "Forge Bravo"], &[], &[]), None);
-    // Two equally short names that are both running and equally recent: still no guess.
     assert_eq!(
         among(
             &["Forge Alpha", "Forge Bravo", "Forge Long Name"],
@@ -410,24 +381,20 @@ fn recency_is_keyed_by_path_not_by_name() {
 
 #[test]
 fn open_the_forge_application_picks_one_of_three_instead_of_nothing() {
-    // "Forge Pro", "Forge Pro 2.1" and "Forge Beta" are all installed.
     let a = forges();
     let none = HashMap::new();
     let pick_with = |q: &str, run: &[&str], t: &[(&str, f64)]| {
         match_app(q, &a, &running(run), &used(t)).map(|x| x.name.clone())
     };
-    // The one that is running is the one the user means.
     assert_eq!(pick_with("forge", &[BD], &[]).as_deref(), Some(BD));
     assert_eq!(
         pick_with("the forge application", &[B5_LONG], &[(B5, 9.0)]).as_deref(),
         Some(B5_LONG)
     );
-    // None running: the most recently used.
     assert_eq!(
         pick_with("forge", &[], &[(B5_LONG, 7.0), (BD, 3.0)]).as_deref(),
         Some(B5_LONG)
     );
-    // Nothing known: the shortest name, and the plain two-argument match agrees.
     assert_eq!(pick_with("forge", &[], &[]).as_deref(), Some(B5));
     assert_eq!(pick("forge", &a).as_deref(), Some(B5));
     assert_eq!(
@@ -438,7 +405,6 @@ fn open_the_forge_application_picks_one_of_three_instead_of_nothing() {
 
 #[test]
 fn a_better_tier_still_decides_before_the_tie_break() {
-    // "forge beta" names one app exactly: a running Forge Pro does not take it over.
     let a = forges();
     let got = match_app("forge beta", &a, &running(&[B5]), &HashMap::new());
     assert_eq!(got.map(|x| x.name.as_str()), Some(BD));
@@ -464,7 +430,6 @@ fn a_running_app_that_does_not_fit_the_query_is_never_chosen() {
         match_app("xyzzy", &a, &running(&[B5, "Safari"]), &used(&[(B5, 9.0)])),
         None
     );
-    // Running Safari is no Forge: the Forge tie-break is by the usual order.
     let mut with_safari = a.clone();
     with_safari.extend(apps(&["Safari"]));
     let got = match_app(
@@ -476,15 +441,7 @@ fn a_running_app_that_does_not_fit_the_query_is_never_chosen() {
     assert_eq!(got.map(|x| x.name.as_str()), Some(B5));
 }
 
-// ---------------------------------------------------------------------------
-// Apps Spotlight knows (mdfind) join the folder scan, folders first.
-//
-// API (target.rs):
-//   pub fn merge_apps(folders: Vec<InstalledApp>, indexed: Vec<InstalledApp>) -> Vec<InstalledApp>
-// Folder entries come first, in their order. Then each Spotlight entry, in its order, unless its
-// path is already listed, or it sits inside another .app bundle (helpers, login items, frameworks);
-// an app in `<bundle>.app/Contents/Applications/` (Xcode's Instruments) is a real app and stays.
-// ---------------------------------------------------------------------------
+// An app in `<bundle>.app/Contents/Applications/` (Xcode's Instruments) is a real app, unlike other bundles inside one.
 
 fn at(path: &str) -> InstalledApp {
     let name = path
@@ -605,12 +562,7 @@ fn an_app_only_spotlight_knows_can_now_be_opened_by_name() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// `parse_mdls_date`.
-// `mdls -raw -name kMDItemLastUsedDate` prints "2024-01-31 18:30:12 +0000" (the UTC offset of the date's own zone), or
-// "(null)" for an app Spotlight has never seen used. Contract: seconds since the Unix epoch as an `f64`, `None` for
-// "(null)" and for anything that is not that shape.
-// ---------------------------------------------------------------------------
+// `mdls -raw` prints "2024-01-31 18:30:12 +0000", or "(null)" for an app Spotlight has never seen used.
 
 #[test]
 fn an_mdls_date_is_seconds_since_the_epoch() {
@@ -628,7 +580,6 @@ fn an_mdls_date_is_seconds_since_the_epoch() {
         parse_mdls_date("  2026-12-16 18:30:12 +0000  "),
         Some(1_797_445_812.0)
     );
-    // Before the epoch is a negative number, not a failure.
     assert_eq!(parse_mdls_date("1969-12-31 23:59:59 +0000"), Some(-1.0));
 }
 
@@ -659,7 +610,6 @@ fn an_mdls_null_and_anything_else_that_is_not_a_date_is_none() {
 
 #[test]
 fn an_mdls_negative_and_half_hour_offsets_move_the_instant_the_right_way() {
-    // 18:30:12 at UTC-5 is 23:30:12 UTC: later than the same wall clock at UTC; at UTC+5:30 it is 13:00:12 UTC: earlier.
     assert_eq!(
         parse_mdls_date("2026-12-16 18:30:12 -0500"),
         Some(1_797_463_812.0)
@@ -668,7 +618,6 @@ fn an_mdls_negative_and_half_hour_offsets_move_the_instant_the_right_way() {
         parse_mdls_date("2026-12-16 18:30:12 +0530"),
         Some(1_797_426_012.0)
     );
-    // A zone that crosses midnight and the new year.
     assert_eq!(
         parse_mdls_date("2027-01-01 00:30:00 +0100"),
         Some(1_798_759_800.0)
@@ -681,7 +630,7 @@ fn an_mdls_negative_and_half_hour_offsets_move_the_instant_the_right_way() {
 
 #[test]
 fn an_mdls_leap_day_is_a_real_day() {
-    // 2024 and 2000 are leap years: Feb 29 exists, and Mar 1 is exactly one day after it.
+    // 2024 and 2000 are leap years.
     assert_eq!(
         parse_mdls_date("2024-02-29 12:00:00 +0000"),
         Some(1_709_208_000.0)
@@ -698,7 +647,6 @@ fn an_mdls_leap_day_is_a_real_day() {
         parse_mdls_date("2000-03-01 00:00:00 +0000"),
         Some(951_782_400.0 + 86_400.0)
     );
-    // Not leap years: Feb 28 to Mar 1 is one day (2023), and the leap year before it had two.
     let d = |s: &str| parse_mdls_date(s).unwrap();
     assert_eq!(
         d("2023-03-01 00:00:00 +0000") - d("2023-02-28 00:00:00 +0000"),
@@ -770,7 +718,6 @@ fn a_name_without_its_makers_opens_the_one_app_it_can_mean() {
         ("notes", true, Some("Notes")),
         ("word", true, None),
         ("chrome", true, None),
-        // One of two.
         ("express", false, None),
         ("settings", false, None),
         ("code", false, None),
@@ -814,8 +761,6 @@ mod mdls_roundtrip {
     proptest! {
         #![proptest_config(ProptestConfig { cases: 512, failure_persistence: None, ..ProptestConfig::default() })]
 
-        /// Any instant from 1970 to 2100, written in any zone of 15-minute steps from UTC-14 to UTC+14 the way
-        /// `mdls` writes it, reads back as that instant.
         #[test]
         fn a_formatted_instant_reads_back_to_the_second(
             epoch in 0i64..4_102_444_800,
@@ -825,7 +770,6 @@ mod mdls_roundtrip {
             prop_assert_eq!(parse_mdls_date(&text), Some(epoch as f64), "{}", text);
         }
 
-        /// Whatever the text, it never panics, and a number it gives is a finite one.
         #[test]
         fn any_text_is_none_or_a_finite_number(s in "\\PC{0,40}") {
             if let Some(t) = parse_mdls_date(&s) {
@@ -834,8 +778,6 @@ mod mdls_roundtrip {
         }
     }
 }
-
-// ---- links
 
 #[test]
 fn a_link_opens_in_the_browser_in_front_else_in_the_default_one() {
@@ -874,10 +816,8 @@ fn a_link_asked_for_in_atlas_opens_in_the_browser_the_request_aims_at() {
     let url = "https://example.com/";
     let opens = |front: Option<&AppRef>, aimed: &str| link_argv(url, link_app(front, OWN, aimed));
     assert_eq!(opens(Some(&own), chrome), ["-b", chrome, url]);
-    // Aimed at an app that is no browser, or (a spoken request) at Atlas itself.
     assert_eq!(opens(Some(&own), "com.apple.TextEdit"), [url]);
     assert_eq!(opens(Some(&own), &own.bundle_id), [url]);
-    // Any other app in front decides by itself.
     assert_eq!(
         opens(Some(&safari), chrome),
         ["-b", "com.apple.Safari", url]

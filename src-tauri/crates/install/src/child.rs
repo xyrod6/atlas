@@ -12,14 +12,12 @@ use crate::folder::Folder;
 use crate::install::Work;
 use crate::Stop;
 
-/// What the programs report, for somebody who looks for a fault. It is deleted when the installation is complete.
+/// Deleted when the installation is complete.
 pub(crate) const LOG: &str = "install.log";
-/// The home folder that the programs get.
 pub(crate) const HOME: &str = "home";
 /// After this long a program is stuck. Long enough for the packages on a slow connection.
 const MOST: Duration = Duration::from_secs(60 * 60);
 
-/// `exe`, prepared (`prepared`).
 pub(crate) fn program(exe: &Path, work: &Work) -> Command {
     prepared(Command::new(exe), work)
 }
@@ -72,7 +70,7 @@ fn start(c: Command, folder: &Folder, why: &str) -> Result<Child, Stop> {
         .map_err(|_| Stop::failed(why))
 }
 
-/// Runs `c` to its end; `Failed(why)` when it does not succeed. It is killed, with all it started, when the user cancels.
+/// `c` is killed, with all it started, when the user cancels.
 pub(crate) fn run(c: Command, work: &Work, why: &str) -> Result<(), Stop> {
     let failed = || Stop::failed(why);
     let mut child = start(c, work.folder, why)?;

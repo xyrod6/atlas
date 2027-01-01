@@ -1,5 +1,4 @@
-//! Spec of the tasks done step by step without the planner (`steps`): the question is the one the model was trained
-//! on, and every rule that gives a task back to the planner. The model is a shell script here.
+//! The model is a shell script here.
 
 use std::time::{Duration, Instant};
 
@@ -18,7 +17,7 @@ use crate::atlas::runtime::{
     Input, PlannerModel, PlannerPort, PlannerRequest, TurnInfo, NO_SUCH_APP, OPENED_EARLY,
 };
 
-// ---- the question (the cases were written by the training code) ---------------------------------
+// The cases were written by the training code.
 
 #[derive(Deserialize)]
 struct Recorded {
@@ -121,7 +120,6 @@ fn the_words_that_are_left_are_the_ones_the_rule_was_measured_with() {
     }
 }
 
-/// Every step of the cases, told again from the control it went to.
 #[test]
 fn a_step_is_told_as_in_the_training() {
     let all = cases();
@@ -177,8 +175,6 @@ fn quotes_and_unprintable_signs_are_told_as_python_tells_them() {
     assert_eq!(got, ["5", "mal", "schre", "x²", "ünalö"]);
 }
 
-// ---- what the model may choose from -------------------------------------------------------------
-
 /// A screen of `(role, name, value)`; what is no text field takes a press.
 fn screen(items: &[(&str, &str, &str)]) -> Snapshot {
     let named: Vec<(&str, &str)> = items.iter().map(|(r, n, _)| (*r, *n)).collect();
@@ -220,8 +216,6 @@ fn text_fields_are_offered_beside_what_can_be_pressed_and_password_fields_never(
     assert_eq!(focused, [false, true, false, false]);
 }
 
-// ---- the port -----------------------------------------------------------------------------------
-
 /// Of the last question and this one, when that has the same lines in another order: the answer `a` to the last one with
 /// the place that its control has here.
 const AGAIN: &str = r#"
@@ -243,9 +237,8 @@ NR == 1 { n = split($0, x, /\\n/); next }
 }
 "#;
 
-/// A model for whole tasks: it answers the n-th question with the n-th line of `answers` (JSON bodies without the
-/// id; none left: it says nothing), and "none" when it is asked for one click. A question it had just now in another
-/// order (`steps::ASK_TWICE`) is none of those: it gives the same control, as a model does that does not guess, unless
+/// Answers the n-th question with the n-th of `answers` (none left: nothing), and "none" when asked for one click.
+/// A question seen just now in another order (`steps::ASK_TWICE`) is not counted: it gives the same control, unless
 /// there is a file `both`.
 pub(super) fn install_steps(dir: &std::path::Path, answers: &[String], ready: &str) {
     let home = dir.join("fast-model");
@@ -290,7 +283,6 @@ done
 
 const READY: &str = r#"{"ready": true, "steps": 0.95}"#;
 
-/// The model names the control at `i` of its question, says that all is done, or writes a text.
 pub(super) fn picks(i: usize) -> String {
     format!(r#""pick": {i}, "p": 0.99"#)
 }
@@ -316,7 +308,6 @@ fn at(index: u32) -> TurnInfo {
     }
 }
 
-/// What was asked of the model, the text of each question.
 fn asked(r: &Rig) -> Vec<String> {
     std::fs::read_to_string(r.dir.path().join("asked"))
         .unwrap_or_default()
@@ -329,7 +320,6 @@ fn asked(r: &Rig) -> Vec<String> {
         .collect()
 }
 
-/// The steps that went out: what was done and the name of its control.
 fn steps(s: &Snapshot, got: &[Input]) -> Vec<(Action, String)> {
     got.iter()
         .filter_map(|i| match i {
@@ -361,7 +351,6 @@ fn card(first: &str) -> Snapshot {
     screen(&[("AXTextField", "First", first), ("AXButton", "Done", "")])
 }
 
-/// The first step of `msg` on a screen, when the model picks its control `i` and then answers `more`.
 fn first_step(msg: &str, s: &Snapshot, i: usize, more: &[String]) -> (Rig, Vec<Input>) {
     let mut r = play(&[&[picks(i)], more].concat());
     let got = r.go(msg, at(0), s.clone());
@@ -385,7 +374,6 @@ fn an_easy_task_is_done_from_step_to_step_without_the_planner() {
     let got = r.go(&format!("Atlas, {ADD}"), at(1), menu());
     assert_eq!(steps(&menu(), &got), press("New Contact"));
     let got = r.go(&format!("Atlas, {ADD}"), at(2), card(""));
-    // Typed, and no Return after it.
     let want = [(Action::TypeText("Emma".into()), "First".to_string())];
     assert_eq!(steps(&card(""), &got), want);
     let got = r.go(&format!("Atlas, {ADD}"), at(3), card("Emma"));
@@ -779,8 +767,6 @@ fn a_twin_that_the_question_has_no_room_for_counts() {
     }
 }
 
-// ---- more controls than letters ----------------------------------------------------------------
-
 /// Rows of `(name, value, need)`, the request and the room; then the places that get a letter. `need`: 2 the
 /// control with the cursor, 1 the default button, a dialog's button and what the last step was on, else 0.
 /// The training code has to give the same.
@@ -907,7 +893,6 @@ fn of_more_controls_than_letters_those_of_the_request_get_them() {
     }
 }
 
-/// `n` buttons "Item 0" and so on, then `last`.
 fn crowded(n: usize, last: &[&str]) -> Snapshot {
     let more: Vec<String> = (0..n).map(|i| format!("Item {i}")).collect();
     let names = more.iter().map(String::as_str).chain(last.iter().copied());
@@ -915,7 +900,6 @@ fn crowded(n: usize, last: &[&str]) -> Snapshot {
     screen(&all)
 }
 
-/// Puts the control `name` into a sheet of its own.
 fn in_a_sheet(s: &mut Snapshot, name: &str) {
     let at = s.nodes.iter().position(|n| n.title == name).unwrap();
     let mut sheet = s.nodes[0].clone();
@@ -1257,7 +1241,7 @@ src["main"]()
     }
 }
 
-/// `top` in the atlas.json of a model, through hand.py to the ready line; the libraries and the model are left out.
+/// `top` in the atlas.json of a model, through hand.py to the ready line.
 #[test]
 fn the_ready_line_says_top_only_for_a_model_whose_file_does() {
     let check = r#"
@@ -1395,8 +1379,6 @@ fn a_task_that_was_dropped_is_not_gone_on_with() {
     assert!(steps(&menu(), &got).is_empty());
     assert_eq!(asked(&r).len(), 1);
 }
-
-// ---- keys, and searches that were only typed ----------------------------------------------------
 
 /// A screen with the field `(role, name, subrole)`, which holds `value` and has the cursor.
 fn page(field: (&str, &str, Option<&str>), value: &str, below: &str) -> Snapshot {

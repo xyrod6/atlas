@@ -1,13 +1,3 @@
-// Atlas v2: the answer cards of one scene window (default export of ./AtlasAnswers).
-//
-// Contract under test (props: `items` {id, text, anchor in the window's coordinates | null}, `screen` {w, h}, `pill`):
-// - One card per item, in order, with the text as markdown-lite: **bold**, `code`, bullet and numbered lists.
-// - Text is untrusted: HTML in it is shown as text, never parsed.
-// - Cards are at most 40% of the screen wide (capped at 400).
-// - An anchored card is placed next to its anchor with an arrow facing it; a card with no anchor sits above the pill
-//   with a down arrow; several cards never overlap.
-// - The cards take no clicks.
-
 import { describe, it, expect } from "vitest";
 import { render, screen } from "@testing-library/react";
 import AtlasAnswers from "./AtlasAnswers";

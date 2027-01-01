@@ -1,27 +1,3 @@
-// the floating HUD (default export of ./AtlasHud), rendered by the second,
-// always-on-top Tauri window. It is a tiny draggable MIC DOT now: Atlas talks through a speech bubble at its own AI cursor
-// (AtlasScene.bubble.test.tsx), so the HUD no longer renders a transcript strip, a confirm sheet, a say, a status or a
-// step line, and has no text and no tooltip of its own.
-//
-// Contract under test:
-// - Visible while Atlas runs (status availability running) and while the person has switched it off (stopped):
-//   `.atlas-pill[data-hud-grip]` holds the `atlas-hud-mic` dot, or "Off", and the switch; it is the element whose rect is reported and that is dragged. The dot's state is data on
-//   `atlas-hud-mic`: `data-activity` is
-//     listening    the microphone is open, waiting for speech (calm pulse)
-//     hearing      state `listening` = speech started (stronger pulse, cyan)
-//     thinking     state `thinking` (pulses)
-//     acting       state `acting`
-//     ready        the microphone is closed (`voice: connected` only says that the keys would open it)
-//     blocked      no Accessibility permission
-//     error        a say of kind `error` arrived (red); goes with the next utterance (state listening) or after 10 s
-//   `aria-label` says it for screen readers ("Listening…", "Hearing you", "Ready", ...). Nothing
-//   else in the HUD has text or a `title`.
-// - Window mode (atlasHudSetMode): `hidden` while Atlas cannot run, `passive` while it runs or is off, never `interactive`.
-//   It is sent only when it changes and `hidden` is sent on unmount if the mode was not hidden.
-// - Movable (the existing machinery): the dot is measured and reported with atlasHudPill, a plain left press drags,
-//   a double click resets, no browser chrome.
-// - window.confirm / alert / prompt are never used.
-
 import { readFileSync } from "fs";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, screen, fireEvent, act } from "@testing-library/react";
@@ -92,7 +68,6 @@ const flush = () =>
     await Promise.resolve();
     await Promise.resolve();
   });
-/** The microphone opens or closes (`atlas://voice-model`). */
 const mic = (listening: boolean) => emit("voice", { listening });
 const advance = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
 const modes = () => m.atlasHudSetMode.mock.calls.map((c) => c[0]);
@@ -167,8 +142,6 @@ const dot = () => screen.getByTestId("atlas-hud-mic");
 const label = () => dot().getAttribute("aria-label");
 
 describe("AtlasHud: gating and lifecycle", () => {
-  // The HUD only needs the state (the dot) and the say events (the red error dot); step, receipt,
-  // transcript and confirm went to the speech bubble in the scene windows.
   it("subscribes to state and say, and unsubscribes on unmount", async () => {
     const { unmount } = render(<AtlasHud />);
     await flush();
@@ -299,8 +272,6 @@ describe("AtlasHud: the mic dot and its states", () => {
     expect(dot()).toHaveAttribute("data-activity", "ready");
   });
 
-  // a killed Atlas is not "Listening…": the dot is `stopped`, its label says how to bring it back, and it
-  // goes back to ready with the next state that is not killed (the backend re-arms on the next command).
   it.each([
     ["connected", "connected"],
     ["absent", "absent"],
@@ -420,14 +391,6 @@ describe("AtlasHud: nothing but the dot (the words moved to the speech bubble)",
   });
 });
 
-// The movable dot (the "pill" is the dot). Contract:
-// - The page measures `.atlas-pill` (getBoundingClientRect: CSS px = points in the panel, so box coordinates) and
-//   reports it with atlasHudPill(x, y, w, h): when the dot first shows, and on every resize (ResizeObserver on it).
-//   A hidden dot and a dot with no size report nothing.
-// - The whole dot is a grip (`data-hud-grip`): a plain left mousedown on it (or on anything inside it) calls
-//   atlasHudDrag(); a right or middle button, any modifier, a press outside the dot, a hidden dot and the second
-//   press of a double click do not. Dragging never changes the window mode.
-// - A double click on the dot calls atlasHudReset() (back to bottom centre).
 describe("AtlasHud: the movable dot", () => {
   const PILL = { x: 100, y: 200, w: 28, h: 28 };
   let pillRect = { x: 0, y: 0, w: 0, h: 0 };
@@ -533,7 +496,6 @@ describe("AtlasHud: the movable dot", () => {
       expect(m.atlasHudReset).not.toHaveBeenCalled();
     });
 
-    // There is no voice line inside the grip any more; the dot is all there is.
     it("so does a press on the mic dot itself", async () => {
       render(<AtlasHud />);
       await flush();
@@ -625,8 +587,7 @@ describe("AtlasHud: the movable dot", () => {
     });
 
     it("the dot cannot be selected (user-select: none on .atlas-pill in atlas.css)", () => {
-      // jsdom does not load the stylesheet, so read the rule itself: some rule for `.atlas-pill` (the plain class,
-      // or with the grip attribute) must switch selection off, prefixed or not.
+      // jsdom does not load the stylesheet, so read the rule itself.
       const css = readFileSync(`${process.cwd()}/src/components/atlas/atlas.css`, "utf8");
       const rules = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].map((x) => ({ selector: x[1].trim(), body: x[2] }));
       const pillRules = rules.filter((x) => x.selector.split(",").some((s) => /^\.atlas-pill(\[data-hud-grip\])?$/.test(s.trim())));

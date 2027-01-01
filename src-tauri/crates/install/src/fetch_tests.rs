@@ -187,7 +187,6 @@ fn a_part_that_was_damaged_on_the_disk_is_downloaded_again() {
     assert!(c.is_right());
     assert_eq!(c.server.ranges(), [Some("bytes=1000-".to_string()), None]);
 
-    // One that is complete, or too long, as well.
     for n in [200_000, 200_001] {
         let c = case(vec![]);
         c.folder.place(NAME).unwrap();

@@ -1,12 +1,5 @@
-//! The Atlas settings the Settings screen edits, kept in `atlas-settings.json` beside the
-//! planner's own keys (`planner`, `planner_daily_cap`, `hedge_after_ms`, ...). This module owns only
-//! `name_required` and `sounds`; every other key of the file is left exactly as it was, so the screen
-//! can never be a way to change the planner.
-//!
-//! - `load`: each key falls back to its default when the file, the key or the value's type is wrong.
-//! - `merge_patch`: pure; `Err` for anything it cannot apply, and then the caller writes nothing.
-//! - `apply_patch`: read, merge, write atomically (a sibling temp file renamed over the original).
-//! - `load_early_open`: a key of the same file that the screen does not show (like `speculative_start`).
+//! The settings the Settings screen edits, in `atlas-settings.json`. Only `name_required` and `sounds` are
+//! written; every other key is left as it was, so the screen can never change the planner.
 
 use std::path::Path;
 
@@ -17,8 +10,7 @@ use super::usage::SETTINGS_FILE;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AtlasSettings {
-    /// Voice commands count only when they start with the spoken name. Off until the person switches it on, in every
-    /// way of listening.
+    /// Voice commands count only when they start with the spoken name.
     pub name_required: bool,
     /// The earcons play.
     pub sounds: bool,
@@ -33,7 +25,6 @@ impl Default for AtlasSettings {
     }
 }
 
-/// The two keys this module owns.
 const KEYS: [&str; 2] = ["name_required", "sounds"];
 
 fn from_object(obj: &Map<String, Value>) -> AtlasSettings {
@@ -50,7 +41,6 @@ fn from_object(obj: &Map<String, Value>) -> AtlasSettings {
     }
 }
 
-/// The settings in `<dir>/atlas-settings.json`; a missing or corrupt file is the defaults.
 pub fn load(dir: &Path) -> AtlasSettings {
     std::fs::read_to_string(dir.join(SETTINGS_FILE))
         .ok()
@@ -59,8 +49,7 @@ pub fn load(dir: &Path) -> AtlasSettings {
         .unwrap_or_default()
 }
 
-/// `early_open`: an app that is named first is opened while the user is still speaking ("open my notes and ...",
-/// `runtime/early.rs`). On unless the file says JSON `false`.
+/// On unless the file says JSON `false`.
 pub fn load_early_open(dir: &Path) -> bool {
     std::fs::read_to_string(dir.join(SETTINGS_FILE))
         .ok()
@@ -69,8 +58,7 @@ pub fn load_early_open(dir: &Path) -> bool {
         .unwrap_or(true)
 }
 
-/// `existing` (the file's text; empty: no file yet) with the Atlas keys of `patch` applied. Keys of the
-/// patch that are not Atlas settings are ignored; an Atlas key that is not a JSON bool is an error.
+/// `existing` is the file's text, empty when there is none. Other keys of the patch are ignored.
 pub fn merge_patch(existing: &str, patch: &str) -> Result<String, String> {
     let mut obj = if existing.trim().is_empty() {
         Map::new()
@@ -97,8 +85,7 @@ pub fn merge_patch(existing: &str, patch: &str) -> Result<String, String> {
     serde_json::to_string_pretty(&Value::Object(obj)).map_err(|e| e.to_string())
 }
 
-/// Apply `patch` to the settings file and return the settings now in force. On `Err` the file is
-/// untouched (or still missing).
+/// On `Err` the file is untouched.
 pub fn apply_patch(dir: &Path, patch: &str) -> Result<AtlasSettings, String> {
     let path = dir.join(SETTINGS_FILE);
     let existing = match std::fs::read_to_string(&path) {

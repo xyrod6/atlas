@@ -1,5 +1,3 @@
-// The planner line grammar. The contract is documented at the top of `line.rs`.
-
 use proptest::prelude::*;
 
 use crate::atlas::action::KeyCombo;
@@ -61,8 +59,6 @@ fn parse_all(text: &[u8]) -> Vec<Parsed> {
     out
 }
 
-// ---- verbs
-
 #[test]
 fn click_family_takes_a_ref_in_either_form() {
     assert_eq!(one("click @3"), Cmd::Click(Ref(3)));
@@ -114,8 +110,6 @@ fn set_and_type_take_json_strings() {
     );
 }
 
-// ---- `replace @N "text"`: clear the field and type new text (works where `set` is refused) ----
-
 #[test]
 fn replace_takes_a_ref_and_a_json_string() {
     assert_eq!(
@@ -126,7 +120,6 @@ fn replace_takes_a_ref_and_a_json_string() {
         one(r#"replace [7] "x""#),
         Cmd::Replace(Ref(7), "x".to_string())
     );
-    // An empty string clears the field.
     assert_eq!(one(r#"replace @3 """#), Cmd::Replace(Ref(3), String::new()));
     assert_eq!(
         one(r#"replace @1 "a\nb\t\"q\" \u00e9""#),
@@ -250,7 +243,6 @@ fn bad_strings_are_rejected() {
             "{l}: {e:?}"
         );
     }
-    // A raw control character is not valid inside a JSON string.
     assert_eq!(bad("type \"a\tb\""), LineError::BadString);
 }
 
@@ -307,8 +299,6 @@ fn bad_combos_are_rejected() {
     }
 }
 
-// ---- Mac keys: the combo vocabulary the planner may write
-
 #[test]
 fn punctuation_keys_parse_in_a_combo() {
     for (word, key, cmd, shift) in [
@@ -332,7 +322,6 @@ fn punctuation_keys_parse_in_a_combo() {
             "{word}"
         );
     }
-    // A bare punctuation key too.
     assert_eq!(
         one("key ,"),
         Cmd::Key(combo(",", false, false, false, false))
@@ -461,7 +450,6 @@ fn long_modifier_names_are_aliases_of_cmd_ctrl_and_alt() {
         one("key ctrl+opt+space"),
         Cmd::Key(combo("space", false, false, true, true))
     );
-    // The short names are unchanged.
     assert_eq!(
         one("key alt+t"),
         Cmd::Key(combo("t", false, false, true, false))
@@ -743,8 +731,6 @@ fn ask_say_done_fail() {
     assert_eq!(bad("fail"), LineError::Missing);
 }
 
-// ---- pixels, overlay verbs
-
 #[test]
 fn click_family_takes_screenshot_pixels() {
     use crate::atlas::action::MouseButton;
@@ -906,8 +892,6 @@ fn point_answer_and_the_ink_verbs() {
     assert_eq!(bad("answer"), LineError::Missing);
 }
 
-// ---- `hover @N` and `hover X Y` move the real pointer, nothing is clicked
-
 #[test]
 fn hover_takes_a_ref_in_either_form_or_two_screenshot_pixels() {
     assert_eq!(one("hover @3"), Cmd::Hover(Target::Ref(Ref(3))));
@@ -915,7 +899,6 @@ fn hover_takes_a_ref_in_either_form_or_two_screenshot_pixels() {
     assert_eq!(one("hover @9999"), Cmd::Hover(Target::Ref(Ref(9999))));
     assert_eq!(one("hover 100 200"), Cmd::Hover(Target::Px(100.0, 200.0)));
     assert_eq!(one("hover 10.5 20.25"), Cmd::Hover(Target::Px(10.5, 20.25)));
-    // Surrounding space and a trailing comment are fine, like for every verb.
     assert_eq!(
         one("  hover   @4   # the menu"),
         Cmd::Hover(Target::Ref(Ref(4)))
@@ -947,8 +930,6 @@ fn hover_rejects_bad_refs_and_bad_numbers() {
 
 #[test]
 fn hover_is_a_lowercase_verb() {
-    // Verbs are case-insensitive ("Hover @3" is a hover, not an unknown verb); a two-word line whose
-    // first word is no verb in any case is still an unknown verb.
     assert_eq!(one("Hover @3"), Cmd::Hover(Target::Ref(Ref(3))));
     assert_eq!(
         bad("hovers @3"),
@@ -965,9 +946,6 @@ fn hover_acts_on_the_desktop_but_is_not_an_overlay_verb_and_ends_nothing() {
     assert!(!c.ends_turn());
     assert!(one("hover 5 6").is_action());
 }
-
-// ---- `spotlight "query"` opens anything by name through Spotlight. The query is one JSON string
-// (it is typed into Spotlight, so it is never read as a bare word or a target); the line acts on the desktop.
 
 #[test]
 fn spotlight_takes_one_json_string() {
@@ -1094,7 +1072,6 @@ fn overlay_verbs_are_not_actions_and_answer_ends_the_turn() {
         "clear",
         "answer \"x\"",
     ] {
-        // The split between overlay and action commands.
         let c = one(l);
         assert!(c.is_overlay() && !c.is_action(), "{l}");
     }
@@ -1110,16 +1087,10 @@ fn overlay_verbs_are_not_actions_and_answer_ends_the_turn() {
     assert_eq!(out.len(), 1, "nothing after answer is read");
 }
 
-// ---- rejected input
-
 #[test]
 fn unknown_verbs_are_rejected() {
-    // Verbs the build cannot carry out are unknown: drill-down and vision are not implemented.
     assert_eq!(bad("look @3"), LineError::UnknownVerb("look".to_string()));
     assert_eq!(bad("tap @3"), LineError::UnknownVerb("tap".to_string()));
-    // "Click @3" is a click (verbs are case-insensitive), and a sentence is prose (see the prose tests
-    // below), not an unknown verb; only a short line whose first word is no verb in any case is an
-    // unknown verb.
     assert_eq!(one("Click @3"), Cmd::Click(Ref(3)));
     assert_eq!(
         bad("clicks @3"),
@@ -1140,10 +1111,8 @@ fn an_echoed_unknown_verb_is_clipped_and_escaped() {
     }
 }
 
-// ---- prose is ignored, not rejected; verbs are case-insensitive.
 // 22% of planner turns open with a sentence ("The ..."), which must not count as an unknown verb and
-// block a `done`. A line whose first word is no command verb in ANY case and that has at least 3
-// words, or ends with . ! ? :, is prose. It is no `UnknownVerb`, and its error says "prose ignored".
+// block a `done`.
 
 fn assert_prose(line: &str) {
     let e = bad(line);
@@ -1175,7 +1144,6 @@ fn verbs_are_case_insensitive() {
         Cmd::OpenUrl("https://a.b".into())
     );
     assert_eq!(one("Say \"hi\""), Cmd::Say("hi".into()));
-    // Leading blanks as before.
     assert_eq!(one("   Click   @3  "), Cmd::Click(Ref(3)));
 }
 
@@ -1186,13 +1154,9 @@ fn a_sentence_is_prose_not_an_unknown_verb() {
         "Sure, I will click Reply.",
         "I'll open the app now",
         "Now I will click the reply button",
-        // A lowercase, unpunctuated command-shaped line ("tap the button") is a mistyped command, not a
-        // sentence, so it is a real rejection that refuses a `done` (see the list item tests below).
-        // Sentences start with a capital or end with . ! ? :
         "Okay!",
         "Understood:",
         "Is it open?",
-        // Not ASCII-only, nothing to do with English.
         "Voilà, c'est ouvert.",
     ] {
         assert_prose(l);
@@ -1201,7 +1165,6 @@ fn a_sentence_is_prose_not_an_unknown_verb() {
 
 #[test]
 fn a_short_line_without_a_verb_is_still_an_unknown_verb_and_a_real_rejection() {
-    // Two words and no closing punctuation: a mistyped command (`tap @1`), not a sentence.
     assert_eq!(bad("tap @1"), LineError::UnknownVerb("tap".to_string()));
     assert_eq!(bad("look @3"), LineError::UnknownVerb("look".to_string()));
     assert_eq!(bad("Tap @1"), LineError::UnknownVerb("Tap".to_string()));
@@ -1210,8 +1173,6 @@ fn a_short_line_without_a_verb_is_still_an_unknown_verb_and_a_real_rejection() {
 
 #[test]
 fn a_line_that_starts_with_a_verb_is_never_prose_whatever_follows() {
-    // `Click on the reply button please.` starts with a verb in another case: a click with a bad
-    // target, a real rejection that must still block a `done`.
     for l in [
         "Click on the reply button please.",
         "click the reply button",
@@ -1269,7 +1230,6 @@ fn prose_between_commands_does_not_disturb_them() {
 
 #[test]
 fn prose_is_judged_when_its_line_ends_like_any_other_line() {
-    // Chunking never changes the verdict, prose included; `finish` judges an unterminated last line.
     let mut p = LineParser::new();
     let mut out = p.feed(b"The win");
     assert!(out.is_empty());
@@ -1287,10 +1247,8 @@ fn prose_is_judged_when_its_line_ends_like_any_other_line() {
     ));
 }
 
-// ---- list items and other prose false positives. A model sometimes writes a command as a list item
-// ("- click @4", "1. click @4"): the marker is stripped, the command acts. A line that carries a ref or a
-// JSON string is a command gone wrong, never prose: prose is ignored, so it would let a `done` through
-// over a command that never ran.
+// A line that carries a ref or a JSON string is a command gone wrong, never prose: prose is ignored, so it
+// would let a `done` through over a command that never ran.
 
 #[test]
 fn a_list_marker_in_front_of_a_command_is_ignored() {
@@ -1357,12 +1315,8 @@ fn a_plain_sentence_is_still_prose() {
     assert_prose("The page shows a form.");
 }
 
-// 60% of the rejected planner lines were tool-call markup the model wrote as text
-// (`<invoke name="bash">`, `<parameter ...>`, `</invoke>`, `</br>`). A rejection blocks a `done` and is
-// fed back as an error; bare tags carry no command, so they are ignored like prose. Tags wrapped around
-// a command (`<parameter ...>key right</parameter>`, `<x>type "hi"</x>`) or naming an element
-// (`<click @3>`) hide a meant action that never ran: those stay real rejections, so a `done` after them
-// is refused.
+// 60% of the rejected planner lines were tool-call markup the model wrote as text. Bare tags are ignored like
+// prose; tags around a command or naming an element hide an action that never ran, so they stay rejections.
 #[test]
 fn bare_markup_lines_are_ignored_like_prose() {
     for l in [
@@ -1445,8 +1399,6 @@ fn a_line_that_is_not_utf8_is_invalid() {
     ));
     assert!(matches!(out[2], Parsed::Cmd { .. }));
 }
-
-// ---- stream behavior
 
 #[test]
 fn lines_report_their_number() {
@@ -1737,25 +1689,16 @@ fn the_verb_table_lists_every_verb_the_parser_accepts() {
         "edit k1 \"a\"",
         "delete k1",
         "ignore",
-        // Move the pointer onto an element.
         "hover @1",
-        // Open by name through Spotlight.
         "spotlight \"A\"",
-        // Select all, delete, type.
         "replace @1 \"a\"",
-        // A fact kept over the turns, and selecting a line.
         "remember \"a\"",
         "tripleclick @1",
-        // A click on the next screen.
         "then click \"A\"",
-        // Words of a text, selected by their place in it.
         "select @1 \"a\"",
-        // The color and alignment of a mark.
         "style k1 red",
-        // A key or a mouse button down for a time, and up again.
         "hold a",
         "release",
-        // Steps for the moment when a control shows something.
         "when @1 gone: click @2",
     ];
     assert_eq!(samples.len(), VERBS.len());
@@ -1765,8 +1708,6 @@ fn the_verb_table_lists_every_verb_the_parser_accepts() {
         one(s);
     }
 }
-
-// ---- properties
 
 fn fragment() -> impl Strategy<Value = String> {
     prop_oneof![
@@ -1802,7 +1743,6 @@ fn fragment() -> impl Strategy<Value = String> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
-    // Any chunking, including splits inside a multibyte character, gives what the whole text gives.
     #[test]
     fn chunking_never_changes_the_result(parts in proptest::collection::vec(fragment(), 0..24), cuts in proptest::collection::vec(0usize..200, 0..12)) {
         let text: String = parts.concat();
@@ -1835,7 +1775,6 @@ proptest! {
         prop_assert_eq!(got, whole);
     }
 
-    // Arbitrary bytes never panic, and what comes out respects the limits.
     #[test]
     fn arbitrary_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..6000)) {
         let out = parse_all(&bytes);
@@ -1864,7 +1803,6 @@ proptest! {
         let _ = parse_all(format!("{line}\n").as_bytes());
     }
 
-    // Whatever is typed is what the planner wrote: every JSON string survives the round trip.
     #[test]
     fn json_strings_round_trip(s in "\\PC{0,200}") {
         let quoted = serde_json::to_string(&s).unwrap();
@@ -1877,8 +1815,6 @@ proptest! {
         }
     }
 }
-
-// ---- notes, freehand drawing and editing a mark --------------------------------------
 
 #[test]
 fn notes_drawings_and_mark_edits_parse() {
@@ -1972,9 +1908,6 @@ fn notes_drawings_and_mark_edits_parse() {
         assert!(c.is_overlay() && !c.is_action() && !c.ends_turn(), "{l}");
     }
 }
-
-// ---- acting like a person at the Mac: held keys, triple click, drags by element, key runs,
-// scrolling at a point
 
 #[test]
 fn a_click_takes_held_keys_after_its_target() {
@@ -2098,7 +2031,7 @@ fn an_answers_point_may_be_in_brackets_as_the_command_list_shows_it() {
 
 #[test]
 fn a_complete_command_that_only_speaks_or_draws_may_have_harmless_text_behind_it() {
-    // A local planner adds words behind a command; that must not lose the line.
+    // A local planner adds words behind a command.
     let done = || Cmd::Done(Some("Saved".into()));
     for tail in [
         ".",
@@ -2227,14 +2160,11 @@ fn a_sentence_that_begins_with_done_is_prose() {
         assert_eq!(one(l), Cmd::Done(None), "{l}");
     }
     assert_eq!(one("Done. \"Saved\""), Cmd::Done(Some("Saved".into())));
-    // A command inside it still is one that never ran.
     assert!(matches!(
         parse_line("Done. Now I click @3."),
         Err(LineError::UnknownVerb(_))
     ));
 }
-
-// ---- color and alignment ---------------------------------------------------------------
 
 fn style_of(words: &str) -> Style {
     match one(&format!("style k1 {words}")) {
@@ -2293,7 +2223,6 @@ fn every_drawing_command_takes_style_words_behind_its_arguments() {
         );
         assert!(styled.is_overlay() && !styled.is_action(), "{plain}");
     }
-    // The size of a note may stand among them, and in the brackets of the command list.
     for l in [
         "note 1 2 3 4 \"x\" red size 40 center",
         "note 1 2 3 4 \"x\" 40 center red",
@@ -2304,9 +2233,7 @@ fn every_drawing_command_takes_style_words_behind_its_arguments() {
         let want = Cmd::Styled(Box::new(plain), style_of("red center"));
         assert_eq!(one(l), want, "{l}");
     }
-    // Words in the text are the text's.
     assert!(matches!(one("note 1 2 3 4 \"red\""), Cmd::Note { .. }));
-    // As many points as a line takes, and a color.
     let many: String = (0..MAX_DRAW_POINTS).map(|i| format!(" {i} {i}")).collect();
     assert!(matches!(one(&format!("draw{many} red")), Cmd::Styled(..)));
 }
@@ -2334,6 +2261,5 @@ fn an_unknown_or_repeated_style_word_is_refused_and_prose_stays_prose() {
     assert_eq!(bad("style 1 red"), LineError::BadRef);
     assert_eq!(bad("style @3 red"), LineError::BadRef);
     assert_eq!(bad("Style is what the note needs."), LineError::Prose);
-    // As before the style words.
     assert_eq!(bad("Box is red."), LineError::BadNumber);
 }

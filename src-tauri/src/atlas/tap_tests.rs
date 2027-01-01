@@ -1,6 +1,5 @@
-// The pure input-tap layer. API and exact rules: contract at the top of `tap.rs`.
-// Event-type numbers below are the literal CGEventType values from CGEventTypes.h on purpose: a
-// wrong constant in production must not be mirrored here.
+// Event-type numbers are the literal values from CGEventTypes.h on purpose: a wrong constant in production must not
+// be mirrored here.
 
 use proptest::prelude::*;
 
@@ -106,8 +105,6 @@ fn the_decision_for_a_real_event_never_asks_to_swallow_it() {
         assert_eq!(verdict(&a), Verdict::PassThrough, "kind {kind}: {a:?}");
     }
 }
-
-// ---- keys --------------------------------------------------------------------------------
 
 #[test]
 fn an_untagged_key_down_forwards_key_down() {
@@ -249,8 +246,6 @@ fn a_flags_changed_event_is_ignored() {
     assert_eq!(core().handle(&key_ev(FLAGS_CHANGED, 56)), TapAction::Ignore);
 }
 
-// ---- mouse -------------------------------------------------------------------------------
-
 #[test]
 fn mouse_moves_and_every_drag_kind_forward_the_delta() {
     for kind in [MOUSE_MOVED, LEFT_DRAGGED, RIGHT_DRAGGED, OTHER_DRAGGED] {
@@ -315,9 +310,7 @@ fn button_downs_forward_a_click_and_ups_are_ignored() {
 
 #[test]
 fn scroll_and_unknown_kinds_are_ignored() {
-    // 0 null, 8/9 unused, 13..=21 system/app-defined, 23/24 tablet, 28+ unknown.
-    // SCROLL (22) is not in this list: the scroll wheel is user input, see the tests for it further
-    // down in this file.
+    // 0 null, 8/9 unused, 13..=21 system or app-defined, 23/24 tablet, 28+ unknown. SCROLL (22) is user input.
     for kind in [
         0,
         8,
@@ -344,8 +337,6 @@ fn scroll_and_unknown_kinds_are_ignored() {
         );
     }
 }
-
-// ---- pid filter --------------------------------------------------------------------------
 
 #[test]
 fn events_from_atlas_own_pid_are_ignored_tagged_or_not() {
@@ -399,8 +390,6 @@ fn a_disable_is_answered_whatever_pid_the_os_stamped_on_it() {
     let e = from_pid(RawTapEvent::new(DISABLED_BY_TIMEOUT), OWN as i64);
     assert_eq!(core().handle(&e), TapAction::Reenable);
 }
-
-// ---- disable and re-enable ---------------------------------------------------------------
 
 #[test]
 fn a_timeout_disable_asks_for_a_re_enable() {
@@ -486,8 +475,6 @@ fn translation_keeps_working_after_a_disable_and_re_enable() {
     );
 }
 
-// ---- composed with the takeover state machine -------------------------------------------
-
 fn feed(c: &mut TapCore, t: &mut Takeover, ev: RawTapEvent, now: u64) -> Option<Signal> {
     match c.handle(&ev) {
         TapAction::Forward(i) => t.on_input(i, now),
@@ -563,7 +550,6 @@ fn holding_esc_with_autorepeat_does_not_kill() {
         assert_eq!(feed(&mut c, &mut t, rep, 100 + i * 30), None, "repeat {i}");
     }
     assert!(!t.may_act(), "still paused, not resumed or killed");
-    // A real second press right after is the Esc pair.
     assert_eq!(feed(&mut c, &mut t, key_ev(KEY_UP, esc), 450), None);
     assert_eq!(
         feed(&mut c, &mut t, key_ev(KEY_DOWN, esc), 500),
@@ -585,7 +571,6 @@ fn our_own_tagged_typing_never_pauses_even_with_moves_and_clicks_around_it() {
             None
         );
     }
-    // Atlas's own process (e.g. its UI) moving things is not the user either.
     assert_eq!(
         feed(
             &mut c,
@@ -635,8 +620,6 @@ fn small_pointer_jitter_through_the_tap_pauses_nothing() {
     assert!(t.may_act());
 }
 
-// ---- properties --------------------------------------------------------------------------
-
 fn any_event() -> impl Strategy<Value = RawTapEvent> {
     (
         prop_oneof![
@@ -670,11 +653,6 @@ fn any_event() -> impl Strategy<Value = RawTapEvent> {
             },
         )
 }
-
-// ===========================================================================================
-// TapBrain, the blind state, drop counters and log lines, and the scroll wheel. Contract: the
-// module doc in `tap.rs`.
-// ===========================================================================================
 
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::Arc;
@@ -725,8 +703,7 @@ fn while_the_runtime_says_idle_the_users_input_pauses_nothing_and_busy_makes_it_
     assert_eq!(drain(&rx), vec![Signal::Pause]);
 }
 
-// With nothing in flight Esc-Esc is the app's (a terminal CLI uses a double Esc, which must not kill an
-// idle Atlas); it kills only while the runtime is busy. The same rule as `takeover_tests.rs`, through the tap's brain.
+// A terminal CLI uses a double Esc, which must not kill an idle Atlas.
 #[test]
 fn esc_esc_does_not_kill_while_the_runtime_says_idle_and_kills_once_it_is_busy() {
     let (mut b, cell, rx, _tx) = brain_with(8);
@@ -751,7 +728,6 @@ fn esc_esc_kills_when_busy_at_the_first_esc_even_if_the_pause_published_idle_bef
     cell.set_idle(false);
     b.on_event(&esc_down(), 100);
     assert!(cell.paused());
-    // The runtime handled the pause: nothing in flight any more.
     cell.set_idle(true);
     b.on_event(&esc_down(), 300);
     assert!(cell.killed(), "busy at the first Esc of the pair");
@@ -759,7 +735,7 @@ fn esc_esc_kills_when_busy_at_the_first_esc_even_if_the_pause_published_idle_bef
     assert_eq!(drain(&rx), vec![Signal::Pause, Signal::Kill]);
 }
 
-// ---- the takeover decision is made inside the callback, off the lossy queue --------------
+// The takeover decision is made inside the callback, off the lossy queue.
 
 #[test]
 fn esc_esc_survives_a_100k_mouse_move_flood_with_the_signal_channel_full() {
@@ -889,7 +865,6 @@ fn the_idle_resume_is_timed_by_event_time_and_restarted_by_later_user_input() {
     b.on_event(&letter_down(), 5_000);
     assert!(cell.paused());
     assert_eq!(cell.since_ms(), 5_000);
-    // A big move while paused restarts the idle timer at its own timestamp.
     b.on_event(&mouse_ev(MOUSE_MOVED, 30.0, 0.0), 6_000);
     b.tick(7_499);
     assert!(cell.paused(), "1499 ms after the last input");
@@ -947,7 +922,6 @@ fn a_runtime_reset_of_the_cell_clears_a_kill_in_the_brain_too() {
         cell.paused() && !cell.killed(),
         "a killed Takeover must not stay absorbing after the reset"
     );
-    // And Esc-Esc can kill again.
     b.on_event(&esc_down(), 20_000);
     b.on_event(&esc_down(), 20_300);
     assert!(cell.killed());
@@ -985,8 +959,7 @@ fn the_brain_passes_every_kind_through_including_the_disable_notices() {
 
 #[test]
 fn a_disable_notice_makes_the_brain_blind_until_reenabled_and_pauses_the_cell() {
-    // The notice counts as a pause (below), so the cell is touched; `keyboard_blind` is the slice loop's
-    // business, not the callback's.
+    // `keyboard_blind` is the slice loop's business, not the callback's.
     let (mut b, cell, rx, _tx) = brain_with(8);
     assert!(!b.is_blind());
     b.on_event(&RawTapEvent::new(DISABLED_BY_TIMEOUT), 10);
@@ -1004,9 +977,8 @@ fn a_disable_notice_makes_the_brain_blind_until_reenabled_and_pauses_the_cell() 
     assert!(!b.is_blind());
 }
 
-// ---- an OS tap-disable notice counts as a pause -----------------------------------------------
-// Events were lost between the disable and the re-enable, so a re-enable that succeeds must not
-// restore trust at once: the user may have been typing or reaching for Esc in that gap.
+// Events were lost between the disable and the re-enable (the user may have reached for Esc), so a successful
+// re-enable must not restore trust at once.
 
 #[test]
 fn a_disable_notice_counts_as_a_pause_even_when_the_re_enable_succeeds() {
@@ -1027,7 +999,6 @@ fn a_disable_notice_counts_as_a_pause_even_when_the_re_enable_succeeds() {
             cell.paused(),
             "a successful re-enable does not undo the pause"
         );
-        // The usual idle rule lifts it, counted from the notice.
         b.tick(1_000 + 1_499);
         assert!(cell.paused() && drain(&rx).is_empty());
         b.tick(1_000 + 1_500);
@@ -1164,8 +1135,6 @@ fn any_op() -> impl Strategy<Value = Op> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
-    /// The brain is exactly `TapCore` -> `Takeover` with the event timestamps as the clock, plus the
-    /// publication: same signals in the same order, same paused/killed state after every step.
     #[test]
     fn the_brain_equals_tap_core_then_takeover_on_event_time(ops in proptest::collection::vec(any_op(), 0..80)) {
         let (mut b, cell, rx, _tx) = brain_with(256);
@@ -1177,9 +1146,7 @@ proptest! {
                     now += gap;
                     prop_assert_eq!(b.on_event(&e, now), Verdict::PassThrough);
                     if is_disable_notice(e.kind) {
-                        // `feed` answers `Reenable` and no input here, but a disable notice counts
-                        // as user input that may have been lost: a pause, with the idle timer
-                        // restarted, exactly what an untagged click does to the machine.
+                        // A disable notice counts as user input that may have been lost: like an untagged click.
                         c.handle(&e);
                         t.on_input(UserInput::Click { tagged: false }, now)
                     } else {
@@ -1198,8 +1165,6 @@ proptest! {
         prop_assert_eq!(b.signals_dropped(), 0);
     }
 }
-
-// ---- the blind keyboard ------------------------------------------------------------------
 
 #[test]
 fn blind_state_combines_the_two_reasons() {
@@ -1272,8 +1237,6 @@ fn publish_blind_never_touches_pause_kill_or_since() {
     assert_eq!(cell.since_ms(), 77);
 }
 
-// ---- drop counters and [atlas-tap] log lines -------------------------------------------
-
 #[test]
 fn signals_dropped_counts_exactly_the_failed_sends() {
     let (mut b, _cell, rx, _tx) = brain_with(1);
@@ -1321,7 +1284,6 @@ fn a_rise_of_the_drop_counter_logs_one_line_with_the_new_drops() {
     assert!(lines[0].starts_with(LOG_PREFIX), "{}", lines[0]);
     assert!(lines[0].contains("37"), "{}", lines[0]);
     assert!(lines[0].contains("dropped"), "{}", lines[0]);
-    // Only the delta is news the second time.
     let lines = l.poll(status(40, BlindState::Sighted));
     assert_eq!(lines.len(), 1);
     assert!(
@@ -1367,8 +1329,6 @@ fn drops_and_a_blind_change_in_one_poll_are_two_lines_drops_first() {
     assert!(lines[1].contains(KEYBOARD_BLIND_REASON), "{}", lines[1]);
 }
 
-// ---- the scroll wheel is user input ------------------------------------------------------
-
 #[test]
 fn an_untagged_scroll_wheel_event_is_forwarded() {
     assert!(matches!(
@@ -1406,7 +1366,7 @@ fn the_event_mask_asks_the_os_for_scroll_wheel_events() {
 
 #[test]
 fn every_kind_the_core_can_forward_is_in_the_event_mask() {
-    // A kind handled but never delivered is a silent hole (how scroll was missed).
+    // A kind handled but never delivered is a silent hole.
     for kind in 0..=40u32 {
         if matches!(core().handle(&key_ev(kind, 36)), TapAction::Forward(_)) {
             assert_ne!(
@@ -1477,36 +1437,8 @@ proptest! {
     }
 }
 
-// ---- the confirm keyboard fallback ------------------------------------------------------------------
-// Typing must never answer a confirmation by accident: letters are no answers, and a Return typed after
-// other keys, or in another app, must not approve a Send.
-//
-// The contract. While the runtime publishes a confirm generation
-// (`TakeoverCell::confirm_generation() == Some(g)`):
-// - Only a plain Return (keycode 36, keypad Enter 76) approves (`Once`) and a plain Esc (53) denies. `y` and
-//   `n` are NO answers (they are ordinary typing). `confirm_key_answer(code, ch, flags)` keeps its
-//   signature; `ch` is ignored.
-// - The tap answers only with the FIRST user key-down it sees after generation `g` appeared. Any other user
-//   key-down (untagged, not Atlas's own pid) while `g` is up, whatever the key, and an answer key with a
-//   modifier, marks `g` "typed over": no key answers `g` any more, and Return / Esc then pass through
-//   untouched. Key-ups, the mouse and the scroll wheel do not mark it. Our own events (tagged, own pid) are
-//   not "the user" and mark nothing. A key typed BEFORE `g` appeared does not count.
-// - A new generation starts afresh (not typed over, nothing answered).
-// - Autorepeat key-downs never answer.
-// - While `TakeoverCell::own_app_frontmost()` (Atlas is the app in front), no key answers.
-// - The answer is posted as `post_confirm_answer(g, answer)` and the key is swallowed (`Verdict::Swallow`).
-//   Only a key that answered is swallowed, plus its autorepeats and its key-up. The swallowed keys are a
-//   small SET: if a second answer key arrives while the first is still held (after a new generation
-//   appeared), the first one's key-up is swallowed too.
-// - The takeover machine is fed exactly as before (so the Esc-Esc kill still works with a confirmation up,
-//   whoever is frontmost).
-//
-// API in tap.rs that the tests below rely on (unchanged unless said): `confirm_key_answer(code: u16, ch:
-// Option<char>, flags: u64) -> Option<ConfirmAnswer>`: Any of Shift 0x20000, Control 0x40000, Option 0x80000,
-// Command 0x100000, Fn 0x800000 in `flags` means "not a plain key": `None`; caps lock 0x10000, the numeric pad
-// bit and the device-dependent low bits are ignored. The values below are the literal CGEventFlags on
-// purpose. `KeyDetails { flags, ch }` (Default) and `TapBrain::on_key_event(ev, details, ts_ms) -> Verdict`;
-// `on_event(ev, ts)` is `on_key_event(ev, KeyDetails::default(), ts)`.
+// Typing must never answer a confirmation by accident: letters are no answers, and a Return typed after other keys,
+// or in another app, must not approve a Send. The values below are the literal CGEventFlags on purpose.
 
 const SHIFT: u64 = 0x2_0000;
 const CONTROL: u64 = 0x4_0000;
@@ -1519,7 +1451,6 @@ const KEYPAD_ENTER: u16 = 76;
 
 use crate::atlas::confirm::ConfirmAnswer;
 
-// y and n are no answers.
 #[test]
 fn return_and_keypad_enter_approve_and_esc_denies() {
     assert_eq!(
@@ -1540,7 +1471,6 @@ fn return_and_keypad_enter_approve_and_esc_denies() {
     );
 }
 
-// The character decides nothing: y and n are never an answer, by keycode or by character.
 #[test]
 fn y_and_n_are_never_an_answer_by_character_or_by_keycode() {
     for (code, ch) in [
@@ -1595,7 +1525,6 @@ fn any_modifier_makes_it_not_an_answer() {
             );
         }
     }
-    // Several at once.
     assert_eq!(confirm_key_answer(RETURN, None, COMMAND | SHIFT), None);
 }
 
@@ -1618,7 +1547,6 @@ fn every_other_key_is_no_answer() {
     }
 }
 
-/// A brain whose runtime has published confirm generation 1.
 fn pending_brain() -> (
     TapBrain,
     Arc<TakeoverCell>,
@@ -1646,7 +1574,6 @@ fn with_a_confirmation_up_return_is_swallowed_and_posts_an_approval() {
         1_000,
     );
     assert_eq!(v, Verdict::Swallow);
-    // The answer carries the generation the runtime published.
     assert_eq!(cell.take_confirm_answer(), Some((1, ConfirmAnswer::Once)));
 }
 
@@ -1671,7 +1598,6 @@ fn keypad_enter_approves_and_esc_denies_as_the_first_key() {
     assert_eq!(cell.take_confirm_answer(), Some((1, ConfirmAnswer::Deny)));
 }
 
-// y and n are typing: they pass through and answer nothing, even as the very first key.
 #[test]
 fn y_and_n_as_the_first_key_pass_through_and_answer_nothing() {
     for (code, ch) in [(16, 'y'), (45, 'n'), (6, 'Y'), (45, 'N')] {
@@ -1702,9 +1628,7 @@ fn on_event_without_details_is_the_same_as_default_details() {
 
 #[test]
 fn yes_then_return_typed_into_another_app_answers_nothing_and_swallows_nothing() {
-    // "yes" + Enter typed into some app while a confirmation is up: the y is no answer, and the Return
-    // comes after other keys, so it is no answer either. (In a text field the same: the y must not
-    // approve and leave "es" behind.)
+    // "yes" + Enter typed into some app while a confirmation is up must answer nothing.
     let (mut b, cell, _rx, _tx) = pending_brain();
     let mut t = 1_000;
     for (code, ch) in [(16i64, 'y'), (14, 'e'), (1, 's')] {
@@ -1827,7 +1751,6 @@ fn keys_typed_before_the_confirmation_appeared_do_not_count() {
 
 #[test]
 fn a_new_generation_starts_afresh() {
-    // Answered once, then the runtime shows the next confirmation: its first key answers it.
     let (mut b, cell, _rx, _tx) = pending_brain();
     assert_eq!(
         b.on_event(&key_ev(KEY_DOWN, RETURN as i64), 1_000),
@@ -1843,7 +1766,6 @@ fn a_new_generation_starts_afresh() {
     assert_eq!(cell.take_confirm_answer(), Some((2, ConfirmAnswer::Once)));
     b.on_event(&key_ev(KEY_UP, RETURN as i64), 2_050);
 
-    // Typed over generation 1, then generation 2 appears: the tap is not still "typed over".
     let (mut b, cell, _rx, _tx) = pending_brain();
     b.on_key_event(&key_ev(KEY_DOWN, 0), details('a'), 1_000);
     b.on_key_event(&key_ev(KEY_UP, 0), details('a'), 1_030);
@@ -1889,7 +1811,6 @@ fn while_atlas_is_the_frontmost_app_no_key_answers() {
         "Esc too: the user is typing in Atlas's own window"
     );
     assert_eq!(cell.take_confirm_answer(), None);
-    // ... and a fresh generation seen while Atlas is in front is not answered either.
     cell.set_confirm_generation(Some(2));
     assert_eq!(
         b.on_event(&key_ev(KEY_DOWN, RETURN as i64), 3_000),
@@ -1922,7 +1843,6 @@ fn a_second_answer_key_while_the_first_is_still_held_leaves_both_releases_swallo
     cell.set_confirm_generation(Some(2));
     assert_eq!(b.on_event(&esc_down(), 1_200), Verdict::Swallow);
     assert_eq!(cell.take_confirm_answer(), Some((2, ConfirmAnswer::Deny)));
-    // Neither release reaches the app, in either order.
     assert_eq!(
         b.on_event(&key_ev(KEY_UP, RETURN as i64), 1_300),
         Verdict::Swallow,
@@ -1932,7 +1852,6 @@ fn a_second_answer_key_while_the_first_is_still_held_leaves_both_releases_swallo
         b.on_event(&key_ev(KEY_UP, ESC_KEYCODE as i64), 1_350),
         Verdict::Swallow
     );
-    // Both are released now: the keys are the app's again.
     cell.set_confirm_generation(None);
     assert_eq!(
         b.on_event(&key_ev(KEY_DOWN, RETURN as i64), 3_000),
@@ -2040,8 +1959,6 @@ fn our_own_events_are_never_an_answer() {
         Verdict::PassThrough
     );
     assert_eq!(cell.take_confirm_answer(), None);
-    // Our own events are not the user typing, so they do not type the confirmation over: the user's
-    // own first key afterwards still answers.
     assert_eq!(
         b.on_event(&key_ev(KEY_DOWN, RETURN as i64), 3_000),
         Verdict::Swallow
@@ -2074,7 +1991,6 @@ fn the_key_up_and_the_autorepeat_of_a_swallowed_key_are_swallowed_too() {
         b.on_event(&key_ev(KEY_UP, RETURN as i64), 1_600),
         Verdict::Swallow
     );
-    // Released: the next Return is an ordinary key again.
     assert_eq!(
         b.on_event(&key_ev(KEY_DOWN, RETURN as i64), 3_000),
         Verdict::PassThrough
@@ -2130,11 +2046,8 @@ fn esc_esc_still_kills_with_a_confirmation_up() {
     assert_eq!(cell.take_confirm_answer(), Some((1, ConfirmAnswer::Deny)));
 }
 
-// ---- an OS tap-disable notice is a pause, not a user's takeover -------------------------------------------
-// The notice is fed to the takeover machine as an untagged click, so it pauses. The runtime must be able
-// to tell that pause from the user's own hands (it says "I stopped because you took over" for those), so the
-// brain publishes `cell.set_pause_from_notice(true)` BEFORE it publishes the pause the notice caused, and
-// `false` as soon as a real user input counts, and whenever the pause ends.
+// The runtime must tell the pause of an OS notice from the user's own hands, so `pause_from_notice` is published
+// before that pause.
 
 #[test]
 fn a_disable_notice_pauses_and_marks_the_pause_as_the_systems_not_the_users() {
@@ -2149,7 +2062,6 @@ fn a_disable_notice_pauses_and_marks_the_pause_as_the_systems_not_the_users() {
 
 #[test]
 fn a_real_user_input_makes_the_pause_the_users() {
-    // The user acts first; the notice after it does not turn their pause into the system's.
     let (mut b, cell, _rx, _tx) = brain_with(8);
     b.on_event(&letter_down(), 1_000);
     assert!(cell.paused() && !cell.pause_from_notice());
@@ -2157,7 +2069,6 @@ fn a_real_user_input_makes_the_pause_the_users() {
     assert!(cell.paused());
     assert!(!cell.pause_from_notice(), "it was already the user's pause");
 
-    // The notice first; the user's key after it takes the pause over.
     let (mut b, cell, _rx, _tx) = brain_with(8);
     b.on_event(&RawTapEvent::new(DISABLED_BY_TIMEOUT), 1_000);
     assert!(cell.pause_from_notice());
@@ -2175,17 +2086,12 @@ fn the_notice_mark_does_not_outlive_the_pause() {
     assert!(!cell.paused());
     assert_eq!(drain(&rx), vec![Signal::Pause, Signal::Resume]);
     assert!(!cell.pause_from_notice(), "the pause is over");
-    // A later pause by the user is the user's.
     b.on_event(&letter_down(), 10_000);
     assert!(cell.paused() && !cell.pause_from_notice());
 }
 
-// ---- a mouse click types the confirmation over ---------------------------------------------------------
-// "Click into Terminal, press Return" must never approve: an untagged, non-own-pid mouse-DOWN (left, right
-// or other button) while a generation is pending marks that generation typed-over, exactly like a non-answer
-// key-down. Mouse-ups, mouse moves, drags and the scroll wheel do NOT mark it. The tap may not have seen the
-// generation yet when the click arrives (it only looks at the cell on events), so the click must count for
-// the generation that is published at that moment.
+// "Click into Terminal, press Return" must never approve. The tap may not have seen the generation yet when the
+// click arrives, so the click counts for the one that is published at that moment.
 
 #[test]
 fn a_mouse_down_types_the_confirmation_over() {
@@ -2278,7 +2184,6 @@ fn a_click_before_the_confirmation_appeared_does_not_count_and_a_new_generation_
     assert_eq!(cell.take_confirm_answer(), Some((1, ConfirmAnswer::Once)));
     b.on_event(&key_ev(KEY_UP, RETURN as i64), 1_050);
 
-    // Typed over by a click, then the next confirmation appears: its first key answers.
     let (mut b, cell, _rx, _tx) = pending_brain();
     b.on_event(&RawTapEvent::new(LEFT_DOWN), 1_000);
     cell.set_confirm_generation(Some(2));
@@ -2289,15 +2194,7 @@ fn a_click_before_the_confirmation_appeared_does_not_count_and_a_new_generation_
     assert_eq!(cell.take_confirm_answer(), Some((2, ConfirmAnswer::Once)));
 }
 
-// ---- the frontmost app changing types the confirmation over ---------------------------------------------
-// The mac layer calls `TakeoverCell::note_front_app_changed()` from its NSWorkspace activation
-// notifications; that bumps `front_app_epoch()` (starts at 0, strictly increases with every call, is a fact
-// about the desktop so `reset()` leaves it alone). The cell remembers the `front_app_epoch()` at the moment a
-// confirm generation is published (`set_confirm_generation` with a value different from the one already
-// published; publishing the SAME value again, as the runtime does at the end of every step, keeps the
-// baseline). The tap treats a generation as typed-over as soon as `front_app_epoch()` differs from that
-// baseline ("a different app is in front than when the confirmation appeared"), whether or not it had
-// looked at the cell in between.
+// Another app in front than when the question appeared types it over, whether or not the tap looked in between.
 
 #[test]
 fn a_change_of_the_frontmost_app_after_the_confirmation_appeared_types_it_over() {
@@ -2361,8 +2258,6 @@ fn a_new_generation_after_a_change_starts_afresh() {
         Verdict::PassThrough
     );
     b.on_event(&key_ev(KEY_UP, RETURN as i64), 1_050);
-    // The runtime cleared the confirmation and a new one appears (the same number is never reused, but
-    // clearing in between is what the runtime does).
     cell.set_confirm_generation(None);
     cell.set_confirm_generation(Some(2));
     assert_eq!(
@@ -2390,8 +2285,6 @@ fn a_change_while_the_tap_holds_an_answered_key_does_not_unswallow_its_release()
 
 #[test]
 fn the_default_verdict_for_everything_else_is_unchanged() {
-    // Without a confirmation up, `verdict` and the brain never swallow; a held Return with the
-    // flag never set stays the app's.
     let (mut b, _cell, _rx, _tx) = brain_with(8);
     for kind in [KEY_DOWN, KEY_UP, LEFT_DOWN, MOUSE_MOVED, SCROLL] {
         assert_eq!(

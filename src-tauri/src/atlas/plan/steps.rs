@@ -1,12 +1,5 @@
-//! Whole easy tasks without the planner: Atlas's own model (`hand`) is shown the request, what was done so far
-//! and the controls, and names the next step, says that everything is done, or leaves it. Here is its question, byte
-//! for byte the one it was trained on (by the training code of the model), and the rules that decide whether its answer
-//! is acted on. `steps_tests.rs` is the spec. Whatever is uncertain is the planner's; a model that knows commands is
-//! asked again after each of its turns (`Steps::follow`), on a new look when the last step stopped or showed nothing
-//! (`Next::Look`), and, if it was trained on that (`gaps`), also after a step that has no words (`turns_tests.rs`).
-//!
-//! A newer model is asked a longer question, with commands of the menu bar and keys (`commands`): what differs for it
-//! hangs on `Steps::keyboard`.
+//! Easy tasks done step by step by Atlas' own model, without the planner. The question must match its training
+//! byte for byte; whatever is uncertain is the planner's.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -45,47 +38,40 @@ use crate::atlas::runtime::{
 use crate::atlas::safety::{is_risky_key, is_risky_label};
 use crate::atlas::walk::is_browser;
 
-/// The letters of the controls, as in hand.py.
+/// As in hand.py.
 pub(super) const IDS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmopqrstuvwxyz";
 pub(super) const FIELDS: [&str; 4] = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"];
-/// Besides `FIELDS`, the controls whose value the question shows.
+/// Besides `FIELDS`, their value is shown.
 const STATE: [&str; 3] = ["AXCheckBox", "AXRadioButton", "AXPopUpButton"];
-/// How far down in its row a text is looked for.
 const MAX_IN_ROW: usize = 6;
-/// More steps than this are no easy task.
+/// More is no easy task.
 const MAX_STEPS: usize = 5;
-/// The same for a model that knows the keyboard.
+/// For a model that knows the keyboard.
 const MAX_KEYBOARD_STEPS: usize = 30;
-/// Such a model may make the same step so many times in a row without any change on the screen. In the recordings
-/// (830 runs) that never happens twice.
+/// Same step in a row without change; in 830 recorded runs that never happens twice.
 const MAX_STILL: usize = 3;
-/// What the history says behind a step that did nothing (`effects`). The training has these words: a change means
-/// training again.
+/// The model was trained on these words.
 const NO_EFFECT: &str = " - nothing changed";
-/// Words of a button whose work does not show.
+/// Buttons whose work does not show.
 const SILENT: [&str; 13] = [
     "copy", "save", "print", "export", "share", "refresh", "sync", "connect", "load", "add",
     "back", "reload", "update",
 ];
-/// Words of a shortcut whose work is never on the screen: there the model is believed that it is done.
+/// Their work is never on screen, so the model is believed.
 const UNSEEN: [&str; 2] = ["copy", "save"];
-/// So often at most the model presses one button in a task.
+/// Presses of one button in a task.
 const MAX_SAME: usize = 10;
-/// After a step of the planner, and on a screen that was cut off, the model is believed that all is done from this
-/// certainty on. On recorded screens 229 of 233 such answers were as certain, all of them right; one of the other
-/// four came too early.
+/// Certainty needed for "done" after a planner step or on a cut-off screen. On recorded screens 229 of 233 were
+/// this certain, all right.
 const CERTAIN: f64 = 0.995;
-/// Where the request does not name the control that the model picks, the model is asked once more with the controls in
-/// another order (`other_order`), and what it picks is only done when both answers are the same control: a guess goes by
-/// the place in the list. `false` switches that off; the line of the step in the log counts what it does
-/// (`Twice`). Only for a model with commands.
+/// A pick the request does not name must survive a second question in another order: a guess goes by the
+/// place in the list.
 const ASK_TWICE: bool = true;
-/// So sure the second time: of 414 such picks .5 stops 7 of 32 wrong and 5 of 382 right ones, .95 stops 13 and 28.
+/// Of 414 picks, .5 stops 7 of 32 wrong and 5 of 382 right ones; .95 stops 13 and 28.
 const SURE_AGAIN: f64 = 0.5;
-/// A step of the planner's that has no words, as the history tells it to a model that was trained on such histories
-/// (the training code of the model): one line for each. A word changed here means training again.
+/// A planner step without words. The model was trained on this exact line.
 pub(super) const GAP: &str = "did something else here";
-/// The keys that move the cursor in a text; with shift they select, with others they may go to another tab or desktop.
+/// Cursor keys; with modifiers other than shift they may go to another tab or desktop.
 const MOVES: [&str; 8] = [
     "up", "down", "left", "right", "home", "end", "pageup", "pagedown",
 ];
@@ -94,19 +80,19 @@ static UNPRINTABLE: LazyLock<Regex> = LazyLock::new(|| re(r"[\p{C}\p{Z}--[ ]]"))
 static WORD: LazyLock<Regex> = LazyLock::new(|| re(r"[\p{L}\p{N}]+"));
 static PARTS: LazyLock<Regex> = LazyLock::new(|| re(r"[,;.]|\b(?:and|then|but|with|while)\b"));
 static NOT_A_NAME: LazyLock<Regex> = LazyLock::new(|| re(r"\bAX\w+|clicked|typed|into"));
-/// A key to press ("press enter", "hit the down arrow"), its name in the first group.
+/// The key's name is in the first group.
 static KEY: LazyLock<Regex> = LazyLock::new(|| {
     re(
         r#"\b(?:press|hit|push)\s+(?:the\s+)?["'\u{201c}\u{2018}]?(enter|return|esc|escape|tab|space|spacebar|delete|backspace|up|down|left|right|arrow|command|cmd|control|ctrl|option|opt|alt|shift)\b"#,
     )
 });
-/// A shortcut, also without such a verb.
+/// Also without a verb.
 static CHORD: LazyLock<Regex> = LazyLock::new(|| {
     re(
         r"\b(?:command|cmd|ctrl|control)[\s+-]+(?:\w|enter|return|escape|tab|space|delete|shift|option|alt)\b|\b(?:option|opt|alt|shift)\s*\+|[⌘⌥⌃⇧]",
     )
 });
-/// A request to search, as the training told it: there Return after the text is no step of the model's.
+/// As trained: in a search, Return after the text is no step of the model's.
 static SEARCH: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\b(?:search|find|look\b.*\bup)\b"));
 
 pub(super) fn re(pattern: &str) -> Regex {
@@ -117,8 +103,8 @@ fn in_page(s: &Snapshot, n: &Node) -> bool {
     and_above(s, n).any(|a| a.role == "AXWebArea")
 }
 
-/// Whether `c` is made to be pressed again and again: a key of a calculator, a stepper, and what goes on, goes back or
-/// zooms. On a web page a press may buy, load or send under any name: there only "Next" and "Previous" are.
+/// Made to be pressed again and again. On a web page a press may buy or send under any name, so there only
+/// "Next" and "Previous" count.
 fn made_to_repeat(s: &Snapshot, offer: &[Shown], c: &Shown) -> bool {
     const BY: [&str; 8] = ["page", "month", "week", "day", "year", "track", "in", "out"];
     let name = words(&c.name());
@@ -134,12 +120,11 @@ fn made_to_repeat(s: &Snapshot, offer: &[Shown], c: &Shown) -> bool {
         || (is_calculator(offer) && is_key(&c.name()))
 }
 
-/// Whether the request asks for more than one press of what is called `name`: a count, "twice", several things, or
-/// the name more than once ("press 1 and 1").
+/// Whether the request asks for more than one press of `name`.
 fn asks_again(ask: &str, name: &str) -> bool {
     const AGAIN: [&str; 7] = ["twice", "thrice", "times", "both", "each", "every", "all"];
     let asked = words(ask);
-    // The first 30 are how many, the rest which one.
+    // The first 30 are counts, the rest ordinals.
     let many = |w: &str| NUMBERS[..30].contains(&w) || AGAIN.contains(&w);
     let count = |w: &str| w.parse::<u32>().is_ok_and(|n| (2..=30).contains(&n));
     let named = words(name);
@@ -147,12 +132,12 @@ fn asks_again(ask: &str, name: &str) -> bool {
     asked.iter().any(|w| many(w) || count(w)) || (!named.is_empty() && named.iter().all(twice))
 }
 
-/// Whether a step of the history did something, and has words.
+/// Did something and has words.
 fn took(step: &str) -> bool {
     step != GAP && !step.ends_with(NO_EFFECT)
 }
 
-/// Whether nothing is sent, bought or lost by a press on what is called `name`.
+/// A press sends, buys and loses nothing.
 fn harmless(name: &str) -> bool {
     let all = words(name);
     !(has_deed(&all, &DEEDS) || has_deed(&all, &ONLY_DEEDS) || is_risky_label(name))
@@ -167,15 +152,14 @@ pub(super) fn cut(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
-/// The model sees so many characters of a name.
+/// Characters of a name the model sees.
 const SEEN: usize = 80;
 
-/// A control the model may be shown.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shown<'a> {
     pub control: Control<'a>,
     pub focused: bool,
-    /// It, or the row or cell that it is in, is selected. Only form 2 of the question says so.
+    /// Also when its row or cell is. Only form 2 says so.
     pub selected: bool,
 }
 
@@ -184,15 +168,13 @@ impl Shown<'_> {
         FIELDS.contains(&self.control.role)
     }
 
-    /// Whether a click ticks or chooses it, and it is not so yet.
+    /// A click would tick or choose it.
     fn may_be_set(&self) -> bool {
         let role = self.control.role;
         (FLIPS.contains(&role) || role == "AXRadioButton")
             && self.control.node.value.as_deref().map(str::trim) != Some("1")
     }
 
-    /// A field for searches: it says so itself, or is one line whose name begins with the word "Search" (also the
-    /// one that `offered` named so).
     fn is_search(&self) -> bool {
         let (role, name) = (self.control.role, self.name());
         let named = WORD
@@ -211,8 +193,7 @@ impl Shown<'_> {
         clean(self.control.node.value.as_deref().unwrap_or_default())
     }
 
-    /// Whether form 2 says that it is selected: of a box and a tab with a value that value says it, and an entry of a
-    /// menu is only highlighted.
+    /// Not where a value already says it; a menu entry is only highlighted.
     pub(super) fn says_selected(&self) -> bool {
         let tells = match self.control.role {
             "AXRadioButton" | "AXCheckBox" | "AXMenuItem" => false,
@@ -248,8 +229,7 @@ impl Shown<'_> {
     }
 }
 
-/// Around a picture: a control or a row whose decoration it is, or a page, where a picture that does something is a
-/// link or has a press.
+/// A picture inside one of these is decoration, or a link or press of its own.
 const HOLDS_A_PICTURE: [&str; 10] = [
     "AXButton",
     "AXMenuButton",
@@ -263,14 +243,13 @@ const HOLDS_A_PICTURE: [&str; 10] = [
     "AXWebArea",
 ];
 
-/// `n` and what it is in, from the inside out.
+/// `n` and its ancestors.
 fn and_above<'a>(s: &'a Snapshot, n: &'a Node) -> impl Iterator<Item = &'a Node> {
     let up = std::iter::successors(Some(n), |n| s.nodes.get(n.parent?.0 as usize));
     up.take(s.nodes.len())
 }
 
-/// A picture that is a thing of its own, as a file in an icon view is: it has a name and something can be done with
-/// it, though it takes no press. A click only selects it.
+/// Like a file in an icon view: no press, a click only selects it.
 fn is_icon(s: &Snapshot, n: &Node) -> bool {
     let named = [&n.title, &n.desc]
         .into_iter()
@@ -284,11 +263,11 @@ fn is_icon(s: &Snapshot, n: &Node) -> bool {
             .any(|up| HOLDS_A_PICTURE.contains(&up.role.as_str()))
 }
 
-/// What the hand may click, then the other text fields. Never a password field.
+/// Never a password field.
 pub fn controls(s: &Snapshot) -> Vec<Shown<'_>> {
     let mut all = candidates(s);
     for n in s.nodes.iter().filter(|n| is_icon(s, n)) {
-        // In the place it has in the tree.
+        // Keeps tree order.
         let at = all.iter().position(|c| c.node.id.0 > n.id.0);
         let name = if clean(&n.title).is_empty() {
             &n.desc
@@ -332,7 +311,7 @@ pub fn controls(s: &Snapshot) -> Vec<Shown<'_>> {
         .collect()
 }
 
-/// Whether the nearest row or the nearest cell that `n` is in is selected: some lists select the row and not its cells.
+/// Some lists select the row and not its cells.
 pub(super) fn in_selected_row(s: &Snapshot, n: &Node) -> bool {
     let nearest = |role| and_above(s, n).skip(1).find(|a| a.role == role);
     ["AXRow", "AXCell"]
@@ -340,7 +319,7 @@ pub(super) fn in_selected_row(s: &Snapshot, n: &Node) -> bool {
         .any(|role| nearest(role).is_some_and(|a| a.selected))
 }
 
-/// The smallest control that has the point `x`, `y` in it.
+/// Smallest control containing the point.
 pub fn under(s: &Snapshot, x: f64, y: f64) -> Option<NodeId> {
     Some(smallest_at(&controls(s), x, y)?.control.node.id)
 }
@@ -355,7 +334,7 @@ pub(super) fn smallest_at<'b, 'a>(all: &'b [Shown<'a>], x: f64, y: f64) -> Optio
     Some(found.min_by(|a, b| a.0.total_cmp(&b.0))?.1)
 }
 
-/// What the question calls the element `id`, which is none of its controls: the row that it is or is in, or itself.
+/// Names an element that is none of the controls.
 fn beside<'a>(id: NodeId, shown: &[Shown<'a>], s: &'a Snapshot) -> Option<Shown<'a>> {
     let node = |id: NodeId| s.nodes.get(id.0 as usize);
     let row = |id: NodeId| {
@@ -383,7 +362,7 @@ fn beside<'a>(id: NodeId, shown: &[Shown<'a>], s: &'a Snapshot) -> Option<Shown<
     })
 }
 
-/// The controls in the order of the question, also those it has no letters left for.
+/// In question order, also those without a letter.
 pub fn offered(all: Vec<Shown<'_>>) -> Vec<Shown<'_>> {
     in_order(one_search_field(all))
 }
@@ -395,7 +374,7 @@ fn lies_in(b: &Rect, f: &Rect) -> bool {
         && b.y + b.h <= f.y + f.h + 2.0
 }
 
-/// A nameless field with a button "Search" in it is the search field and its magnifier: one control.
+/// A nameless field with a "Search" button in it is one control.
 pub(super) fn one_search_field(mut all: Vec<Shown<'_>>) -> Vec<Shown<'_>> {
     let (mut gone, mut search) = (HashSet::new(), HashSet::new());
     for b in &all {
@@ -428,7 +407,7 @@ pub(super) fn in_order(mut all: Vec<Shown<'_>>) -> Vec<Shown<'_>> {
         all.retain(|c| c.control.role == "AXMenuItem");
         return all;
     }
-    // Fields without a name cannot be told apart: only the one with the cursor, or the only one there is.
+    // Nameless fields cannot be told apart.
     let bare = |c: &Shown| c.is_field() && c.name().is_empty();
     if all.iter().filter(|c| bare(c)).count() > 1 {
         all.retain(|c| !bare(c) || c.focused);
@@ -445,22 +424,19 @@ fn so_far(did: &[String]) -> String {
     }
 }
 
-/// The question about the next step; it shows as many controls as there are letters.
 pub fn question(app: &str, offer: &[Shown], ask: &str, did: &[String]) -> String {
     question_with(app, offer, &[], ask, did)
 }
 
-/// How many of the controls have a letter, the first ones: the keyboard's lines come after them and are never left
-/// out.
+/// Controls that get a letter; the keyboard's lines are never left out.
 pub(super) fn lettered(offer: &[Shown], keyboard: &[Command]) -> usize {
     offer.len().min(IDS.len() - keyboard.len())
 }
 
-/// A table or an outline with more rows than this is long: its rows are what a window has most of.
+/// Rows that make a table or outline long.
 const LONG: usize = 10;
 
-/// What a control is to its window, as far as the tree tells: a toolbar's, a tab, a search field and a sidebar's
-/// are there whatever the window shows (0), and so is a button outside tables, lists and pages (1).
+/// Rank of a control that is there whatever the window shows, 0 first; `None`: part of the content.
 fn fixed(c: &Shown, s: &Snapshot) -> Option<u8> {
     let (node, role) = (c.control.node, c.control.role);
     let parent = node.parent.and_then(|p| s.nodes.get(p.0 as usize));
@@ -492,7 +468,7 @@ fn in_sidebar(n: &Node, s: &Snapshot) -> bool {
     })
 }
 
-/// Whether it is in a row of a long table (not one of a sidebar, whose rows are its fixed controls).
+/// A sidebar does not count: its rows are fixed controls.
 fn in_long_table(n: &Node, s: &Snapshot) -> bool {
     let rows = |table: &Node| {
         let of = table
@@ -510,18 +486,8 @@ fn in_long_table(n: &Node, s: &Snapshot) -> bool {
     !in_sidebar(n, s) && and_above(s, n).any(long)
 }
 
-/// Which controls get a letter when there are more of them than `room` letters: their places in `rows`, rising.
-/// `rows`: name, value and need of each, in the order of the question; name and value cleaned (`clean`) and whole,
-/// the value "" but for text fields and pop-up buttons. Need 2: the control with the cursor. Need 1: the default
-/// button (subrole AXDefaultButton), an AXButton that is or is in a dialog (`is_dialog`), or what the last step was
-/// on (its words end with `ROLE "the first 40 signs of the name"`). Else 0.
-/// The `room` highest are taken, compared by:
-/// 1. whether it has the cursor;
-/// 2. whether the whole name stands in `ask`: its words (`WORD`, in small letters), at least one, follow one another
-///    there;
-/// 3. need: a date picker's buttons must not take all letters from the field that the request names;
-/// 4. how many different `stems` of `ask` are stems of "name value";
-/// 5. the same with the words not cut (`content_words`); of equal ones the earlier.
+/// Indices (rising) of the `rows` (name, value, need) that get the `room` letters. Need 2 is the cursor; the
+/// named ones come before need 1, so a date picker's buttons cannot take the field the request names.
 pub(super) fn picked(rows: &[(&str, &str, u8)], ask: &str, room: usize) -> Vec<usize> {
     let all = |s: &str| -> Vec<String> {
         let s = s.to_lowercase();
@@ -543,11 +509,8 @@ pub(super) fn picked(rows: &[(&str, &str, u8)], ask: &str, room: usize) -> Vec<u
     places
 }
 
-/// `offer` with those that get the `room` letters (`picked`) before the others, both in the order they had: what
-/// looks at all of them, for a twin or a button that Return presses, still finds each.
-///
-/// The fixed controls of the window (`fixed`), up to half of the letters, those of rank 0 first, need them as much
-/// as a default button does. Of what `picked` finds equal the rows of long tables come last.
+/// Moves those that get a letter to the front, keeping all: a twin or the Return button must still be found.
+/// Fixed controls need letters like a default button, up to half of them; long-table rows come last.
 pub(super) fn chosen_first<'a>(
     offer: Vec<Shown<'a>>,
     room: usize,
@@ -578,7 +541,7 @@ pub(super) fn chosen_first<'a>(
         (name, value, need)
     };
     let rows: Vec<_> = offer.iter().enumerate().map(row).collect();
-    // Of equal ones `picked` takes the earlier.
+    // `picked` takes the earlier of equal ones.
     let mut order: Vec<usize> = (0..offer.len()).collect();
     order.sort_by_cached_key(|&i| in_long_table(offer[i].control.node, s));
     let ordered: Vec<_> = order
@@ -600,16 +563,15 @@ pub(super) fn chosen_first<'a>(
     first.into_iter().chain(rest).map(|(_, c)| c).collect()
 }
 
-/// Whether something of what `name` says stands in the request; of a name of small words only ("Go") all of it has to.
+/// A name of small words only ("Go") has to stand there whole.
 fn is_named(ask: &str, name: &str) -> bool {
     let (asked, named) = (words(ask), words(name));
     !content_words(name).is_disjoint(&content_words(ask))
         || (!named.is_empty() && named.iter().all(|w| asked.contains(w)))
 }
 
-/// What stands at each place of the second question (`ASK_TWICE`), after `shown` the `commands`: the fields among
-/// themselves, the other controls and the commands are each turned by half their number. So all that has others of its
-/// kind gets another letter, and each kind stays where the training has it.
+/// Order of the second question: each kind is rotated by half, so letters change but each kind stays where the
+/// training has it.
 fn other_order(shown: &[Shown], commands: usize) -> Vec<usize> {
     let kind = |i: usize| shown.get(i).map(Shown::is_field);
     let mut order: Vec<usize> = (0..shown.len() + commands).collect();
@@ -625,7 +587,6 @@ fn other_order(shown: &[Shown], commands: usize) -> Vec<usize> {
     order
 }
 
-/// `question` with the lines for the keyboard (`commands::choices`).
 pub fn question_with(
     app: &str,
     offer: &[Shown],
@@ -636,17 +597,16 @@ pub fn question_with(
     question_as(false, false, app, offer, keyboard, ask, did)
 }
 
-/// How a model is asked, as it was trained.
+/// As the model was trained.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Form<'a> {
     pub form2: bool,
     pub top: bool,
-    /// The line of what is selected (`selection`), directly above the first letter; "": none.
+    /// Directly above the first letter; "": none.
     pub selected: &'a str,
 }
 
-/// `question_with`, in form 2 for a model that was trained on that (`Steps::form2`). With `top` the request and what was
-/// done stand above the list too (`Steps::top`, form 3). `form2_tests.rs` is the spec.
+/// `top` (form 3) puts the request and what was done above the list too.
 pub fn question_as(
     form2: bool,
     top: bool,
@@ -664,7 +624,6 @@ pub fn question_as(
     question_in(form, app, offer, keyboard, ask, did)
 }
 
-/// `question_as`, with the line of what is selected.
 pub fn question_in(
     form: Form,
     app: &str,
@@ -717,7 +676,7 @@ pub fn text_question(ask: &str, did: &[String], field: &Shown) -> String {
     )
 }
 
-/// `text` as Python's `repr` writes it.
+/// As Python's `repr`.
 fn repr(text: &str) -> String {
     let quote = if text.contains('\'') && !text.contains('"') {
         '"'
@@ -755,8 +714,7 @@ pub fn said(c: &Shown, text: Option<&str>) -> String {
     }
 }
 
-/// The same for a click on a point that hit `p`, no control of the question; `None`: it has no name that is sure and
-/// that the question could show. What is in a row is told as the row, like a click that names it.
+/// For a click on a point; `None`: no sure name. What is in a row is told as the row.
 fn said_at(p: &AtPoint, x: f64, y: f64, shown: &[Shown], s: &Snapshot) -> Option<String> {
     let secure = [Some(p.role.as_str()), p.subrole.as_deref()].contains(&Some("AXSecureTextField"));
     let of_row = !p.lent || ["AXRow", "AXCell"].contains(&p.role.as_str());
@@ -771,13 +729,13 @@ fn said_at(p: &AtPoint, x: f64, y: f64, shown: &[Shown], s: &Snapshot) -> Option
     }
 }
 
-/// The same for a line of the keyboard. Return after the text of a search is told as Atlas's own.
+/// Return after a search's text is told as Atlas's own.
 pub fn said_key(c: &Command, ask: &str, did: &[String]) -> String {
     let typed = did.last().is_some_and(|d| d.starts_with("typed "));
     if c.shortcut == "return" && typed && SEARCH.is_match(ask) {
         return PRESSED_RETURN.to_string();
     }
-    // As a click on it is told: it has no keys.
+    // No keys: told as a click.
     if c.shortcut.is_empty() {
         return format!("clicked AXMenuItem \"{}\"", cut(&clean(&c.name), 40));
     }
@@ -785,7 +743,6 @@ pub fn said_key(c: &Command, ask: &str, did: &[String]) -> String {
 }
 
 const PRESSED_RETURN: &str = "pressed Return";
-/// What the planner is told of a search that is not in its field any more (`Steps::lost_by_return`).
 const LOST_SEARCH: &str =
     "after Return the field does not show the search any more: look whether the search is there, \
     and if not, type the text again";
@@ -796,7 +753,7 @@ const SMALL: &str = "a an the my me i i'd to in on of for and then it is that th
     add create new start turn switch change use take help some one";
 const COMMON: &str = include_str!("steps_common.txt");
 
-/// The words that say something, in small letters: not `SMALL` ones, nor single letters.
+/// Without `SMALL` words and single letters.
 fn content_words(s: &str) -> BTreeSet<String> {
     let s = s.to_lowercase();
     WORD.find_iter(&s)
@@ -811,8 +768,7 @@ fn stems(s: &str) -> BTreeSet<String> {
     content_words(s).iter().map(|w| cut(w, 5)).collect()
 }
 
-/// The words of the request that no step, nor the app's name, accounts for: while there is one, "done" is not
-/// believed.
+/// Request words no step accounts for: while there is one, "done" is not believed.
 pub fn left(app: &str, ask: &str, did: &[String]) -> BTreeSet<String> {
     let did = so_far(did);
     let known = &stems(&NOT_A_NAME.replace_all(&did, " ")) | &stems(app);
@@ -822,9 +778,9 @@ pub fn left(app: &str, ask: &str, did: &[String]) -> BTreeSet<String> {
         .collect()
 }
 
-/// Of the words that keep a request from being one click, those that several clicks can answer.
+/// Words against one click that several clicks can answer.
 const JOINS: [&str; 4] = ["and", "then", "me", "times"];
-/// First words of a question, or of a request for an answer in words.
+/// Start a question.
 const ASKS: [&str; 26] = [
     "is",
     "are",
@@ -853,7 +809,7 @@ const ASKS: [&str; 26] = [
     "remind",
     "translate",
 ];
-/// Words for what is not in the request itself: the model would type them as they stand.
+/// For what is not in the request: the model would type these words as they stand.
 const KNOWLEDGE: [&str; 27] = [
     "today",
     "tomorrow",
@@ -884,17 +840,17 @@ const KNOWLEDGE: [&str; 27] = [
     "something",
 ];
 const WRITES: [&str; 5] = ["write", "type", "draft", "compose", "enter"];
-/// After one of `WRITES`, in small letters: a description of the text follows, not the text ("write a poem").
+/// After `WRITES`: a description follows, not the text ("write a poem").
 const DESCRIBES: [&str; 10] = [
     "a", "an", "the", "some", "me", "my", "your", "our", "his", "her",
 ];
 
-/// Whom only an earlier message can tell.
+/// Only an earlier message tells who.
 const SOMEBODY: [&str; 5] = ["he", "she", "they", "him", "her"];
-/// What is not to be done: the model may do it, and "done" would not notice.
+/// The model may do what is negated, and "done" would not notice.
 const NOT: [&str; 4] = ["don't", "dont", "not", "never"];
 
-/// Why `ask` is the planner's before the model has seen it.
+/// Why `ask` goes to the planner unseen by the model.
 pub fn unfit(ask: &str) -> Option<&'static str> {
     let (whole, all) = asked_words(ask);
     let has = |of: &[&str]| all.iter().any(|w| of.contains(&w.as_str()));
@@ -915,7 +871,7 @@ pub fn unfit(ask: &str) -> Option<&'static str> {
     let described = raw
         .windows(2)
         .any(|w| WRITES.contains(&w[0].to_lowercase().as_str()) && DESCRIBES.contains(&w[1]));
-    // For the models without commands also "guest" and "Brest" are such words, as ever (`superlatives`).
+    // Without commands "guest" counts too (`superlatives`).
     let eyes = |w: &String| NEEDS_EYES.contains(&w.as_str()) || (w.len() > 4 && w.ends_with("est"));
     [
         ("question", asks),
@@ -935,7 +891,7 @@ pub fn unfit(ask: &str) -> Option<&'static str> {
     .find_map(|(why, is)| is.then_some(why))
 }
 
-/// The words of `ask`, and the same without what follows an apostrophe ("what's", "it's").
+/// The second list drops what follows an apostrophe.
 fn asked_words(ask: &str) -> (Vec<String>, Vec<String>) {
     let whole = words(&ask.replace('\u{2019}', "'"));
     let all = whole
@@ -945,7 +901,7 @@ fn asked_words(ask: &str) -> (Vec<String>, Vec<String>) {
     (whole, all)
 }
 
-/// A file is called what it is called. "it.Don't" is the end of a sentence.
+/// "it.Don't" is a sentence end, not a file name.
 static FILE_NAME: LazyLock<Regex> =
     LazyLock::new(|| re(r"\S+\.(?:\p{Ll}[\p{Ll}\d_]+|\p{Lu}[\p{Lu}\d_]+)\b"));
 /// What stands in a cell, or is the name of a row: "Left in D1", "a Lowest row".
@@ -955,8 +911,7 @@ static IN_A_CELL: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 
-/// Whether the request has a word for a deed in any form, wherever it stands, also in a name or a text: then no switch
-/// is set by it.
+/// A deed word anywhere, also in a name or text: then no switch is set.
 fn speaks_of_a_deed(ask: &str) -> bool {
     const MORE: [&str; 5] = ["book", "reserve", "checkout", "donate", "transfer"];
     let is = |w: &String| {
@@ -966,28 +921,26 @@ fn speaks_of_a_deed(ask: &str) -> bool {
     words(&deeds_of(ask, true)).iter().any(is)
 }
 
-/// A request for something to be done, wherever it stands: "..., then can you open it?"
 static CAN_YOU: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\b(?:can|could|would|will) you\b"));
-/// An answer in words is asked for, which only the planner gives: "... and tell me what is on Friday".
+/// Only the planner answers in words.
 static TELL: LazyLock<Regex> = LazyLock::new(|| {
     re(
         r"(?i)\b(?:tell (?:me|us)|know|find out|read (?:it |them |this |that )?(?:to )?(?:me|us|out|aloud)|check (?:what|how|when|which|who|whose|whether|where|why))\b",
     )
 });
-/// First words of a question, besides `ASKS`.
+/// Besides `ASKS`.
 const QUESTIONS: [&str; 7] = ["what", "how", "which", "who", "whose", "why", "where"];
 /// Conditions, and what only an earlier message or another screen can tell.
 const DEPENDS: [&str; 8] = [
     "until", "if", "unless", "except", "those", "again", "same", "other",
 ];
-/// "not" that says where, or how many ("on the Desktop, not in Documents"), or gives a reason ("so I don't"), with
-/// the words of that reason.
+/// A "not" that only says where or how many, or gives a reason ("so I don't ...").
 static ONLY_NOT: LazyLock<Regex> = LazyLock::new(|| {
     re(
         r"(?i), not (?:(?:in|on|from)\b|\d)|\b(?:so|when|while|because) i(?:'m| am)? (?:not|don't|do not|never)\b([^,.;]*)",
     )
 });
-/// What must not happen, in such a reason: "save this so I don't overwrite the original". These can be taken back.
+/// In such a reason these can be taken back.
 const CHANGES: [&str; 6] = ["change", "changing", "edit", "editing", "move", "moving"];
 /// And these may not.
 const LOSES: [&str; 13] = [
@@ -1005,13 +958,13 @@ const LOSES: [&str; 13] = [
     "removing",
     "sending",
 ];
-/// What of `NEEDS_EYES` is a name here, or can be seen without eyes.
+/// `NEEDS_EYES` words that need none here.
 static NO_EYES: LazyLock<Regex> = LazyLock::new(|| {
     re(
         r"(?i)\b(?:(?:size|text) (?:big|small)|last modified)\b|\b(?-i:under \p{Lu})|\b(?:last|top|bottom) (?:lines?|row|cell)\b|\b(?:top|bottom|middle) of (?:the note\b|it\b|(?-i:\p{Lu}))|\bline at the (?:top|bottom)\b|\b(?:is|are) left\b|\bmiddle of (?:the )?note\b|\bnew middle line (?:in|to|of)\b",
     )
 });
-/// A picture is turned to the left by a command, and what is hidden there has a button.
+/// A command turns a picture left, and what is hidden there has a button.
 const TURNS: [&str; 6] = [
     "rotate",
     "rotated",
@@ -1020,17 +973,17 @@ const TURNS: [&str; 6] = [
     "upside",
     "hide",
 ];
-/// What of `KNOWLEDGE` is the name of a place or only a part of the request.
+/// `KNOWLEDGE` words that name a place or only a part.
 static NO_KNOWLEDGE: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)\b(?:weather|news|something|capital letters?|(?:no|without a|due|by) (?:due )?date)\b")
 });
-/// The languages are what the setting is set to: "change the language to Spanish". Not "in Spanish for the language class".
+/// A language as a setting's value, not "in Spanish for the language class".
 static LANGUAGE: LazyLock<Regex> = LazyLock::new(|| {
     re(
         r"(?i)\b(?:(?:the|my) (?:\w+ )?languages? (?:to|on|as|is) (?:english|german|french|spanish|italian|hungarian)|(?:english|german|french|spanish|italian|hungarian) (?:from the languages|for the language|as the language))(?:$|[.,;!?]| (?:and|then|but)\b)",
     )
 });
-/// A text that is described ("write a poem"), and what says that it is given ("write a note that says Hello").
+/// A described text ("write a poem"); `GIVEN` says it is quoted instead.
 static DESCRIBED: LazyLock<Regex> = LazyLock::new(|| {
     re(
         r"(?i)(?:^|[,.;!?] |\b(?:and|then|you|please) )(?:write|type|draft|compose|enter) (?:a|an|the|some|something|me|my|your|our|his|her)\b",
@@ -1039,19 +992,18 @@ static DESCRIBED: LazyLock<Regex> = LazyLock::new(|| {
 /// Not the colon of a time, nor what the thing is called.
 static GIVEN: LazyLock<Regex> =
     LazyLock::new(|| re(r#"(?i):(?:\D|$)|["\u{201c}\u{201e}]|\b(?:says|saying|reading)\b"#));
-/// "answer" as what is to be done, not as the name of a thing.
+/// "answer" as a deed, not a name.
 static ANSWER: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)(?:^|[,.;!?] |\b(?:and|then|you|please) )answer\b"));
 
-/// Where something is on the screen or in a picture, or which of several things by how it looks: no name of a control
-/// says that, also not one that has the word.
+/// Place or looks: no control name says that.
 static BY_SIGHT: LazyLock<Regex> = LazyLock::new(|| {
     let looks = NEEDS_EYES.join("|");
     re(&format!(
         r"(?i)\b(?:in|on|of|at|from|to) (?:the|this|that|my) (?:very )?(?:(?:left|right|top|bottom|middle|corner)(?:$|[^\w ]| (?:and|then|of|in|to|side|half|corner)\b)|(?:picture|photo|image|drawing|painting|chart|graph|diagram|map|screenshot)s?\b)|\b(?:{looks}) (?:\w+ )?(?:ones|things?|buttons?|icons?|dots?|lights?|box|boxes|squares?|circles?|lines?|arrows?|areas?|parts?|side|half|corner)\b|\b(?:{looks}|\w{{2,}}est) (?:\w+ )?one\b|\b(?:back|return) to (?:the |my )?last\b|\blast \w+ (?:that )?(?:i|we|you)\b"
     ))
 });
-/// What is on that side: "the left column" is not the button "Left", which aligns a text.
+/// "the left column" is not the button "Left".
 static SIDE: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)\b(left|right|top|bottom|middle)(?:[- ]hand)? (\p{L}+)"));
 /// After the side these say nothing about what is there.
@@ -1078,41 +1030,38 @@ const NO_THING: [&str; 21] = [
     "align",
     "again",
 ];
-/// A text to be made: "give me a summary of this page". "Create a new story" may be what a button does.
+/// A text to be made. "Create a new story" may be what a button does.
 static MADE: LazyLock<Regex> = LazyLock::new(|| {
     let what = KNOWLEDGE.join("|");
     re(&format!(
         r"(?i)\b(?:(?:(?:give|get)(?: me| us)?|(?:make|create|prepare) (?:me|us)) (?:a|an|the|some)|(?:need|want) (?:a|an|some)) (?:\w+ )?(?:{what})\b|\b(?:make|create|prepare) (?:a|an|the|some) (?:\w+ )?(?:{what}) (?:of|about|from|for)\b"
     ))
 });
-/// Besides `WRITES`: with these a word like "date" or "Left" is what is to be put there ("add a Left column", where the
-/// button "Left" aligns a text).
+/// With these, "Left" is what is put there ("add a Left column").
 const PUTS: [&str; 5] = ["add", "insert", "put", "append", "fill"];
-/// A part of a request that begins so asks for one thing among what is there.
+/// Start a part that picks one thing.
 const PICKS: [&str; 5] = ["open", "click", "show", "choose", "play"];
-/// A request that ends so wants no more of an icon than that it is selected.
+/// For an icon these want no more than selection.
 const SELECTS: [&str; 6] = ["select", "click", "choose", "pick", "highlight", "mark"];
 
-/// Why a request is the planner's before the model has seen it, and the words of it that say so. Where a control is
-/// called by them they are its name: "the last page" needs no eyes when there is a button "Last page".
+/// Words that make a request the planner's, unless they are a control's name ("Last page").
 #[derive(Clone, Debug)]
 struct Muted {
     why: &'static str,
-    /// It asks for the result of a sum: the keys of a calculator are no answer yet, and are pressed (`is_next_key`).
+    /// Asks for a sum's result: calculator keys are still pressed.
     sum: bool,
-    /// None: it is the planner's whatever is on the screen.
+    /// `None`: the planner's whatever is on screen.
     words: Option<Vec<String>>,
 }
 
-/// What is open of a request that asks for the result of a sum: no word, so nothing is called by it.
+/// No word, so no control is called by it.
 const RESULT: &str = "\u{1}";
 
-/// Whether all the words of `phrase` are among `of`.
 fn all_in(phrase: &str, of: &[String]) -> bool {
     phrase.split(' ').all(|w| of.iter().any(|o| o == w))
 }
 
-/// Whether `name` has all of the words `open` of the request, and none that was not asked for.
+/// All `open` words, and none unasked.
 fn answers_to(name: &str, open: &[String], ask: &str) -> bool {
     let ((_, asked), named) = (asked_words(ask), words(name));
     let lines_up = lines_up(ask);
@@ -1124,10 +1073,10 @@ fn answers_to(name: &str, open: &[String], ask: &str) -> bool {
     open.iter().all(|w| all_in(w, &named)) && named.iter().all(|w| asked.contains(w) || spare(w))
 }
 
-/// Why, whether it is so, whether that is so whatever a control is called, and the words that say it.
+/// (why, applies, whatever a control is called, words)
 type Rule = (&'static str, bool, bool, Vec<String>);
 
-/// "line the text up on the right": there is a button for it, called "align right".
+/// The button for it is called "align right".
 static LINES_UP: LazyLock<Regex> = LazyLock::new(|| {
     re(
         r"(?i)\b(?:align|line|move) (?:the|this|my) (?:whole |entire )?(?:text|title|line|paragraph|heading)s?(?: up)? (?:to|on) the (?:left|right)\b(?:$|[^\w ]| (?:and|then|side)\b)",
@@ -1144,8 +1093,7 @@ pub fn unfit_with_commands(ask: &str) -> Option<&'static str> {
     muted(ask).map(|m| m.why)
 }
 
-/// Whether the request, or a part of it ("go to the memory page and ..."), asks for the control `name` and for no more
-/// than its name says: "Reply" is not what "reply all" asks for.
+/// Asks for `name` and no more: "Reply" is not "reply all".
 fn is_asked_for(ask: &str, name: &str) -> bool {
     let (ask, named) = (ask.to_lowercase(), words(name));
     let fits = |part: &str| {
@@ -1156,15 +1104,14 @@ fn is_asked_for(ask: &str, name: &str) -> bool {
         && (fits(&ask) || PARTS.split(&ask).any(fits))
 }
 
-/// A model that knows commands says itself what is not for it, by "0" or by not being sure; what is left here are the
-/// words with which it was sure of wrong steps, on recorded screens. A deed is looked at with each step (`refuses`,
-/// `refuses_command`, `return_confirms`).
+/// Only the words with which a model that knows commands was sure of wrong steps on recorded screens. Deeds are
+/// checked per step.
 fn muted(ask: &str) -> Option<Muted> {
     let first = |all: &[String]| {
         let first = all.iter().find(|w| !POLITE.contains(&w.as_str()));
         first.cloned().unwrap_or_default()
     };
-    // "press OK to delete it": such a press is not looked at (`does_a_deed`). And installing has too many names.
+    // `does_a_deed` does not see "press OK to delete it", and installing has too many names.
     let (_, said) = asked_words(ask);
     let deed = has_deed(&said, &DEEDS) || has_deed(&said, &ONLY_DEEDS);
     let pressed = PRESS_VERBS.contains(&first(&said).as_str());
@@ -1213,7 +1160,7 @@ fn muted(ask: &str) -> Option<Muted> {
         seen
     };
     let mut seen = needs_eyes(plain);
-    // A text to line up has a button for it; what else is asked for goes by its own words.
+    // Lining up text has a button.
     let rest = &*LINES_UP.replace_all(plain, " ");
     let by_sight =
         BY_SIGHT.is_match(rest) || (has(&WRITES) || has(&PUTS)) && !needs_eyes(rest).is_empty();
@@ -1234,7 +1181,6 @@ fn muted(ask: &str) -> Option<Muted> {
     let written = answers || DESCRIBED.find_iter(ask).any(described) || MADE.is_match(&facts);
     let puts = has(&WRITES) || has(&PUTS);
 
-    // Why, whether it is so, and whether that is so whatever the words are the name of.
     let question = (answer && !goes_on) || TELL.is_match(ask);
     let deed = (deed && pressed) || installs(&said);
     let rules: [Rule; 6] = [
@@ -1285,7 +1231,6 @@ fn installs(words: &[String]) -> bool {
     words.iter().any(of)
 }
 
-/// Words that ask for a switch to be set, and those that ask to get somewhere.
 const SETS: [&str; 17] = [
     "on",
     "off",
@@ -1308,8 +1253,7 @@ const SETS: [&str; 17] = [
 const LOOKS: [&str; 7] = ["see", "view", "find", "bring", "take", "look", "display"];
 const OFF: [&str; 5] = ["off", "disable", "deactivate", "uncheck", "untick"];
 
-/// Whether the request is about more than the one thing that an "off" in it is for: another word that sets
-/// something, or another part that is not a text to write ("make the title bold and turn off italic").
+/// About more than what its "off" is for ("make the title bold and turn off italic").
 fn sets_more(ask: &str) -> bool {
     let sets = |w: &String| {
         let w = w.as_str();
@@ -1324,11 +1268,9 @@ fn sets_more(ask: &str) -> bool {
     words(&ask).iter().any(sets) || parts.count() > 1
 }
 
-/// "called" and "followed by" are no calls and no follows: with them every button would be a deed in another
-/// language (`does_a_deed`).
+/// "called" and "followed by" would make buttons deeds of calling and following.
 static NO_DEED: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\b(?:called|followed)\b"));
 
-/// `ask` for `refuses`.
 fn deeds_of(ask: &str, keyboard: bool) -> Cow<'_, str> {
     if keyboard {
         NO_DEED.replace_all(ask, " ")
@@ -1341,13 +1283,12 @@ fn deeds_of(ask: &str, keyboard: bool) -> Cow<'_, str> {
 fn refuses(ask: &str, c: &Control) -> Option<&'static str> {
     let (asked, named) = (words(ask), words(&c.name));
     let has = |of: &[&str]| asked.iter().any(|w| of.contains(&w.as_str()));
-    // Nobody asked for one, or it is the planner's (`unfit`).
+    // A deed nobody asked for, or the planner's.
     let button = ["AXButton", "AXMenuItem"].contains(&c.role);
     if has_deed(&named, &ONLY_DEEDS) || (button && has_deed(&named, &DEEDS)) {
         return Some("deed");
     }
-    // Several steps may flip a switch where one click may not (`one_click` has no verb for it), but only when
-    // the words set something and ask for no place: "show bluetooth" is not its switch.
+    // Only when the words set something and ask for no place: "show bluetooth" is not its switch.
     let goes = asked.iter().any(|w| {
         let w = w.as_str();
         let place = ROW_VERBS.contains(&w) && !PRESS_VERBS.contains(&w);
@@ -1367,14 +1308,13 @@ fn refuses(ask: &str, c: &Control) -> Option<&'static str> {
         Some("0") => false,
         _ => return flips.then_some("state"),
     };
-    // A click changes a switch: it must not be as it is wanted already.
+    // A click flips a switch: it must not be as wanted already.
     let want = !(flips && has(&OFF));
     let unclear = flips && has(&OFF) && sets_more(ask);
     (on == want || unclear).then_some("state")
 }
 
-/// Why the model's click on `c` is not made, whatever it says. With commands (`keyboard`) a switch is also set where the
-/// request does so in a form that is known (`forms`), and it is not so yet.
+/// With commands a switch is also set where `forms` knows the wording.
 pub(super) fn refusal(ask: &str, c: &Control, keyboard: bool) -> Option<&'static str> {
     let opens = |why: &str| match why {
         "switch" => chooses_box(ask, c) || is_to_be_set(ask, c),
@@ -1386,7 +1326,6 @@ pub(super) fn refusal(ask: &str, c: &Control, keyboard: bool) -> Option<&'static
         .or_else(|| (keyboard && does_the_deed(ask, c)).then_some("deed"))
 }
 
-/// Whether `c` is a switch or a box that has not the state yet that the request wants.
 fn is_to_be_set(ask: &str, c: &Control) -> bool {
     let on = match c.node.value.as_deref().map(str::trim) {
         Some("1") => true,
@@ -1399,13 +1338,12 @@ fn is_to_be_set(ask: &str, c: &Control) -> bool {
         && forms::wanted(ask, &c.name, box_) == Some(!on)
 }
 
-/// A box to tick, and no switch in the shape of one.
+/// Not a switch shaped as a box.
 fn is_box(c: &Control) -> bool {
     let subrole = c.node.subrole.as_deref();
     c.role == "AXCheckBox" && !subrole.is_some_and(|r| ["AXSwitch", "AXToggle"].contains(&r))
 }
 
-/// Verbs that never mean the same.
 const OPPOSITES: [(&str, &str); 14] = [
     ("add", "remove"),
     ("add", "delete"),
@@ -1423,7 +1361,7 @@ const OPPOSITES: [(&str, &str); 14] = [
     ("connect", "disconnect"),
 ];
 
-/// Whether a button called `name` does the opposite of what is asked: "Show toolbar" for "hide the toolbar".
+/// "Show toolbar" for "hide the toolbar".
 fn does_the_opposite(ask: &str, name: &str) -> bool {
     let (asked, named) = (words(ask), words(name));
     let Some(verb) = named.first().filter(|w| !asked.contains(w)) else {
@@ -1435,8 +1373,7 @@ fn does_the_opposite(ask: &str, name: &str) -> bool {
         .any(|(a, b)| (verb == a && asks(b)) || (verb == b && asks(a)))
 }
 
-/// Whether the request refuses something, and `name` does not say that it refuses too. What accepts has too many names
-/// ("OK", "Consent", "Join", "Elfogadom"), so everything else is the planner's.
+/// Accepting has too many names ("OK", "Join", "Elfogadom"), so only a button that refuses too is allowed.
 fn accepts_what_is_refused(ask: &str, name: &str) -> bool {
     let refuses = |w: &String| {
         ["reject", "declin", "refus", "deny", "denied", "denies"]
@@ -1451,7 +1388,7 @@ fn accepts_what_is_refused(ask: &str, name: &str) -> bool {
     !says_no && words(ask).iter().any(refuses)
 }
 
-/// What follows one of these is not wanted; what follows `ALL_THE_SAME` is.
+/// What follows is not wanted; what follows `ALL_THE_SAME` is.
 static UNWANTED: LazyLock<Regex> = LazyLock::new(|| {
     re(
         r"\b(?:don't|dont|do not|does not|never|not|no|nor|neither|without|except|avoid|reject|decline|refuse|instead of|rather than|apart from|other than)\b",
@@ -1463,7 +1400,7 @@ static ALL_THE_SAME: LazyLock<Regex> = LazyLock::new(|| {
 /// "everything but Bluetooth"
 static ALL_BUT: LazyLock<Regex> =
     LazyLock::new(|| re(r"\b(all|any|everything|anything|every \w+|all \w+) but\b"));
-/// For a box also these, before or after it: "take garden notes out" does not want it ticked.
+/// For a box also these: "take garden notes out" does not want it ticked.
 const OTHERWISE: [&str; 23] = [
     "stop",
     "reject",
@@ -1489,10 +1426,10 @@ const OTHERWISE: [&str; 23] = [
     "untick",
     "without",
 ];
-/// These and `OTHERWISE` on its name: a button does what is refused ("Reject all").
+/// A button named so does the refusing ("Reject all").
 const REFUSES: [&str; 5] = ["reject", "decline", "refuse", "deny", "avoid"];
 const NEGATES: [&str; 5] = ["no", "not", "don't", "never", "without"];
-/// These begin something else to be done: "I don't want ads, save it" is about saving.
+/// Begin another deed: "I don't want ads, save it" is about saving.
 const BEGINS: [&str; 37] = [
     "just", "only", "i", "we", "so", "it", "instead", "save", "keep", "leave", "use", "move",
     "rename", "make", "create", "accept", "allow", "give", "take", "find", "get", "let", "copy",
@@ -1500,8 +1437,7 @@ const BEGINS: [&str; 37] = [
     "start", "stop", "bring", "look",
 ];
 
-/// Whether the request names what is called `name` only as what is not wanted. A box that is not ticked (`box_`) is
-/// refused by more words, and for one of the words on it.
+/// `name` is named only as unwanted. An unticked box (`box_`) is refused by more words.
 fn is_unwanted(ask: &str, name: &str, box_: bool) -> bool {
     let named = words(name);
     let small = |w: &str| FILLER.contains(&w) || SMALL.split_whitespace().any(|x| x == w);
@@ -1560,8 +1496,7 @@ fn is_unwanted(ask: &str, name: &str, box_: bool) -> bool {
     only(&unwanted, &wanted) && !only(&wanted, &unwanted) && (box_ || own.iter().all(named))
 }
 
-/// Whether the request chooses the box `c`, which is not ticked, by its whole name: "choose Weekly". A switch of that
-/// name is a setting, and "choose bluetooth" may mean its page.
+/// "choose Weekly" ticks a box; "choose bluetooth" may mean a page, so switches do not count.
 fn chooses_box(ask: &str, c: &Control) -> bool {
     let off = c.node.value.as_deref().map(str::trim) == Some("0");
     let ask = ask.to_lowercase();
@@ -1574,12 +1509,11 @@ fn chooses_box(ask: &str, c: &Control) -> bool {
     is_box(c) && off && parts.any(|p| is_asked_for(p, &c.name))
 }
 
-/// The buttons of a question, whatever it asks.
+/// Buttons that confirm any question.
 const CONFIRMS: [&str; 9] = [
     "ok", "okay", "yes", "confirm", "continue", "proceed", "agree", "accept", "allow",
 ];
 
-/// Whether the request has a word for a deed: those that `unfit` leaves to the planner.
 fn asks_for_a_deed(ask: &str) -> bool {
     let asked = words(ask);
     has_deed(&asked, &ONLY_DEEDS) || has_deed(&asked, &DEEDS)
@@ -1593,14 +1527,13 @@ fn names_a_deed(name: &str) -> bool {
         || is_risky_label(name)
 }
 
-/// Whether the request, or what a control is called, says something that cannot be taken back.
+/// Says something that cannot be taken back.
 fn may_lose(text: &str) -> bool {
     let all = words(text);
     has_deed(&all, &LOSES) || has_deed(&all, &ONLY_DEEDS) || installs(&all) || is_a_deed(text)
 }
 
-/// Whether what is called `name` may do such a thing, or confirm one. "Get ..." may buy, and "Cancel ..." ends more than
-/// what is open, which "Cancel" closes.
+/// "Get ..." may buy, and "Cancel ..." ends more than what is open.
 fn may_do_harm(name: &str) -> bool {
     let all = words(name);
     let gets = all.first().is_some_and(|w| w == "get");
@@ -1608,8 +1541,7 @@ fn may_do_harm(name: &str) -> bool {
     gets || cancels || may_lose(name) || names_a_deed(name) || confirms(name)
 }
 
-/// Whether the request says the name of a control, with every word of it that means something, also what it does
-/// ("Start Recording") and to what state, and not only a sign or a digit on it.
+/// Every meaningful word of the name is said, not only a sign or digit.
 fn is_said(ask: &str, name: &str) -> bool {
     let (asked, named) = (words(ask), words(name));
     let word = |w: &String| w.chars().filter(|c| c.is_alphabetic()).count() > 1;
@@ -1619,10 +1551,8 @@ fn is_said(ask: &str, name: &str) -> bool {
         && named.iter().all(|w| small(w) || asked.contains(w))
 }
 
-/// Whether the control `c` and the command `k`, which have one name (`same_thing`), may count as one answer: the request
-/// says that name, and nothing speaks of what cannot be taken back. Never in a dialog, whose buttons answer it, nor
-/// what opens a file or an address. Return and Escape do not say what they do, and the keys that close, quit, print
-/// and save do so under any name.
+/// Whether a same-named control and command count as one answer. Never with anything irreversible, in a dialog, or
+/// for keys that do their work under any name.
 fn adds_up(ask: &str, s: &Snapshot, c: &Shown, k: &Command) -> bool {
     const PRESSED: [&str; 7] = [
         "AXButton",
@@ -1647,9 +1577,7 @@ fn adds_up(ask: &str, s: &Snapshot, c: &Shown, k: &Command) -> bool {
         && !and_above(s, c.control.node).any(is_dialog)
 }
 
-/// The command of the menu bar that has the name of the control `i`, or the control that has the name of the command:
-/// only where there is one of each. The first `shown` lines are controls. What is on a page or in a row is about that
-/// page or row, and not what the command of its name is about.
+/// Only with one of each; not for what is on a page or in a row. The first `shown` lines are controls.
 fn same_thing(
     s: &Snapshot,
     i: usize,
@@ -1680,8 +1608,7 @@ fn confirms(name: &str) -> bool {
     words(name).iter().any(|w| CONFIRMS.contains(&w.as_str()))
 }
 
-/// What `refuses` leaves to `unfit`, for a request that got past `unfit_with_commands`: a click that does the deed
-/// under another name, or on something that is no button. Rows, cells and fields only hold the name of a thing.
+/// A deed under another name or on a non-button. Rows, cells and fields only hold a thing's name.
 fn does_the_deed(ask: &str, c: &Control) -> bool {
     let named = words(&c.name);
     let holds = FIELDS.contains(&c.role) || ["AXRow", "AXCell"].contains(&c.role);
@@ -1689,8 +1616,8 @@ fn does_the_deed(ask: &str, c: &Control) -> bool {
     !holds && (installs(&named) || (asks_for_a_deed(ask) && does))
 }
 
-/// Whether Return may press the button of a question that does a deed. Which one is the default is not known. In a
-/// field Return is about the field, unless the request is for a deed: Calendar has Delete beside the title.
+/// The default button is unknown. In a field Return is about the field, except for a deed: Calendar has Delete
+/// beside the title.
 fn return_confirms(ask: &str, offer: &[Shown]) -> bool {
     let button = |is: &dyn Fn(&str) -> bool| {
         let mut all = offer.iter().filter(|c| c.control.role == "AXButton");
@@ -1705,10 +1632,9 @@ fn return_confirms(ask: &str, offer: &[Shown]) -> bool {
     }
 }
 
-/// Why a command is not to be used: a shortcut does the same as the button or the menu item of that name, so it
-/// goes by the same words. (The key itself is vetted like any other when it goes out.)
+/// A shortcut goes by the same words as the button of its name; the key is also vetted when it goes out.
 fn refuses_command(c: &Command) -> Option<&'static str> {
-    // Whatever it is called: the Delete key, unless the user is asked about it anyway (cmd+delete).
+    // The Delete key under any name; cmd+delete is asked about anyway.
     let deletes =
         combo(&c.shortcut).is_some_and(|k| k.key.ends_with("delete") && !is_risky_key(&k));
     // A menu entry under "Delete" or "Send" says only what or to whom.
@@ -1716,7 +1642,7 @@ fn refuses_command(c: &Command) -> Option<&'static str> {
     (deletes || titles.any(|t| names_a_deed(&plain(&clean(t))))).then_some("deed")
 }
 
-/// Apps for messages and mail, where Return may send what was written; also with an ending ("com.microsoft.teams2").
+/// Return may send there; prefixes ("com.microsoft.teams2").
 const MESSAGE_APPS: [&str; 22] = [
     "com.apple.MobileSMS",
     "com.apple.iChat",
@@ -1746,8 +1672,7 @@ pub(crate) fn is_message_app(app: &AppRef) -> bool {
     MESSAGE_APPS.iter().any(|a| app.bundle_id.starts_with(a))
 }
 
-/// Whether Return in `field` may send a message: in an app for them, in a field named after one, and on any web page,
-/// which may be a chat in any language (the model was not trained to press it there).
+/// Also on any web page, which may be a chat in any language.
 pub(crate) fn return_sends(s: &Snapshot, field: Option<NodeId>) -> bool {
     let field = field.and_then(|f| s.nodes.get(f.0 as usize));
     is_message_app(&s.app)
@@ -1760,12 +1685,12 @@ fn is_named_for_messages(n: &Node) -> bool {
     name.contains("messag") || name.contains("reply")
 }
 
-/// `text` as it may be typed: it stands in the request word for word (the case of its first letter aside).
+/// Only text that stands word for word in the request is typed.
 fn asked_text(ask: &str, text: &str) -> Option<String> {
     let text = text.trim();
     let first = text.chars().next()?;
     let rest = &text[first.len_utf8()..];
-    // Whether a word ends where the characters `next` go on: "Fi" is no word of "Wi-Fi", nor "3" of "3.5".
+    // "Fi" is no word of "Wi-Fi", nor "3" of "3.5".
     fn ends(mut next: impl Iterator<Item = char>) -> bool {
         let c = match next.next() {
             Some('\'' | '\u{2019}' | '-' | '.' | ',' | '@' | '_') => next.next(),
@@ -1783,8 +1708,7 @@ fn asked_text(ask: &str, text: &str) -> Option<String> {
     found.then(|| text.to_string())
 }
 
-/// The same for the name of a file without its ending, where the field holds a name with that ending: Finder selects
-/// only what stands before it. A text with a blank in it may be more than a name.
+/// A file name without its ending: Finder selects only what stands before it.
 fn asked_stem(ask: &str, text: &str, c: &Shown) -> Option<String> {
     let (text, value) = (text.trim(), c.value());
     if c.control.role != "AXTextField" || value.contains(char::is_whitespace) {
@@ -1796,7 +1720,7 @@ fn asked_stem(ask: &str, text: &str, c: &Shown) -> Option<String> {
     (!text.is_empty() && files.any(|f| f.as_str() == whole)).then(|| text.to_string())
 }
 
-/// The keys of a calculator that are no digits, and the beginnings of the words that ask for them.
+/// (calculator key, word stem that asks for it)
 const SIGNS: [(&str, &str); 10] = [
     ("add", "plus add total sum gain combi"),
     ("plus", "plus add total sum gain combi"),
@@ -1810,7 +1734,6 @@ const SIGNS: [(&str, &str); 10] = [
     ("log base 10", "logar"),
 ];
 
-/// What a key of a calculator writes, if it is no sign.
 fn digit(name: &str) -> Option<&str> {
     let one = name.len() == 1 && name.chars().all(|c| c.is_ascii_digit());
     (one || name == "point").then_some(if one { name } else { "." })
@@ -1826,7 +1749,6 @@ fn is_key(name: &str) -> bool {
     digit(&name).is_some() || name == "equals" || SIGNS.iter().any(|(sign, _)| *sign == name)
 }
 
-/// A number as it is pressed on a calculator.
 static PRESSED: LazyLock<Regex> = LazyLock::new(|| re(r"\d+(?:,\d{3}\b)*(?:\.\d+)?"));
 
 fn numbers_of(ask: &str) -> Vec<String> {
@@ -1834,7 +1756,6 @@ fn numbers_of(ask: &str) -> Vec<String> {
     numbers.map(|m| m.as_str().replace(',', "")).collect()
 }
 
-/// Whether `ask` is about what numbers make.
 fn is_sum(ask: &str) -> bool {
     let all = words(ask);
     let sign = |w: &String| {
@@ -1845,7 +1766,7 @@ fn is_sum(ask: &str) -> bool {
     !numbers_of(ask).is_empty() && all.iter().any(sign)
 }
 
-/// The numbers that the clicks `did` made on a calculator, the last one as far as it is there: empty after a sign.
+/// The last number may be partial; empty after a sign.
 fn pressed<'a>(did: impl Iterator<Item = &'a String>) -> Vec<String> {
     let mut all = vec![String::new()];
     for step in did {
@@ -1860,8 +1781,7 @@ fn pressed<'a>(did: impl Iterator<Item = &'a String>) -> Vec<String> {
     all
 }
 
-/// The numbers of `ask` that are still to be pressed on a calculator, and what is there of the next one. None: the
-/// steps `did` pressed something else.
+/// (numbers still to press, typed part of the next). `None`: `did` pressed something else.
 fn to_press<'a>(ask: &str, did: impl Iterator<Item = &'a String>) -> Option<(Vec<String>, String)> {
     let mut open = numbers_of(ask);
     let mut made = pressed(did);
@@ -1873,8 +1793,7 @@ fn to_press<'a>(ask: &str, did: impl Iterator<Item = &'a String>) -> Option<(Vec
     Some((open, now))
 }
 
-/// Whether the key `name` of a calculator goes on with the sum that `ask` is about: the next digit of one of its
-/// numbers, or a sign that it asks for when a number is complete.
+/// The next digit of a number, or an asked sign after a complete one.
 fn is_next_key<'a>(ask: &str, name: &str, did: impl Iterator<Item = &'a String>) -> bool {
     let name = name.to_lowercase();
     let Some((open, now)) = to_press(ask, did).filter(|_| is_key(&name)) else {
@@ -1891,7 +1810,6 @@ fn is_next_key<'a>(ask: &str, name: &str, did: impl Iterator<Item = &'a String>)
     asks_for_sign(ask, &name) && (now.is_empty() || complete)
 }
 
-/// Whether the request has a word for the sign `name`.
 fn asks_for_sign(ask: &str, name: &str) -> bool {
     let of = SIGNS.iter().find(|(sign, _)| *sign == name);
     let of = of.map_or("", |(_, of)| of);
@@ -1899,8 +1817,7 @@ fn asks_for_sign(ask: &str, name: &str) -> bool {
         .any(|s| !s.is_empty() && words(ask).iter().any(|w| w.starts_with(s)))
 }
 
-/// Whether the key `name` spoils the sum that `ask` is about: a sign that it has no word for, a digit that none of its
-/// numbers has there, or any other key in the middle of a number. The model was as sure of such a key as of the right one.
+/// A key that spoils the sum. The model was as sure of such a key as of the right one.
 fn is_wrong_key<'a>(ask: &str, name: &str, did: impl Iterator<Item = &'a String>) -> bool {
     let name = name.to_lowercase();
     let written = |w: &String| NUMBERS.contains(&w.as_str()) || w == "one";
@@ -1926,8 +1843,7 @@ fn is_wrong_key<'a>(ask: &str, name: &str, did: impl Iterator<Item = &'a String>
     })
 }
 
-/// The number that a sum which takes away or divides begins with: "subtract 50 from 906". None where that is not
-/// plain, or makes no difference.
+/// First number where order matters ("subtract 50 from 906"); `None` if unclear.
 fn begins_with(ask: &str) -> Option<String> {
     let ask = ask.to_lowercase();
     let numbers: Vec<_> = PRESSED.find_iter(&ask).collect();
@@ -1948,7 +1864,7 @@ fn begins_with(ask: &str) -> Option<String> {
     Some(first.as_str().replace(',', ""))
 }
 
-/// The words for numbers and places in a row, from two on: "one" and "first" say too little.
+/// From two on: "one" and "first" say too little.
 const NUMBERS: [&str; 39] = [
     "two",
     "three",
@@ -1991,8 +1907,7 @@ const NUMBERS: [&str; 39] = [
     "tenth",
 ];
 
-/// Whether every number of the request is a whole word of what was done, as often as it was asked for. `left`
-/// does not see to that: small numbers are among its common words.
+/// `left` does not check this: small numbers are among its common words.
 pub fn numbers_used(ask: &str, did: &[String]) -> bool {
     let tokens = |s: &str| -> Vec<String> {
         let s = s.to_lowercase();
@@ -2011,7 +1926,7 @@ pub fn numbers_used(ask: &str, did: &[String]) -> bool {
         })
 }
 
-/// How often the request asks for Return, and whether it asks for any other key.
+/// (times Return is asked, any other key asked)
 fn keys(ask: &str) -> (usize, bool) {
     let ask = ask.to_lowercase();
     let named: Vec<_> = KEY.captures_iter(&ask).map(|c| c[1].to_string()).collect();
@@ -2020,7 +1935,7 @@ fn keys(ask: &str) -> (usize, bool) {
     (returns, returns < named.len() || CHORD.is_match(&ask))
 }
 
-/// Whether the request is to search for something; "the search box" is only a place.
+/// "the search box" is only a place.
 fn searches(ask: &str) -> bool {
     let ask = ask.to_lowercase();
     let found = PARTS.split(&ask).any(|part| {
@@ -2044,15 +1959,14 @@ fn searches(ask: &str) -> bool {
     found
 }
 
-/// The request before and after the text that was typed for it, in small letters.
+/// (before, after) `text`, lower-cased.
 fn around(ask: &str, text: &str) -> Option<(String, String)> {
     let (ask, text) = (ask.to_lowercase(), text.to_lowercase());
     let (before, after) = ask.rsplit_once(&text)?;
     Some((before.to_string(), after.to_string()))
 }
 
-/// Why it is not done, whatever the model says: a key was not pressed, or a search was only typed (`text`, by
-/// the last step).
+/// Why it is not done: a key not pressed, or a search only typed (`text`, by the last step).
 pub fn unsent(ask: &str, text: Option<&str>) -> Option<&'static str> {
     if keys(ask) != (0, false) {
         return Some("key");
@@ -2064,7 +1978,7 @@ pub fn unsent(ask: &str, text: Option<&str>) -> Option<&'static str> {
     searches(&rest).then_some("not sent")
 }
 
-/// Whether Return is what `unsent` misses: asked for once, after the text, or the way to send a search.
+/// Return asked once after the text, or to send a search.
 fn wants_return(ask: &str, text: &str) -> bool {
     match (keys(ask), around(ask, text)) {
         ((0, false), Some((before, after))) => searches(&format!("{before} {after}")),
@@ -2073,7 +1987,7 @@ fn wants_return(ask: &str, text: &str) -> bool {
     }
 }
 
-/// Whether the request goes on after the search for `text` ("... and open the first result").
+/// "... and open the first result"
 fn goes_on(ask: &str, text: &str) -> bool {
     const SENDS: [&str; 9] = [
         "press", "hit", "push", "the", "enter", "return", "key", "search", "it",
@@ -2084,7 +1998,6 @@ fn goes_on(ask: &str, text: &str) -> bool {
     })
 }
 
-/// What of the request the steps `did` do not account for.
 fn open(app: &str, ask: &str, did: &[String]) -> Option<&'static str> {
     if !left(app, ask, did).is_empty() {
         Some("left")
@@ -2093,25 +2006,23 @@ fn open(app: &str, ask: &str, did: &[String]) -> Option<&'static str> {
     }
 }
 
-/// A whole number; a comma, a blank or an apostrophe may part its thousands.
 static NUMBER: LazyLock<Regex> =
     LazyLock::new(|| re(r"\d{1,3}(?:[,'\u{2019}\u{a0}\u{202f}]\d{3}\b)+|\d+"));
-/// What follows the hour of a time.
 static OF_AN_HOUR: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(?::\d\d|\s*[ap]\.?m\b)"));
 static IN_QUOTES: LazyLock<Regex> = LazyLock::new(|| {
     re(r#"["\u{201c}\u{201e}\u{ab}]([^"\u{201c}-\u{201e}\u{ab}\u{bb}]+)["\u{201c}\u{201d}\u{bb}]"#)
 });
 
-/// A part of the request that a program can look for: it has to be on the screen after a step, or in a step.
+/// Must show on screen or in a step.
 #[derive(Clone, Debug)]
 enum Owed {
     Text(String),
-    /// A number; the hour of a time also by the other clock.
+    /// An hour also counts by the other clock.
     Number(Vec<u64>),
 }
 
 impl Owed {
-    /// The texts in quotation marks and the numbers of the request.
+    /// Quoted texts and numbers.
     fn of(ask: &str) -> Vec<Owed> {
         let texts = IN_QUOTES
             .captures_iter(ask)
@@ -2153,19 +2064,19 @@ fn whole(number: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
-/// "change Tuesday to Thursday": what is to go, and what is to be there instead.
+/// "change Tuesday to Thursday": old and new.
 static REPLACES: LazyLock<Regex> = LazyLock::new(|| {
     re(
         r"(?i)\b(change|replace|correct|rename) ([^,;]+?) (?:to|with|by|into) (.+?)(?: (?:and|then|but|everywhere|throughout|please)\b| (?:in|on|at) (?:(?:the|my|this|that|it|all)\b|(?-i:\p{Lu}))|[,;]|[.!?](?:\s|$)|$)",
     )
 });
-/// What may stand before the text that is to go, and what is no text but tells what it is: "the size".
+/// Lead words before the old text ("the size"), not part of it.
 static OLD_ONE: LazyLock<Regex> = LazyLock::new(|| {
     re(
         r"(?i)^(?:(?:.* )?from |(?:(?:the|this|my) )?(?:words?|text|name|title|heading|phrase|line|file|folder|note|document) (?:called |named )?)",
     )
 });
-/// "all occurrences of": none of them may be left.
+/// "all occurrences of": none may be left.
 static EVERY_ONE: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)^(?:all|every|each)(?: of)?(?: the)? (?:(?:occurrences?|instances?) of )?")
 });
@@ -2173,17 +2084,15 @@ static NO_TEXT: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)^(?:the|this|that|my|your|our|his|her|its|it|a|an|to|with|by|into)\b")
 });
 
-/// A text that is to be replaced by another. Typing both into a find bar is not that: the model said that it was done
-/// when the bar was closed and nothing had changed.
+/// Typing both into a find bar is no replacement: the model called it done with nothing changed.
 #[derive(Debug, Default)]
 struct Swap {
     old: String,
     new: String,
-    /// It is a name, which may not be on the screen.
+    /// A name may not be on screen.
     name: bool,
-    /// None of the old one may be left.
     every: bool,
-    /// How often both were shown, by the role of what showed them, before a text was typed in this task.
+    /// Counts per role before any text was typed.
     was: BTreeMap<String, (usize, usize)>,
 }
 
@@ -2210,7 +2119,7 @@ impl Swap {
         text.then_some(swap)
     }
 
-    /// How often `text` shows the old and the new one; where one is a part of the other, that is not counted.
+    /// (old, new); where one is part of the other it is not counted.
     fn count(&self, text: &str) -> (usize, usize) {
         let text = clean(text).to_lowercase();
         let times = |of: &str, more: &str| {
@@ -2224,7 +2133,7 @@ impl Swap {
         (times(&self.old, &self.new), times(&self.new, &self.old))
     }
 
-    /// The same for all that `nodes` show, but for the fields of a search.
+    /// Search fields excluded.
     fn shown(&self, nodes: &[Node]) -> BTreeMap<String, (usize, usize)> {
         let searches = |n: &Node| {
             let named = words(&format!("{} {} {}", n.title, n.desc, n.identifier));
@@ -2249,8 +2158,7 @@ impl Swap {
         all
     }
 
-    /// Whether the screen shows that it was done: one more of the new and one less of the old text in the same kind of
-    /// place.
+    /// One more new and one less old in the same role.
     fn is_seen(&self, s: &Snapshot) -> bool {
         let now = self.shown(&s.nodes);
         self.was.iter().any(|(role, was)| {
@@ -2259,8 +2167,8 @@ impl Swap {
         })
     }
 
-    /// Whether it is a setting or a cell and no text, and one of the steps `did` was all of it: a click on the new one
-    /// ("Arial", "as List"), or the new one typed into a field that is called by the old one.
+    /// A setting or cell done in one step: a click on the new one ("Arial"), or typing it into a field named
+    /// by the old.
     fn is_set<'a>(&self, mut did: impl Iterator<Item = &'a String>) -> bool {
         let (old, new) = (words(&self.old), words(&self.new));
         did.any(|step| match TYPED.captures(step) {
@@ -2276,17 +2184,15 @@ impl Swap {
         })
     }
 
-    /// Whether nothing shows that it was done.
     fn is_open<'a>(&self, s: &Snapshot, did: impl Iterator<Item = &'a String>) -> bool {
         let known = self.was.values().any(|(old, _)| *old > 0);
         (known || !self.name) && !self.is_seen(s) && !self.is_set(did)
     }
 }
 
-/// A step that typed (`said`): the text, and the name of the field.
+/// (text, field name) of a typing step as `said` words it.
 static TYPED: LazyLock<Regex> = LazyLock::new(|| re(r#"^typed ['"](.*)['"] into AX\w+ "(.*)"$"#));
 
-/// The commands of the app's menu bar, and in the log how long that took.
 pub(super) fn read_menu(
     menu: Option<&mut MenuReader>,
     pid: i32,
@@ -2312,31 +2218,26 @@ fn selects_all(step: &str) -> bool {
     step.ends_with(" (cmd+a)")
 }
 
-/// Where the cursor is, as far as that is known.
 #[derive(Clone, Copy)]
 enum Cursor {
     Field(NodeId),
-    /// What is at this point of the screen.
     Point(f64, f64),
     Unknown,
 }
 
-/// An action of the planner as a step: in the words of the training, or what the screen after it has to show for them.
+/// A planner action in training words, or what the next screen must show to word it.
 #[derive(Debug)]
 enum Told {
     Step(String),
-    /// A click on a point where no control was known, or the text that was typed there.
+    /// A click or typing at a point with no known control.
     At(f64, f64, Option<String>),
-    /// A text for a field that was not known.
+    /// Typed into an unknown field.
     Typed(String),
-    /// There are no such words.
     No,
 }
 
 impl Told {
-    /// The words; `now` are the controls on the screen after it, `then` the step after it. A click is known when its
-    /// page is the chosen one. A field with the cursor may also be what the click opened: it was clicked into only if
-    /// everything was selected right after that. (It has the text by now, and is not called by it.)
+    /// A focused field may be what the click opened: it was clicked into only if select-all followed (`then`).
     fn words(&self, now: &[Shown], then: Option<&String>) -> Option<String> {
         let field = |c: &&Shown| c.focused && c.is_field();
         match self {
@@ -2359,36 +2260,29 @@ impl Told {
     }
 }
 
-/// Why the screen is looked at once more while a page loads.
 pub(super) const LOADING: &str = "loading";
-/// Why an answer was not taken: the page may be the one before the address that the planner opened, and nothing else
-/// speaks against it.
+/// The page may still be the one before the planner's address.
 const OLD_PAGE: &str = "old page";
-/// Why the planner has the turn: the next step is to be done when something has happened, or at some time.
+/// The next step waits for an event or a time.
 const WAITS: &str = "waits";
-/// A page that the model's own step opened is waited for this long, from the first screen without it, and for no more
-/// looks than this. The planner's turn, which it is to save, takes about as long.
+/// The planner turn this wait saves takes about as long.
 const LOADING_MS: u64 = 2_000;
 const LOADING_LOOKS: u32 = 6;
-/// How long to wait before the next look, after each of them: most pages come at once, and all of them together with
-/// some 15 ms to read the screen each time last as long as the page is waited for.
+/// ms between looks; with about 15 ms per screen read they add up to `LOADING_MS`.
 const LOADING_PAUSES: [u64; LOADING_LOOKS as usize] = [150, 150, 250, 350, 450, 550];
-/// The same where nothing but a click on a link says that a page may come: many links do nothing, or open a part of the
-/// page they are on. A browser may show the old page for as long as the new one takes to answer, and not say so.
+/// After a link click alone: many links open nothing new, and a browser may show the old page without saying so.
 const LINK_MS: u64 = 700;
 
-/// The wait for a page (`Steps::waits_for_page`).
 #[derive(Debug)]
 struct Wait {
     since: u64,
     looks: u32,
-    /// Until the next look, in ms.
+    /// ms.
     pause: u64,
     seen: Vec<Node>,
 }
 
-/// An address that the planner opened: the browser that was in front then and its page, and when a browser was first
-/// seen after it.
+/// An address the planner opened.
 #[derive(Debug)]
 struct Address {
     before: Option<(i32, u64)>,
@@ -2396,8 +2290,7 @@ struct Address {
 }
 
 impl Address {
-    /// Whether its page may be the one on `s`: there is something in it, and it is another document than before or the
-    /// new one had the time to come. That the address was open already cannot be told, so the wait has an end.
+    /// An already open address cannot be told apart, so the wait has an end.
     fn is_there(&mut self, s: &Snapshot) -> bool {
         let since = *self.since.get_or_insert(s.taken_ms);
         let page = s.nodes.iter().find(|n| n.role == "AXWebArea");
@@ -2408,7 +2301,7 @@ impl Address {
     }
 }
 
-/// Whether no page is there, or nothing is in it, or something shows progress that did not before.
+/// No page, an empty one, or a new progress indicator.
 fn no_page_yet(before: &[Node], s: &Snapshot) -> bool {
     let same = |a: &Node, b: &Node| a.role == b.role && a.frame.is_some() && a.frame == b.frame;
     let page = |nodes: &[Node]| {
@@ -2421,11 +2314,8 @@ fn no_page_yet(before: &[Node], s: &Snapshot) -> bool {
     gone || s.nodes.iter().filter(progress).any(new)
 }
 
-/// Whether one of the browser's own buttons went since `before` and another one came, as Reload turns into Stop while a
-/// page loads; where that button is known by its identifier, as in Safari, its name says it. Where they stand does not
-/// count: a rule that wanted the same frame saw none of 23 recorded cases in Safari. The
-/// button that the step `own` pressed says nothing: "Show sidebar" is "Hide sidebar" then, and after "Stop" there is
-/// Reload again.
+/// A browser button swapped, as Reload turns into Stop. Frames are ignored: a same-frame rule saw none of 23
+/// recorded Safari cases. The button `own` pressed says nothing.
 fn turned(before: &[Node], now: &[Node], own: &str) -> bool {
     let (was, is) = (own_buttons(before), own_buttons(now));
     let pressed = own.split('"').nth(1).filter(|name| !name.is_empty());
@@ -2443,7 +2333,7 @@ fn turned(before: &[Node], now: &[Node], own: &str) -> bool {
     was.iter().any(|b| !among(b, &is) && !by_step(b)) && is.iter().any(|b| !among(b, &was))
 }
 
-/// What is in the first page, and what that is called, or nothing without one.
+/// (title, description, contents) of the first web area.
 fn page_of(nodes: &[Node]) -> Option<(&str, &str, Vec<&Node>)> {
     let page = nodes.iter().find(|n| n.role == "AXWebArea")?;
     let inside = |n: &&Node| {
@@ -2455,8 +2345,7 @@ fn page_of(nodes: &[Node]) -> Option<(&str, &str, Vec<&Node>)> {
     Some((&page.title, &page.desc, all))
 }
 
-/// The buttons of the browser itself where Safari shows Reload, and Stop while a page loads: one and the same button,
-/// that keeps its identifier (measured in Safari). Only the name tells, in English.
+/// Safari's Reload and Stop are one button with one identifier (measured); only the English name tells.
 fn says_stop(own: &[&Node]) -> bool {
     let first = |t: &str| words(t).first().is_some_and(|w| w == "stop");
     let reload = own.iter().filter(|b| b.identifier == "ReloadButton");
@@ -2465,17 +2354,14 @@ fn says_stop(own: &[&Node]) -> bool {
         .any(|b| first(&b.title) || first(&b.desc))
 }
 
-/// Whether the browser in front shows a page that is not there yet, from this screen alone: the page says so or did not
-/// answer, or Safari has Stop where Reload would be. Until the new page answers, the old one says that it is loaded, and
-/// then only that button knows better (measured; Chrome has Reload at all times). A window without a page
-/// may be an empty tab, where a search begins.
+/// Until the new page answers, the old one says it is loaded; only Safari's Stop knows better (measured; Chrome
+/// always has Reload). A window without a page may be an empty tab.
 fn is_loading(s: &Snapshot) -> bool {
     is_browser(&s.app.bundle_id)
         && (s.page.and_then(|p| p.loaded) == Some(false) || says_stop(&own_buttons(&s.nodes)))
 }
 
-/// Whether the control or command `name` with these keys is the browser's own Stop, which ends the loading of a page:
-/// also of one that nothing on the screen says is to come, as in Chrome.
+/// The browser's own Stop.
 fn stops_loading(name: &str, keys: &str) -> bool {
     const OF_PAGE: [&str; 6] = ["loading", "load", "this", "the", "page", "site"];
     let named = words(name);
@@ -2484,15 +2370,13 @@ fn stops_loading(name: &str, keys: &str) -> bool {
         || (named.split_first()).is_some_and(|(first, more)| first == "stop" && rest(more))
 }
 
-/// "stop loading", "stop the page loading", "stop the page".
 static STOPS_LOADING: LazyLock<Regex> = LazyLock::new(|| {
     re(
         r"(?i)\bstop(?: the| this)?(?: (?:page|site|tab)(?:[.!]?$| (?:from )?(?:re)?loading\b)| (?:re)?loading\b)",
     )
 });
 
-/// Whether `ask` wants of the browser what its control or command `name` does to a page that loads. "Stop" alone may be
-/// anything on the page.
+/// "Stop" alone may be anything on the page.
 fn is_about_loading(ask: &str, name: &str) -> bool {
     let (asked, named) = (words(ask), words(name));
     let again = ["reload", "refresh"];
@@ -2505,8 +2389,7 @@ fn is_about_loading(ask: &str, name: &str) -> bool {
         || (named.first().is_some_and(|w| w == "stop") && STOPS_LOADING.is_match(ask))
 }
 
-/// Another page is there than `before`: it has another name and shows something else. Either alone may change in one
-/// page.
+/// Name and content both differ; either alone may change within one page.
 fn page_came(before: &[Node], now: &[Node]) -> bool {
     match (page_of(before), page_of(now)) {
         (Some(a), Some(b)) => (a.0, a.1) != (b.0, b.1) && !same_things(&a.2, &b.2),
@@ -2515,7 +2398,7 @@ fn page_came(before: &[Node], now: &[Node]) -> bool {
     }
 }
 
-/// Which of them has the cursor does not count.
+/// Focus does not count.
 fn same_things(a: &[&Node], b: &[&Node]) -> bool {
     let same = |a: &Node, b: &Node| {
         a.frame == b.frame
@@ -2524,23 +2407,22 @@ fn same_things(a: &[&Node], b: &[&Node]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b))
 }
 
-/// The buttons outside the page.
+/// Outside the page.
 fn own_buttons(nodes: &[Node]) -> Vec<&Node> {
     let up = |n: &&Node| n.parent.and_then(|p| nodes.get(p.0 as usize));
-    // A parent chain is never longer than the tree, whatever the snapshot says.
+    // Bounded, whatever the snapshot says.
     let above = |n| std::iter::successors(Some(n), up).take(nodes.len());
     (nodes.iter())
         .filter(|n| n.role == "AXButton" && !above(n).any(|a| a.role == "AXWebArea"))
         .collect()
 }
 
-/// The screen was not read to its end, and a control in view may be missing among those offered.
+/// A control in view may be missing.
 fn unread(s: &Snapshot) -> bool {
     s.cut && s.view_cut
 }
 
-/// Words for more than what is in view, or for a place in a list that may go on out of view. Besides these the
-/// superlatives and `NUMBERS`.
+/// Words for what may be out of view; also superlatives and `NUMBERS`.
 const BEYOND: [&str; 28] = [
     "all",
     "every",
@@ -2574,8 +2456,7 @@ const BEYOND: [&str; 28] = [
 /// "the 3rd", but not "3".
 static PLACE: LazyLock<Regex> = LazyLock::new(|| re(r"^\d+(?:st|nd|rd|th)$"));
 
-/// `ask` is about more than what is in view, or about a place in a list, and no step (their words are `did`) was
-/// called so: "Select all". "start" is mostly what is to be done.
+/// Unless a step is called so ("Select all"). "start" is mostly a deed.
 fn goes_beyond(ask: &str, did: &[String]) -> bool {
     let ask = &FILE_NAME.replace_all(ask, " ");
     let (_, all) = asked_words(ask);
@@ -2588,21 +2469,17 @@ fn goes_beyond(ask: &str, did: &[String]) -> bool {
         || all.windows(2).any(|w| w == ["the", "start"])
 }
 
-/// What `ask` is about may be missing: something in view, or it goes beyond that and the rest was not read.
 fn falls_short(s: &Snapshot, ask: &str, did: &[String]) -> bool {
     unread(s) || (s.cut && goes_beyond(ask, did))
 }
 
-/// Several things without a word that ends in "s".
+/// Plurals without a final "s".
 const MANY: [&str; 7] = [
     "them", "these", "those", "people", "children", "men", "women",
 ];
 
-/// `ask` has a number, or a word for several things, that no step has on it as it is written there: where a list goes
-/// on out of view there may be more of them. "Documents" and "notes-2.txt" are names.
-///
-/// That every word must be on a step would be safer, but only 1 of 12 requests that are done in the training says it
-/// so; this lets 3 of 5 through.
+/// A number or plural no step names: there may be more out of view. Requiring every word would pass only 1 of 12
+/// done requests in training; this passes 3 of 5.
 fn may_want_more<'a>(ask: &str, steps: impl Iterator<Item = &'a String>) -> bool {
     let done: Vec<String> = steps.flat_map(|d| asked_words(d).1).collect();
     let ask = FILE_NAME.replace_all(ask, " ").replace('\u{2019}', "'");
@@ -2614,13 +2491,12 @@ fn may_want_more<'a>(ask: &str, steps: impl Iterator<Item = &'a String>) -> bool
     })
 }
 
-/// What Return or Space would press may be something that was not read: a button in view, or what has the focus.
+/// Return or Space may press something unread.
 fn hides_a_button(s: &Snapshot) -> bool {
     !s.complete && (s.view_cut || s.focus.is_none())
 }
 
-/// The parts of the request that are done one after the other. A file, and what is called `name`, stay in one piece:
-/// "open report.pdf", "privacy and security".
+/// A file name and `name` stay in one piece ("privacy and security").
 fn parts_of<'a>(ask: &'a str, name: &str) -> Vec<&'a str> {
     let whole = |all: &str, of: &str| -> Vec<_> {
         let found = all.match_indices(of).filter(|_| !of.is_empty());
@@ -2628,7 +2504,7 @@ fn parts_of<'a>(ask: &'a str, name: &str) -> Vec<&'a str> {
     };
     let lower = ask.to_lowercase();
     let mut names = Vec::new();
-    // Else the places in both are not the same.
+    // Else byte offsets differ.
     if lower.len() == ask.len() {
         names = whole(&lower, &name.to_lowercase());
         names.extend(FILE_NAME.find_iter(ask).map(|m| m.range()));
@@ -2647,8 +2523,7 @@ fn parts_of<'a>(ask: &'a str, name: &str) -> Vec<&'a str> {
     parts
 }
 
-/// Where in a part of the request the words are that say what it is about, but for those that are `known`: from the
-/// steps, a text or the app's name.
+/// Positions of the meaningful words not `known`.
 fn telling(part: &[String], known: &[String]) -> Vec<usize> {
     let small: Vec<&str> = SMALL.split_whitespace().collect();
     let lists: [&[&str]; 6] = [&small, &FILLER, &CLICK_VERBS, &POLITE, &WRITES, &PUTS];
@@ -2656,7 +2531,6 @@ fn telling(part: &[String], known: &[String]) -> Vec<usize> {
     (0..part.len()).filter(|i| tells(&part[*i])).collect()
 }
 
-/// Whether `name` has a word of `later` that `now` has not.
 fn says_more(later: &str, now: &str, name: &str) -> bool {
     let (later, now) = (words(later), words(now));
     (words(name).iter())
@@ -2668,17 +2542,15 @@ fn everyday(w: &str) -> bool {
     COMMON.lines().any(|c| c == stem)
 }
 
-/// Whether a part of the request is still to be done: nothing that it is about is `known`, or a word is not that tells
-/// one of several apart ("the comment from Anna"). A step on a part is seldom called by all of its words: "Crop" for
-/// "crop the picture".
+/// A step is seldom called by all words of its part ("Crop" for "crop the picture"), but one that tells several
+/// apart ("from Anna") must be `known`.
 fn is_to_do(part: &[String], known: &[String]) -> bool {
     let left = telling(part, known);
     let begun = left.len() < telling(part, &[]).len();
     !left.is_empty() && (!begun || left.iter().any(|i| !everyday(&part[*i])))
 }
 
-/// Whether the request, at the part that is to be done now, names `c`, which is in view: it is the one also when not all
-/// of the screen was read.
+/// The current part names `c`, so it is the one even on a partly read screen.
 fn plainly_there(c: &Shown, ask: &str, known: &[String], begins: bool, s: &Snapshot) -> bool {
     let name = c.name();
     let now = |part: &&str| {
@@ -2693,10 +2565,8 @@ fn plainly_there(c: &Shown, ask: &str, known: &[String], begins: bool, s: &Snaps
             .is_some_and(|part| is_asked_for(part, &name))
 }
 
-/// Whether `ask` says which of several controls called `name` it means ("Reply" for "reply to the comment from Anna"),
-/// or that something else comes first ("find the comment from Anna and reply"), by words that are not `known`. One
-/// everyday word is only what the control is for ("save the picture"), but for one right before its name ("the home
-/// city") or, when a text is `typed`, after "for" or "of". There is only one cell "B3" and one file of a name.
+/// Whether unknown words say which `name` is meant or what comes first ("find the comment from Anna and reply").
+/// One everyday word ("save the picture") does not, unless right before the name ("the home city").
 fn tells_apart(ask: &str, name: &str, known: &[String], typed: bool) -> bool {
     let named = words(name);
     if name.contains(char::is_numeric)
@@ -2727,13 +2597,12 @@ fn tells_apart(ask: &str, name: &str, known: &[String], typed: bool) -> bool {
     has_it(&part) && (own || before.iter().any(|part| is_to_do(part, &known)))
 }
 
-/// The ways to ask for an answer to somebody, and what tells which mail it is ("the mail with the invoice").
+/// Asking to answer someone, and which mail ("the mail with the invoice").
 static REPLY: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)\b(?:reply|respond|(?:write|get) back)\b( to)?"));
 static WITH_THE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i) with (?:the|a|an) "));
 
-/// The button "Reply" answers the mail that is open. Whether that is not known to be the one that `ask` means: it says
-/// whom to write to or which mail ("the one that Peter sent"), or what to open first, and no step was called so.
+/// "Reply" answers the open mail, which may not be the one `ask` means and no step opened.
 fn answers_another(ask: &str, name: &str, known: &[String]) -> Option<&'static str> {
     const THE_OPEN_ONE: [&str; 6] = ["this", "it", "all", "everyone", "everybody", "them"];
     if !words(name).iter().any(|w| w == "reply" || w == "respond") {
@@ -2754,7 +2623,7 @@ fn answers_another(ask: &str, name: &str, known: &[String]) -> Option<&'static s
     first.then_some("first")
 }
 
-/// Words that say where in what is there already a text is to go.
+/// Say where in existing text the new one goes.
 const WHERE_IN_IT: [&str; 15] = [
     "end",
     "start",
@@ -2772,16 +2641,15 @@ const WHERE_IN_IT: [&str; 15] = [
     "next to",
     "append",
 ];
-/// Words that say that what is there is to stay.
+/// What is there is to stay.
 const MORE: [&str; 7] = ["add", "insert", "also", "too", "as well", "another", "more"];
 
-/// Whether `text` has one of `any` as words of its own.
+/// Whole words only.
 fn says(text: &str, any: &[&str]) -> bool {
     let all = format!(" {} ", words(text).join(" "));
     any.iter().any(|w| all.contains(&format!(" {w} ")))
 }
 
-/// A sign, digits and a decimal point, as in the box of a page.
 fn number(text: &str) -> Option<f64> {
     let text = text.trim();
     let plain = text
@@ -2790,8 +2658,7 @@ fn number(text: &str) -> Option<f64> {
     text.parse().ok().filter(|_| plain)
 }
 
-/// Whether `shows` is `text`, a row of digits, as a field for telephone numbers, cards, dates or amounts writes it. A
-/// decimal point, a comma that groups no thousands and a minus make another number of it.
+/// `shows` is the digits of `text` as a phone, card, date or amount field formats them.
 fn is_written_as(text: &str, shows: &str) -> bool {
     static THOUSANDS: LazyLock<Regex> = LazyLock::new(|| re(r"^\d{1,3}(?:,\d{3})+$"));
     let digit = |c: char| c.is_ascii_digit();
@@ -2803,7 +2670,7 @@ fn is_written_as(text: &str, shows: &str) -> bool {
             || (shows.chars().all(grouped) && !shows.starts_with('-') && shows.ends_with(digit)))
 }
 
-/// A cell of a spreadsheet or of a table, or a field of a window that has a Name Box.
+/// A table cell, or a field in a window with a Name Box.
 fn in_grid(s: &Snapshot, n: &Node) -> bool {
     const GRIDS: [&str; 5] = ["AXCell", "AXRow", "AXTable", "AXGrid", "AXOutline"];
     let name_box = |n: &Node| {
@@ -2818,7 +2685,6 @@ fn in_grid(s: &Snapshot, n: &Node) -> bool {
         || s.nodes.iter().any(name_box)
 }
 
-/// The address bar of a browser, with a web address in it.
 fn holds_an_address(s: &Snapshot, n: &Node) -> bool {
     static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
         re(r"(?i)^(?:https?://)?[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}(?::\d+)?(?:[/?#]\S*)?$")
@@ -2827,27 +2693,24 @@ fn holds_an_address(s: &Snapshot, n: &Node) -> bool {
     is_browser(&s.app.bundle_id) && !in_page(s, n) && ADDRESS.is_match(value.trim())
 }
 
-/// A text that the model typed, and the field that it went into.
 #[derive(Debug)]
 struct Meant {
     role: String,
-    /// Title and description: another field may stand where this one was.
+    /// (title, description): another field may take this one's place.
     name: (String, String),
     frame: Option<Rect>,
-    /// What the field held.
     old: String,
     text: String,
-    /// The field was to hold this and no more.
+    /// To hold this and no more.
     whole: bool,
-    /// A search field or an address bar, which may finish the text.
+    /// May autocomplete.
     completes: bool,
-    /// What was there may stay beside the text.
+    /// Old content may stay.
     adds: bool,
 }
 
 impl Meant {
-    /// Whether a field that shows `value` holds something else. Of one that shows nothing, or hides it or cuts it
-    /// off, nothing can be told.
+    /// An empty, hidden or cut-off value tells nothing.
     fn differs(&self, value: &str) -> bool {
         let folded = |t: &str| echo_folded(t).trim().to_lowercase();
         let (shows, old, text) = (folded(value), folded(&self.old), folded(&self.text));
@@ -2861,18 +2724,18 @@ impl Meant {
             };
             return !(as_meant || (self.completes && shows.starts_with(&text)));
         }
-        // In a field of one line the old text and the new one in a row are what was not meant.
+        // In a one-line field, old and new text in a row is wrong.
         let beside = !(self.adds || self.role == "AXTextArea" || old.is_empty())
             && (shows == format!("{old}{text}") || shows == format!("{text}{old}"));
         beside || !shows.contains(&text)
     }
 }
 
-/// The field that a text was typed into, as a later screen can be asked for it.
+/// To find a typed field again on a later screen.
 #[derive(Debug)]
 struct Place {
     role: String,
-    /// Title and description.
+    /// (title, description)
     name: (String, String),
     frame: Option<Rect>,
 }
@@ -2886,8 +2749,7 @@ impl Place {
         }
     }
 
-    /// The field on a screen: what stands in its place, whatever it is called (some are called by what they hold), else
-    /// what has its name. Nothing if it is gone.
+    /// By place first (some fields are called by what they hold), else by name.
     fn on<'a>(&self, nodes: &'a [Node]) -> Vec<&'a Node> {
         let named = |n: &Node| {
             (&n.title, &n.desc) == (&self.name.0, &self.name.1)
@@ -2904,8 +2766,7 @@ impl Place {
         }
     }
 
-    /// The other elements of a screen as they look: without the field, what is in it, and what lies on it, such as the
-    /// button that empties it. None if it is not known which one is the field.
+    /// The screen without the field and what lies on it (e.g. its clear button).
     fn beside(&self, nodes: &[Node]) -> Option<Vec<Node>> {
         let field = match self.on(nodes)[..] {
             [field] => field,
@@ -2932,129 +2793,109 @@ impl Place {
     }
 }
 
-/// A task that is being done step by step.
+/// A task done step by step.
 #[derive(Debug, Default)]
 pub struct Steps {
-    /// Where there is a trace: the letters of the last question, until the port takes them.
+    /// For the trace, until the port takes it.
     pub(super) offered: RefCell<Option<Offered>>,
-    /// The steps as the question tells them.
     did: Vec<String>,
-    /// Role and name of the controls they went to.
+    /// (role, name) of the controls used.
     used: Vec<(String, String)>,
-    /// The text, when the last step typed one, and whether Return was pressed after it.
+    /// Text of the last step; `returned`: Return followed it.
     text: Option<String>,
     returned: bool,
-    /// The screen before the last step, and whether it was cut off.
+    /// `pid` to `before_page`: the screen before the last step.
     pid: i32,
     before: Vec<Node>,
     before_cut: bool,
     before_page: Option<PageState>,
-    /// The page that the last step opened is being waited for.
     waits: Option<Wait>,
-    /// The planner opened an address, and what has been seen since may be the page before it.
     address: Option<Address>,
-    /// The model is one that is asked with commands and keys (`commands`).
+    /// The model is asked with commands and keys.
     keyboard: bool,
-    /// How many times in a row the last step was made without changing anything on the screen.
+    /// Times in a row the last step changed nothing.
     still: usize,
-    /// With commands: what of the request no screen after a step has shown yet.
+    /// Not yet shown by any screen.
     owed: Vec<Owed>,
     swap: Option<Swap>,
-    /// How many of `did` the planner knows of: its own, and those it was told.
+    /// How many of `did` the planner knows of.
     known: usize,
-    /// The planner took a step of this task; and it has had the last word: `before` is the screen it saw.
+    /// The planner took a step; `theirs`: and had the last word.
     led: bool,
     theirs: bool,
-    /// What it did in its last turn, action by action, until the next screen settles what of it is told (`settle`);
-    /// and where in `did` that begins.
+    /// The planner's last turn, until the next screen settles it; `began`: where in `did` it starts.
     batch: Vec<Vec<Told>>,
     began: usize,
-    /// What the clicks on bare points among the commands of the next `follow` hit, by their place in them.
     pub(super) pointed: Vec<(usize, AtPoint)>,
-    /// The last step is the planner's: told, and seen to work.
+    /// The planner's last step was told and seen to work.
     closed: bool,
     /// A step cannot be told, so the model is not asked any more.
     lost: bool,
     /// The model may be asked after such a step, which is a `GAP` in `did`.
     pub(super) gaps: bool,
-    /// One of those was not seen to work: nothing after it proves that all is done.
+    /// A `GAP` step not seen to work: nothing after it proves all is done.
     unseen: bool,
-    /// The model was trained on histories that say when a step did nothing (`NO_EFFECT`).
+    // What the model was trained on.
     pub(super) effects: bool,
-    /// The model was trained on questions with menu entries that have no shortcut (`commands::by_path`).
     pub(super) menus: bool,
-    /// The model was trained on questions in form 2 (`question_as`).
     pub(super) form2: bool,
-    /// Its questions had the request above the list too.
     pub(super) top: bool,
-    /// The model's own last press; its own steps that the screen after them showed to have done something; and what
-    /// had the cursor before the last one.
     own: Option<String>,
+    /// Own steps seen to have done something.
     moved: BTreeSet<String>,
     before_focus: Option<NodeId>,
-    /// The control of the last of `used` is on a web page.
+    /// The last of `used` is on a web page.
     on_page: bool,
-    /// The text of the last step and its field, until a screen has shown what the field holds.
     meant: Option<Meant>,
-    /// The texts of the planner's last commands, by their place in `batch`, with their fields; all that were typed in
-    /// this task, and the field of the last one, where it is known.
+    /// The planner's last texts, by their place in `batch`.
     writes: Vec<(usize, String, Option<Place>)>,
     wrote: Vec<String>,
     typed_in: Option<Place>,
-    /// The model's last text changed something beside its field, as where an app searches while it is typed into.
+    /// The last text changed something beside its field, as with search-as-you-type.
     found_by_typing: bool,
-    /// The last turn was only one more look at the screen, and why; whether there may be one, once after each turn
-    /// that did something.
     looking: Option<&'static str>,
+    /// One look after each turn that did something.
     may_look: bool,
-    /// What the runtime said about the planner's commands on a turn that was only a look: the planner's to read.
+    /// For the planner, from a turn that was only a look.
     pub(super) notes: Vec<String>,
-    /// What became of the last step, also after such a look: it was not seen to work; the model's own did not go out;
-    /// a part of its text may have.
+    /// Not seen to work; `stopped`: did not go out; `partly`: part of its text may have.
     doubt: bool,
     stopped: bool,
     partly: bool,
-    /// Steps that did not go out, the planner's too: the model tries none a third time.
+    /// No step is tried a third time.
     failed: Vec<String>,
-    /// The menu bar did not answer, also when it was asked twice.
     no_menu: bool,
-    /// The last turn, of this task or another, was not on the app of this one.
     pub(super) arrived: bool,
 }
 
-/// What to do now.
 #[derive(Debug, PartialEq)]
 pub enum Next {
-    /// A step on this element, as a line about `@1`; a key goes to the element with the cursor, which it is.
+    /// The `Cmd` is about `@1`, which for a key is the focused element.
     Do(NodeId, Cmd),
     Done,
-    /// The same again on a new look at the screen, a moment later, and why.
     Look(&'static str),
-    /// The planner's turn, and why (a code for the log).
+    /// With a code for the log.
     Planner(&'static str),
 }
 
-/// `Next` with what the model said, for the log: its answer, never a name or a word of the user.
+/// For the log: never a name or a word of the user.
 pub struct Decision {
     pub pick: String,
     pub p: f64,
     pub next: Next,
-    /// How sure it had to be of it.
+    /// How sure it had to be.
     pub sure: f64,
-    /// It was asked a second time (`ASK_TWICE`).
     pub twice: Option<Twice>,
-    /// How the answers were shared out, when it was asked.
     pub shares: Option<Shares>,
 }
 
-/// About a question and its answer, for the log: only numbers.
+/// For the log: only numbers.
 pub struct Shares {
     lines: usize,
-    /// Something was done before in this task.
     later: bool,
-    /// How likely the second best answer was, and the planner; `None` when the model does not say it.
+    /// Probability of the second best answer and of the planner.
     others: Option<(f64, f64)>,
-    /// What counted for the pick with the other way to the same thing (`Steps::on_screen`).
+    /// Summed with the other way to the same thing.
     both: Option<f64>,
 }
 
@@ -3087,8 +2928,7 @@ impl std::fmt::Display for Shares {
     }
 }
 
-/// The second answer: whether it was the same control and sure enough (`None`: there was none), its probability and
-/// the time it took.
+/// The second answer. `None` in it: there was none.
 pub struct Twice {
     pub same: Option<bool>,
     pub p: f64,
@@ -3131,7 +2971,7 @@ impl Steps {
         self.did.len()
     }
 
-    /// What the planner is told when it takes over, so that it neither repeats nor undoes a step.
+    /// So the planner neither repeats nor undoes a step.
     pub fn handover(&mut self, req: &PlannerRequest) -> Vec<String> {
         if self.did.len() == self.known {
             return Vec::new();
@@ -3151,13 +2991,13 @@ impl Steps {
             new.join("; ")
         )];
         if self.lost_by_return(&req.snapshot) {
-            // A line of its own: a long one is cut off at its end.
+            // Its own line: a long one is cut off at its end.
             told.push(LOST_SEARCH.to_string());
         }
         told
     }
 
-    /// The planner takes the turn on `s`: the model is asked again once the screen is another one.
+    /// The model is asked again once the screen changes.
     pub fn yields(&mut self, s: &Snapshot) {
         (self.theirs, self.pid) = (true, s.app.pid);
         (self.may_look, self.began) = (false, self.did.len());
@@ -3165,26 +3005,20 @@ impl Steps {
         (self.waits, self.before_page) = (None, s.page);
     }
 
-    /// The texts that were typed in this task.
     pub fn typed(&self) -> &[String] {
         &self.wrote
     }
 
-    /// The last turn was only a look.
     pub fn looks(&self) -> bool {
         self.looking.is_some()
     }
 
-    /// No look before the planner's next turn.
     pub fn no_look(&mut self) {
         self.may_look = false;
     }
 
-    /// The planner wrote `cmds` on `s`: from now on they are steps like the model's own, in the words that it was
-    /// trained on. `at` finds the element of a target; pixels are points on the screen here. A command without such
-    /// words loses the thread: with one step missing the model was sure of a wrong one, often that very step, in 317
-    /// of 1000 questions, and nearly as often when it was only told that something was clicked. A model
-    /// that was trained on such histories is told that there was a step (`GAP`).
+    /// Words the planner's `cmds` as steps. One without words loses the thread (unless `gaps`): with a step
+    /// missing the model was sure of a wrong one in 317 of 1000 questions. Pixels are screen points here.
     pub fn follow(
         &mut self,
         ask: &str,
@@ -3214,12 +3048,11 @@ impl Steps {
         };
         let steps: Option<Vec<_>> = self.batch.iter().flatten().map(known).collect();
         self.did.extend(steps.unwrap_or_default());
-        // The planner knows its own steps, also where they cannot be told.
+        // The planner knows its own steps, told or not.
         self.known = self.did.len();
     }
 
-    /// The screen `s` after the planner's last commands, and what became of them (`t`): those that did not go out are
-    /// no steps, and one that could not be told before is told by what `s` shows of it, or loses the thread.
+    /// Commands that did not go out are no steps; one without words yet is told by what `s` shows.
     pub fn settle(&mut self, t: &TurnInfo, s: &Snapshot) {
         if self.batch.is_empty() {
             return;
@@ -3232,7 +3065,7 @@ impl Steps {
             Some(vec![true; batch.len()])
         };
         self.did.truncate(self.began);
-        // The command that did not go out was one try of its step (`in_vain`).
+        // It still counts as a try (`in_vain`).
         let refused = sent.as_ref().and_then(|sent| batch.get(sent.len()));
         for told in refused.into_iter().flatten() {
             if let Told::Step(words) = told {
@@ -3245,7 +3078,7 @@ impl Steps {
             self.wrote.push(text);
             self.typed_in = place;
         }
-        // Of a text that may have gone out in part nobody can say what to tell.
+        // A partly sent text cannot be told.
         let steps = match &sent {
             Some(sent) => self.words(&batch, sent, s),
             None => self.gaps.then(|| vec![GAP.to_string()]),
@@ -3262,11 +3095,10 @@ impl Steps {
         self.closed = told && seen && !self.unseen;
     }
 
-    /// What of `batch` went out, in words; `sent` says which of it was seen to work. Save and Copy show nothing, but a
-    /// click or a text that did not may have gone somewhere else. None: the thread is lost.
+    /// A click or text not seen to work may have gone elsewhere. `None`: the thread is lost.
     fn words(&self, batch: &[Vec<Told>], sent: &[bool], s: &Snapshot) -> Option<Vec<String>> {
         let now = one_search_field(controls(s));
-        // Whether `s` may have come of something else than the click that is looked at.
+        // Whether something other than this click may have changed `s`.
         let mut left = s.app.pid != self.pid;
         let mut steps: Vec<String> = Vec::new();
         for (i, (told, seen)) in batch.iter().zip(sent).enumerate().rev() {
@@ -3301,7 +3133,6 @@ impl Steps {
         self.closed = false;
     }
 
-    /// `cmds` in the words of the training, action by action.
     fn tell(
         &mut self,
         ask: &str,
@@ -3322,7 +3153,7 @@ impl Steps {
         };
         let mut cursor = s.focus.map_or(Cursor::Unknown, Cursor::Field);
         let mut commands = |pid| read_menu(menu.as_deref_mut(), pid, false).unwrap_or_default();
-        // The last step, for `said_key`.
+        // For `said_key`.
         let mut last: Vec<String> = self.did.last().cloned().into_iter().collect();
         let mut out = Vec::new();
         let pointed = std::mem::take(&mut self.pointed);
@@ -3344,7 +3175,7 @@ impl Steps {
             }
             let left = |button: &MouseButton| *button == MouseButton::Left;
             let in_text = match cursor {
-                // In an app for messages an arrow may bring back what was sent before.
+                // In message apps an arrow may recall a sent message.
                 Cursor::Field(id) if !is_message_app(&s.app) => {
                     find(id).is_some_and(|c| c.control.role == "AXTextArea")
                 }
@@ -3418,7 +3249,7 @@ impl Steps {
                     cursor = Cursor::Unknown;
                     continue;
                 }
-                // What these did is on the screen: another app, page or part of it.
+                // Their effect is visible on the screen.
                 Cmd::Open(_) | Cmd::Spotlight(_) | Cmd::OpenUrl(_) => {
                     out.push(Vec::new());
                     cursor = Cursor::Unknown;
@@ -3463,7 +3294,7 @@ impl Steps {
                     told.push(match hit.and_then(|(_, p)| said_at(p, *x, *y, &shown, s)) {
                         Some(words) => Told::Step(words),
                         None if unread(s) => Told::At(*x, *y, None),
-                        // Of a screen on which all in view was read it is known that nothing is there.
+                        // On a fully read screen nothing is there.
                         None => Told::No,
                     });
                     cursor = Cursor::Point(*x, *y);
@@ -3480,18 +3311,16 @@ impl Steps {
         out
     }
 
-    /// The last step changed nothing on the screen.
     fn stuck(&self, s: &Snapshot) -> bool {
         !self.did.is_empty() && self.before == s.nodes
     }
 
-    /// The same, or it was not seen to change anything (`unverified`) and that cannot be told either: time cuts a screen
-    /// off at another place each time.
+    /// Also for a cut screen not seen to change: time cuts it off elsewhere each time.
     fn may_be_stuck(&self, s: &Snapshot, unverified: bool) -> bool {
         self.stuck(s) || (s.cut && unverified && !self.did.is_empty())
     }
 
-    /// What became of the last step (`t`). After a look (`looked`) that is as it was before.
+    /// A look (`looked`) leaves it as it was.
     fn receipt(&mut self, t: &TurnInfo, looked: bool) {
         if looked {
             return;
@@ -3502,7 +3331,7 @@ impl Steps {
         }
         self.stopped = true;
         let typed = self.did.last().is_some_and(|d| d.starts_with("typed "));
-        // A click that did not go out was not done; of a text a part may be in the field.
+        // Part of a text may be in the field.
         if typed && (!self.keyboard || t.sent.as_ref().is_none_or(|sent| !sent.is_empty())) {
             self.partly = true;
             return;
@@ -3514,13 +3343,12 @@ impl Steps {
         }
     }
 
-    /// Whether the last step was tried in vain twice.
+    /// Twice.
     fn in_vain(&self, step: Option<&String>) -> bool {
         self.failed.iter().filter(|f| Some(*f) == step).count() > 1
     }
 
-    /// Whether one more look may show what the last step did, or that the screen has settled: for `why` the model
-    /// would not be asked.
+    /// Whether one more look may remove `why` the model would not be asked.
     fn looks_again(&self, why: &str, t: &TurnInfo) -> bool {
         self.may_look
             && match why {
@@ -3535,7 +3363,7 @@ impl Steps {
             }
     }
 
-    /// More fields show the text of the last step than before it.
+    /// More fields show the last text than before.
     fn text_shows(&self, s: &Snapshot) -> bool {
         let text = self.text.as_deref().map(clean).unwrap_or_default();
         let shows = |n: &&Node| {
@@ -3546,7 +3374,7 @@ impl Steps {
         !text.is_empty() && count(&s.nodes) > count(&self.before)
     }
 
-    /// Why the model is not even asked. `looked`: this is the second look at what the last step did.
+    /// Why the model is not even asked.
     fn stops(
         &self,
         req: &PlannerRequest,
@@ -3556,12 +3384,10 @@ impl Steps {
         let (t, s) = (&req.turn, &req.snapshot);
         let going = !self.did.is_empty();
         let old = !self.keyboard;
-        // Copy, Save and Rotate Right show nothing: with commands only the same step again and again without effect
-        // is a reason to stop, or that the planner did nothing on the screen that it got. Of a text it must be known
-        // that it was typed.
+        // Copy, Save and Rotate Right show nothing, so with commands only repeated no-effect steps stop.
         let still = if old { 1 } else { MAX_STILL };
         let nothing_new = !looked || self.did.len() == self.began;
-        // Time cuts a screen off at another place each time (`may_be_stuck`).
+        // See `may_be_stuck`.
         let same = self.before == s.nodes || (s.cut && t.unverified);
         let seen = self.theirs && same && nothing_new;
         let unverified =
@@ -3572,11 +3398,10 @@ impl Steps {
             ("unverified", going && unverified),
             ("app", going && !self.theirs && s.app.pid != self.pid),
             ("unchanged", self.still >= still || seen),
-            // There a click only selects; with commands that is a step like any other.
+            // A Finder click only selects; with commands that is a normal step.
             ("finder", old && s.app.bundle_id == "com.apple.finder"),
             ("own", s.app.pid == std::process::id() as i32),
-            // After Return there is nothing left to choose. A model for thirty steps was trained on screens where one
-            // element did not answer, and is as often right there.
+            // After Return nothing is left to choose. The 30-step model was trained on cut screens.
             (
                 "incomplete",
                 old && !self.returned
@@ -3593,8 +3418,7 @@ impl Steps {
         })
     }
 
-    /// What of the request `whole` is the model's. It neither watches nor waits: of one with a step that does, only the
-    /// steps before that one. A sum has no such step ("what do I get if I add 2 to 3").
+    /// The model neither watches nor waits, so it gets only the steps before one that does.
     fn own_part<'a>(&self, whole: &'a str) -> &'a str {
         let sum = self.keyboard && muted(whole).is_some_and(|m| m.sum);
         if sum {
@@ -3604,8 +3428,7 @@ impl Steps {
         }
     }
 
-    /// The next step of `req`, taken only when the model is at least `sure` of it. Where only the page is missing that
-    /// its own last step opened, that is looked for again before the planner is asked.
+    /// Taken only when the model is at least `sure`. A page still loading is looked at again first.
     pub fn next(
         &mut self,
         req: &PlannerRequest,
@@ -3615,7 +3438,6 @@ impl Steps {
         cancel: &AtomicBool,
     ) -> Decision {
         let mut d = self.on_screen(req, hand, menu, sure, cancel);
-        // What waits for something is still to be done.
         let whole = strip_address(&req.msg).trim();
         if d.next == Next::Done && self.own_part(whole) != whole {
             d.next = Next::Planner(WAITS);
@@ -3636,39 +3458,36 @@ impl Steps {
         d
     }
 
-    /// The last step is a press in a browser, the model's own or the planner's, which may have opened a page.
     fn may_open_a_page(&self, t: &TurnInfo, s: &Snapshot) -> bool {
-        // What the planner did may have no words, as opening an address, and its last turn may have been on another app.
+        // A planner step may have no words and its turn may have been on another app.
         let typed = self.did.last().map(|d| d.starts_with("typed "));
         let pressed = typed.map_or(self.theirs, |typed| !typed);
         let here = !self.theirs || self.pid == s.app.pid;
         pressed && here && !(self.stopped || t.halted) && is_browser(&s.app.bundle_id)
     }
 
-    /// The last step clicked a link, and nothing was done since.
     fn clicked_link(&self) -> bool {
         let link = |d: &String| d.starts_with("clicked AXLink ");
         self.did.last().is_some_and(link) && (!self.theirs || self.did.len() > self.began)
     }
 
-    /// Another page is there than before the last step.
     fn page_came(&self, s: &Snapshot) -> bool {
         self.other_document(s) || page_came(&self.before, &s.nodes)
     }
 
-    /// The browser shows another document than before the last step, though it may look the same.
+    /// Though it may look the same.
     fn other_document(&self, s: &Snapshot) -> bool {
         (self.before_page.zip(s.page)).is_some_and(|(a, b)| a.id != b.id)
     }
 
-    /// For how long the page is waited for that the last step opened, when something says that it still loads.
+    /// ms to wait, if something says the page still loads.
     fn page_loads(&self, s: &Snapshot) -> Option<u64> {
         if no_page_yet(&self.before, s) {
             return Some(LOADING_MS);
         }
         let unloaded = |p: Option<PageState>| p.and_then(|p| p.loaded) == Some(false);
         let came = self.page_came(s);
-        // The browser may go on for a while with what nobody waits for.
+        // A browser goes on loading things nobody waits for.
         if came && s.page.is_some_and(|p| p.loaded.is_some()) {
             return unloaded(s.page).then_some(LOADING_MS);
         }
@@ -3678,7 +3497,7 @@ impl Steps {
             let stands = self.waits.as_ref().is_some_and(|w| w.seen == s.nodes);
             return (turned && !stands).then_some(LOADING_MS);
         }
-        // The old page says that it is loaded; one that never was is no other page for that.
+        // A page that never was loaded is no new page for that.
         let all_along = unloaded(self.before_page) && unloaded(s.page);
         if turned || (unloaded(s.page) && !all_along) {
             return Some(LOADING_MS);
@@ -3690,15 +3509,12 @@ impl Steps {
         (self.clicked_link() && as_before()).then_some(LINK_MS)
     }
 
-    /// Whether the screen `s` is to be read again because the page that the last press opened is still loading.
-    /// Nothing is done meanwhile.
     fn waits_for_page(&mut self, t: &TurnInfo, s: &Snapshot) -> bool {
-        // Looks are turns of the task, which has only so many.
+        // Looks count against the task's turns.
         if !self.may_open_a_page(t, s) || t.index + LOADING_LOOKS >= MAX_PLANNER_TURNS {
             return false;
         }
-        // A long page is cut off however long it stands; one that was read to its end before the press may only be busy,
-        // for as long as each look shows something else.
+        // A long page is always cut off; one read whole before the press is busy only while looks differ.
         let moves = !self.theirs
             && !self.before_cut
             && self.waits.as_ref().is_none_or(|w| w.seen != s.nodes);
@@ -3710,7 +3526,7 @@ impl Steps {
         self.looks_on(s, s.taken_ms, most)
     }
 
-    /// The same for the page of an address that the planner opened (`Address`), whatever app was in front before.
+    /// For an address the planner opened, whatever app was in front.
     fn waits_for_address(&mut self, t: &TurnInfo, s: &Snapshot) -> bool {
         let page = |n: &Node| n.role == "AXWebArea" && !n.children.is_empty();
         let since = self.address.as_ref().and_then(|a| a.since);
@@ -3718,7 +3534,6 @@ impl Steps {
         since.is_some_and(|since| there && self.looks_on(s, since, LINK_MS))
     }
 
-    /// One more look, of all that there may be from `since` on for `most` ms.
     fn looks_on(&mut self, s: &Snapshot, since: u64, most: u64) -> bool {
         let wait = self.waits.get_or_insert(Wait {
             since,
@@ -3734,7 +3549,6 @@ impl Steps {
         wait.pause > 0
     }
 
-    /// How long to wait before the look at a page that loads.
     pub fn loading_pause(&self) -> Duration {
         Duration::from_millis(self.waits.as_ref().map_or(0, |w| w.pause))
     }
@@ -3783,7 +3597,7 @@ impl Steps {
         };
         self.receipt(&req.turn, looked);
         let changed = self.before != s.nodes || self.before_focus != s.focus;
-        // Only of a press of its own that went out is it known what it did.
+        // Only for an own press that went out is the effect known.
         let told = !(self.theirs || self.stopped || req.turn.halted || s.cut);
         if let Some(own) = self.own.as_ref().filter(|_| told) {
             if changed {
@@ -3802,7 +3616,7 @@ impl Steps {
             return decide("-", 0.0, Next::Planner(WAITS));
         }
         if let Some(why) = self.stops(req, muted.as_ref(), looked) {
-            // Of what is the planner's whatever is on the screen, a new look would change nothing.
+            // A new look would change nothing.
             let always = muted.as_ref().is_some_and(|m| m.words.is_none());
             if !self.keyboard || always || !self.looks_again(why, &req.turn) {
                 return decide("-", 0.0, Next::Planner(why));
@@ -3810,7 +3624,7 @@ impl Steps {
             (self.looking, self.may_look) = (Some(why), false);
             return decide("-", 0.0, Next::Look(why));
         }
-        // An app that has just come to the front may have nothing to read for a moment.
+        // An app just brought to front may have nothing to read yet.
         let empty = self.keyboard && self.arrived && s.nodes.is_empty();
         if empty && !looked && req.turn.index + 1 < MAX_PLANNER_TURNS {
             (self.looking, self.may_look) = (Some("empty"), false);
@@ -3842,14 +3656,13 @@ impl Steps {
         if !begins {
             self.owed.retain(|o| !o.is_on(s));
         }
-        // All of the screen may have been read and still be the old page: nothing is pressed there again, and that is
-        // not the end. A window without any page may be another one of the browser, unless a page is to come.
+        // A fully read screen may still be the old page: nothing is pressed there again.
         let shown = s.nodes.iter().any(|n| n.role == "AXWebArea");
         let browser = is_browser(&s.app.bundle_id);
         self.address.take_if(|a| browser && a.is_there(s));
         let page = self.waits.is_some() || self.clicked_link() || shown;
         if page && self.may_open_a_page(&req.turn, s) && self.page_loads(s).is_some() {
-            // Some pages load for ten seconds and more: after the wait there may be enough of the new one.
+            // Some pages load for 10 s or more: enough of it may be there.
             let unloaded = s.page.and_then(|p| p.loaded) == Some(false);
             let there = unloaded && self.page_came(s) && !no_page_yet(&self.before, s);
             if there && self.waits_for_page(&req.turn, s) {
@@ -3860,7 +3673,6 @@ impl Steps {
                 return decide("-", 0.0, Next::Planner("incomplete"));
             }
         }
-        // Whoever acted before, and however long it was waited for.
         let says_so = is_loading(s);
         let loads = says_so || (browser && self.address.is_some());
         let not_yet = if loads && !says_so {
@@ -3878,7 +3690,7 @@ impl Steps {
             return decide("-", 0.0, why.map_or(Next::Done, Next::Planner));
         }
         let (app, nodes);
-        // All commands of the menu bar, for the letters that are left.
+        // Menu commands fill the letters left.
         let mut bar = Vec::new();
         let (offer, mut keyboard) = if self.keyboard {
             app = app_name(&s.app);
@@ -3887,7 +3699,7 @@ impl Steps {
             let read = || {
                 let mut menu = menu?;
                 let mut all = read_menu(Some(&mut menu), s.app.pid, fresh);
-                // An app that has just come up may answer a moment later.
+                // A just launched app may answer a moment later.
                 if all.is_none() && !*no_menu && pause(cancel, THEN_PAUSE) {
                     all = read_menu(Some(&mut menu), s.app.pid, true);
                 }
@@ -3911,8 +3723,7 @@ impl Steps {
             filled += by_path(&mut keyboard, bar, ask, left - filled);
         }
         let shown = lettered(&offer, &keyboard);
-        // The words that keep the request from the model, but for those that a step was called by: only what has all
-        // of them on its name may be the next step.
+        // Open muted words: only a name with all of them may be next.
         let did: Vec<String> = self.told_steps().flat_map(|d| words(d)).collect();
         let open_words = muted.as_ref().and_then(|m| {
             let mut open = m.words.clone()?;
@@ -3940,9 +3751,8 @@ impl Steps {
                 return decide("-", 0.0, Next::Planner(why));
             }
         }
-        // What it could answer where something may be missing would be the planner's anyway (below). With room for one
-        // more control the question would be another one with what was not read. For a pick a full question is taken to
-        // be the same, not for a done: an unread control that the request names could get a letter in it.
+        // With a free letter, unread controls would change the question. A full one is taken to be the same for a
+        // pick, not for a done: an unread control the request names could get a letter.
         let unfilled = shown + keyboard.len() - filled;
         let full = !self.led && !self.did.is_empty() && unfilled == IDS.len();
         let plain = |c: &Shown| plainly_there(c, ask, &known, did.is_empty(), s);
@@ -3950,7 +3760,6 @@ impl Steps {
         if self.keyboard && short && !full && !offer[..shown].iter().any(plain) {
             return decide("-", 0.0, Next::Planner("incomplete"));
         }
-        // Read once for both questions about the step.
         let text = (s.focus.filter(|_| !s.secure_focus))
             .and_then(|id| s.nodes.get(id.0 as usize))
             .filter(|n| FIELDS.contains(&n.role.as_str()) && may_be_told(&offer[..shown]));
@@ -3978,8 +3787,7 @@ impl Steps {
             return decide("-", 0.0, Next::Planner("no answer"));
         };
         let (pick, p) = (answer.pick, answer.p);
-        // The second answer to a pick that the request does not name; `None`: there is no need for one, or no other
-        // order.
+        // Second answer for a pick the request does not name.
         let order = other_order(&offer[..shown], keyboard.len());
         let ask_again = |i: usize, hand: &mut FastHand| {
             if !(ASK_TWICE && self.keyboard) || is_named(ask, &name_of(i)) {
@@ -4013,12 +3821,11 @@ impl Steps {
             Pick::Done => "1",
             Pick::Planner => "0",
         };
-        // While text may need a Return, or something that is open an answer, nothing is over.
+        // Not over while text may need a Return or something open an answer.
         let ends = self.closed
             && !self.text_waits(s)
             && !s.nodes.iter().any(|n| is_dialog(n) || n.role == "AXMenu");
-        // A button and a command of one name are two ways to the same thing: the model shares its answer out between
-        // them, and is as sure of it as of both together.
+        // The model splits its certainty between a button and a command of one name.
         let both = match pick {
             Pick::Control(i) if self.keyboard && !s.cut && !s.view_cut => {
                 same_thing(s, i, shown, &offer, &keyboard)
@@ -4047,8 +3854,7 @@ impl Steps {
             {
                 Next::Planner(not_yet)
             }
-            // While a page loads only a control that is on it, and that the request names, or what was asked of the
-            // browser itself.
+            // While a page loads only a named control on it, or what was asked of the browser.
             Pick::Done if loads => Next::Planner(not_yet),
             Pick::Control(i)
                 if loads
@@ -4070,11 +3876,10 @@ impl Steps {
             {
                 Next::Planner("not replaced")
             }
-            // Its own step did not go out, or what the planner did does not show.
             Pick::Done if self.stopped => Next::Planner("halted"),
             Pick::Done if self.theirs && self.before == s.nodes => Next::Planner("unchanged"),
             Pick::Done if self.did.is_empty() => Next::Planner("nothing done"),
-            // A field that was not read would stand before all the others. But of several things some may be below.
+            // An unread field would stand before the others, but of several things some may be below.
             Pick::Done
                 if s.cut
                     && (unread(s)
@@ -4093,7 +3898,7 @@ impl Steps {
                 Next::Planner("no result")
             }
             Pick::Done if self.keyboard && self.lost_by_return(s) => Next::Planner("not shown"),
-            // Copy and Save show nothing; a click that did not is no step.
+            // Copy and Save show nothing; a click that did nothing is no step.
             Pick::Done if self.doubt && self.may_be_stuck(s, true) && self.clicked() => {
                 Next::Planner("unverified")
             }
@@ -4106,8 +3911,7 @@ impl Steps {
                 }
                 _ => self.over(app, ask, &offer, s),
             },
-            // What was not read may be the control that is meant, or the button that Return presses: only one that the
-            // request names is clicked, and one out of view may have others beside it that fit as well.
+            // The meant control may be unread: only a named one is clicked.
             Pick::Control(i)
                 if s.cut
                     && !(i < shown && plain(&offer[i]))
@@ -4159,7 +3963,7 @@ impl Steps {
             }
         };
         let next = match next {
-            // The receipt of a press may only say that it went out, and a change may take a moment.
+            // A press receipt may only say it went out, and a change may take a moment.
             Next::Done if self.keyboard && self.shows_nothing(s) => {
                 if self.may_look && !looked {
                     (self.looking, self.may_look) = (Some("unchanged"), false);
@@ -4204,12 +4008,10 @@ impl Steps {
         }
     }
 
-    /// The steps that have words and did something, as far as anyone knows.
     fn told_steps(&self) -> impl Iterator<Item = &String> {
         self.did.iter().filter(|d| took(d))
     }
 
-    /// The field that the last step typed into shows something else than what was typed.
     fn mistyped(&self, s: &Snapshot, t: &TurnInfo) -> bool {
         let Some(meant) = &self.meant else {
             return false;
@@ -4231,8 +4033,7 @@ impl Steps {
         value.is_some_and(|v| meant.differs(v))
     }
 
-    /// The model's last click did nothing, and one more look will not show anything either: a press that may be made
-    /// again without harm and whose work shows at once.
+    /// A harmless press whose work shows at once did nothing.
     fn no_effect(&self, s: &Snapshot, t: &TurnInfo) -> bool {
         let Some(((role, name), last)) = self.used.last().zip(self.did.last()) else {
             return false;
@@ -4240,7 +4041,7 @@ impl Steps {
         let click = *last == format!("clicked {role} \"{}\"", cut(name, 40));
         let silent = words(name).iter().any(|w| SILENT.contains(&w.as_str()))
             || name.eq_ignore_ascii_case("get mail");
-        // The snapshot has one window: that it is as before says nothing against a press that was seen to work.
+        // The snapshot has only one window.
         self.effects
             && self.doubt
             && click
@@ -4255,9 +4056,7 @@ impl Steps {
             && harmless(name)
     }
 
-    /// The model's own last step changed nothing on the screen, although it is one whose work shows. That a click only
-    /// moved the cursor counts where it now stands in a field. After Return the results of a search may have been there
-    /// before (`found_by_typing`); that its field still shows it is known then (`lost_by_return`).
+    /// The own last step changed nothing although its work shows. Results may predate Return (`found_by_typing`).
     fn shows_nothing(&self, s: &Snapshot) -> bool {
         let Some(last) = self.did.last().filter(|_| !self.theirs) else {
             return false;
@@ -4267,25 +4066,24 @@ impl Steps {
             .and_then(|f| s.nodes.get(f.0 as usize))
             .is_some_and(|n| FIELDS.contains(&n.role.as_str()));
         let cursor = self.before_focus != s.focus && (in_field || !self.clicked());
-        // "Save\u{2026}" asks for something first.
+        // "Save..." asks for something first.
         let asks = last.contains('\u{2026}') || last.contains("...");
         let unseen = last.starts_with("used ")
             && !asks
             && words(last).iter().any(|w| UNSEEN.contains(&w.as_str()));
         let found = last == PRESSED_RETURN && self.found_by_typing;
-        // A page that was loaded again is as it was: that it went away was seen, or it is another document.
+        // A reloaded page looks the same.
         let again = (self.waits.is_some() && !self.clicked_link()) || self.other_document(s);
         self.before == s.nodes && !(cursor || unseen || found || again)
     }
 
-    /// Something else on the screen than the field that was typed into, and what is in it, is another than before.
     fn changed_beside_field(&self, s: &Snapshot) -> bool {
         let beside = |nodes| self.typed_in.as_ref().and_then(|p| p.beside(nodes));
         let screens = beside(&self.before).zip(beside(&s.nodes));
         screens.is_some_and(|(before, now)| before != now)
     }
 
-    /// The control with this `role`, or a command, of this `name` is what the last step pressed in vain.
+    /// `role: None` is a command.
     fn failed_just_now(&self, role: Option<&str>, name: &str) -> bool {
         let failed = self.did.last().is_some_and(|d| d.ends_with(NO_EFFECT));
         failed
@@ -4295,8 +4093,7 @@ impl Steps {
                 .is_some_and(|(r, n)| role.is_none_or(|role| role == r) && n == name)
     }
 
-    /// The last step presses `c` again, as a digit of a number or "Next" does: allowed where the model's press of it
-    /// before did something.
+    /// Pressing `c` again is allowed where the model's earlier press did something.
     fn may_repeat(&self, s: &Snapshot, offer: &[Shown], c: &Shown) -> bool {
         let Some((last, before)) = self.did.split_last() else {
             return false;
@@ -4311,9 +4108,8 @@ impl Steps {
             && self.moved.contains(last)
     }
 
-    /// The last step presses `c` again, which is not made for it, and the request does not ask for it more than once:
-    /// every "Add to Cart" is one more, however the screen changes. A row or a menu that is gone to again adds nothing,
-    /// but on a web page anything may be a button.
+    /// Every "Add to Cart" is one more, however the screen changes. Rows and menus add nothing, but on a web page
+    /// anything may be a button.
     fn presses_too_often(&self, ask: &str, s: &Snapshot, offer: &[Shown], c: &Shown) -> bool {
         let acts = ["AXButton", "AXLink"].contains(&c.control.role) || in_page(s, c.control.node);
         acts && !c.is_field()
@@ -4322,7 +4118,7 @@ impl Steps {
             && !asks_again(ask, &c.name())
     }
 
-    /// Whether `text` may have been typed already, by a step that has no words. It may stand out of view by now.
+    /// Typed by a step without words, maybe out of view by now.
     fn may_be_there(&self, text: &str, s: &Snapshot) -> bool {
         let text = text.to_lowercase();
         let same = |w: &String| {
@@ -4333,18 +4129,16 @@ impl Steps {
             && (s.cut || self.wrote.iter().any(same) || Owed::Text(text.clone()).is_on(s))
     }
 
-    /// The last step was made before in this task, by the planner or before it had to help.
     fn repeats(&self) -> bool {
         matches!(self.did.as_slice(), [before @ .., last] if before.contains(last))
     }
 
-    /// The last step is the click that was made just before. What it did may be out of view.
+    /// What the first click did may be out of view.
     fn clicks_again(&self) -> bool {
         self.clicked() && matches!(self.did.as_slice(), [.., a, b] if a == b)
     }
 
-    /// The last step pressed a digit or a sign of a sum, and nothing shows what it makes before "Equals"; or one of
-    /// its numbers was not pressed as often as it has it: that there is a key "7" does not show a 7.
+    /// Before "Equals" nothing shows the sum, and a key "7" on screen does not show a 7 was pressed.
     fn in_a_sum(&self, ask: &str) -> bool {
         let last = self
             .did
@@ -4372,8 +4166,7 @@ impl Steps {
         self.did.last().is_some_and(|d| d.starts_with("clicked "))
     }
 
-    /// Why it is not done, although the model says so. One that knows commands is believed, but for what a program can
-    /// see better: a number or a quoted text that was never typed, clicked or shown.
+    /// A model with commands is believed, except for a number or quoted text never typed, clicked or shown.
     fn undone(
         &self,
         app: &str,
@@ -4396,9 +4189,7 @@ impl Steps {
         self.owed.iter().any(missing).then_some("missing")
     }
 
-    /// The text written last, in whatever turn, may still need a Return: it stands in a field for searches or addresses
-    /// and had none; in a box for messages, where a line break after it sent nothing; or, not on a page, as the name of
-    /// a file or in a cell without a Return that led out of there, or in any field of one line that has the cursor.
+    /// The last text may still need a Return (search, address, message, file name, cell, one-line field).
     fn text_waits(&self, s: &Snapshot) -> bool {
         let Some(text) = self.wrote.last() else {
             return false;
@@ -4406,7 +4197,7 @@ impl Steps {
         let after = self.did.iter().rev();
         let mut after = after.take_while(|d| !d.starts_with("typed ") && *d != GAP);
         let returned = after.any(|d| d == PRESSED_RETURN || d.ends_with(" (return)"));
-        // An editor writes other quotes, spaces and dashes than were typed.
+        // Editors change quotes, spaces and dashes.
         let plain = |s: &str| normalize(s).replace(' ', "");
         let text = plain(text);
         let holds = |n: &&Node| n.value.as_deref().is_some_and(|v| plain(v).contains(&text));
@@ -4442,10 +4233,8 @@ impl Steps {
         there.any(waits)
     }
 
-    /// The last steps typed a search and sent it with Return, and its field does not show the text: Return cleared it or
-    /// made something else of it (Font Book held only U+FFFC), and nobody has seen whether the search is there. That
-    /// another field has the words says nothing, but where the field is gone, as on a page of results, or is an address
-    /// bar that now holds the address of one.
+    /// Return cleared or changed a typed search (Font Book held only U+FFFC). A field that is gone or an address
+    /// bar holding a results URL is fine.
     fn lost_by_return(&self, s: &Snapshot) -> bool {
         let sent = matches!(self.did.as_slice(), [.., typed, key]
             if typed.starts_with("typed ") && key == PRESSED_RETURN);
@@ -4453,7 +4242,7 @@ impl Steps {
             return false;
         };
         let text = clean(text).to_lowercase();
-        // After the planner's own steps a value that could not be read says nothing.
+        // After planner steps an unreadable value says nothing.
         let shows = |n: &Node| match n.value.as_deref() {
             Some(v) => clean(v).to_lowercase().contains(&text),
             None => self.led,
@@ -4467,10 +4256,8 @@ impl Steps {
         !fields.any(|n| FIELDS.contains(&n.role.as_str()) && shows(n))
     }
 
-    /// A later part of the request that opens or picks something (`PICKS`) has a word of its own that neither a step,
-    /// nor the app's name, a heading, the window's title or what stands in a field has: "open the tomato one" after a
-    /// search for soup. Asked of every part, a perfect model would lose 9 of its 67 % of whole tasks. The
-    /// first part is mostly what is open already: "Open notes.txt, add ...".
+    /// A later picking part has a word nothing on screen or done has ("open the tomato one"). Checking every part
+    /// would cost a perfect model 9 of its 67 % of whole tasks; the first is mostly open already.
     fn part_open(&self, app: &str, ask: &str, s: &Snapshot) -> bool {
         let typed = stems(&self.wrote.join(" "));
         let about = |part: &str| -> Vec<String> {
@@ -4484,8 +4271,7 @@ impl Steps {
             let told = telling(&words, &[]).into_iter();
             let told = told.filter(|i| !["only", "just"].contains(&words[*i].as_str()));
             let about: Vec<String> = told.flat_map(|i| stems(&words[i])).collect();
-            // "show only Preview" filters: once its words were typed, there is nothing else to see. A common word, as
-            // in "only the program Preview", need not have been.
+            // "show only Preview" filters: once typed, there is nothing else to see.
             let rest: Vec<_> = about.iter().filter(|w| !typed.contains(*w)).collect();
             let was_typed = rest.len() < about.len() && rest.iter().all(|w| everyday(w));
             if first.is_some_and(|w| w == "show") && only && was_typed {
@@ -4501,7 +4287,7 @@ impl Steps {
         let parts: Vec<_> = parts.into_iter().skip(1).map(about).collect();
         let mut seen = stems(app);
         for step in self.told_steps() {
-            // A text that was typed is what was asked for, not what came of it.
+            // Typed text is what was asked, not what came of it.
             let typed = step
                 .strip_prefix("typed ")
                 .and_then(|t| t.rsplit_once(" into "));
@@ -4528,7 +4314,7 @@ impl Steps {
                 shows.extend(stems(value));
             }
         }
-        // Titles and addresses say again what was typed, until a click leads on from there.
+        // Titles and addresses echo the typed text until a click leads on.
         let mut since = self
             .did
             .iter()
@@ -4542,8 +4328,7 @@ impl Steps {
         parts.iter().any(unseen)
     }
 
-    /// The last step was a click on an icon, which selects it and no more, and the last thing asked for is another
-    /// one: to open, move or rename it.
+    /// An icon click only selects, but the request wants it opened, moved or renamed.
     fn only_selected(&self, ask: &str, s: &Snapshot) -> bool {
         let last = self.did.last();
         let icon = |n: &&Node| {
@@ -4565,10 +4350,9 @@ impl Steps {
         !verb.is_some_and(|v| SELECTS.contains(&v.as_str()))
     }
 
-    /// The model says that everything is done. A search that was typed into a search field, as the last step, is
-    /// first sent with Return.
+    /// A search typed as the last step is sent with Return first.
     fn over(&mut self, app: &str, ask: &str, offer: &[Shown], s: &Snapshot) -> Next {
-        // The planner may have pressed Return after its text.
+        // The planner may have pressed Return already.
         let typed = self.did.last().is_some_and(|d| d.starts_with("typed "));
         let text = self.text.as_deref().filter(|_| typed);
         let Some(why) = unsent(ask, text) else {
@@ -4583,7 +4367,7 @@ impl Steps {
         if self.keyboard && (is_message_app(&s.app) || hides_a_button(s)) {
             return Next::Planner(why);
         }
-        // The key goes to the field with the cursor: it must be that one, and hold that text.
+        // Return goes to the focused field: it must be that one and hold that text.
         let field = offer.iter().find(|c| {
             let it = (c.control.role.to_string(), c.name());
             c.focused && c.is_search() && self.used.last() == Some(&it) && c.value() == clean(text)
@@ -4592,7 +4376,7 @@ impl Steps {
         did.push(PRESSED_RETURN.to_string());
         match field {
             Some(c) if did.len() <= self.most() && self.undone(app, ask, &did, offer).is_none() => {
-                // With commands the model has seen such steps, and says itself that it is done.
+                // A model with commands says itself that it is done.
                 (self.did, self.returned) = (did, !self.keyboard);
                 self.text.take_if(|_| self.keyboard);
                 let key = KeyCombo {
@@ -4605,7 +4389,7 @@ impl Steps {
         }
     }
 
-    /// The shortcut of `c`, or why it is not pressed. It goes to what has the cursor.
+    /// A shortcut goes to what has the cursor.
     fn press(
         &mut self,
         ask: &str,
@@ -4632,7 +4416,7 @@ impl Steps {
             return Err("deed");
         }
         let key = combo(&c.shortcut).ok_or("key")?;
-        // The button it presses may be the one that was not read.
+        // Return or space may press a button that was not read.
         if hides_a_button(s) && ["return", "space"].contains(&key.key.as_str()) {
             return Err("incomplete");
         }
@@ -4641,7 +4425,6 @@ impl Steps {
         Ok(Next::Do(at, Cmd::Key(key)))
     }
 
-    /// The step on `c`, or why it is not made.
     fn step(
         &mut self,
         ask: &str,
@@ -4660,8 +4443,7 @@ impl Steps {
         if !self.keyboard && self.used.contains(&used) {
             return Err("again");
         }
-        // Two of one name, the second perhaps beyond the letters: which one is meant is not in the question. With
-        // commands the roles tell them apart: a cell of a spreadsheet and its Name Box have one name.
+        // Twins cannot be told apart by name; with commands the role does (a cell and its Name Box).
         let twin = |o: &&Shown| {
             cut(&o.name(), SEEN) == cut(&name, SEEN)
                 && !(self.keyboard && o.control.role != c.control.role)
@@ -4672,14 +4454,13 @@ impl Steps {
         if self.keyboard && is_calculator(offer) && is_wrong_key(ask, &name, self.told_steps()) {
             return Err("key");
         }
-        // The other one may be what was not read. A click into a field does no harm, only the text has to go right.
+        // The twin may be unread. Clicking into a field is harmless.
         let did = self.told_steps().map(String::as_str);
         let mut known: Vec<String> = did.chain([app_name(&s.app)]).flat_map(words).collect();
         if s.cut && !c.is_field() && tells_apart(ask, &name, &known, false) {
             return Err("incomplete");
         }
-        // A letter does not say whether a field is to be clicked or typed into. In the training a field that holds
-        // something was clicked first, and typed into once it had the cursor.
+        // As in training: a field with content is clicked first, typed into once focused.
         let clicked = self.keyboard && !c.focused && !c.value().is_empty();
         let (cmd, text) = if c.is_field() && !clicked {
             if !self.keyboard && !c.value().is_empty() {
@@ -4702,7 +4483,7 @@ impl Steps {
             }
             let node = &s.nodes[c.control.node.id.0 as usize];
             let (role, held) = (c.control.role, node.value.as_deref().unwrap_or_default());
-            // Where in a text of more lines the cursor stands is not known.
+            // The cursor position in multi-line text is unknown.
             let rest = ask.to_lowercase().replace(&text.to_lowercase(), " ");
             if self.keyboard
                 && role == "AXTextArea"
@@ -4717,7 +4498,7 @@ impl Steps {
                 && c.name().to_lowercase().contains("address");
             let completes = c.is_search() || address;
             let adds = says(ask, &WHERE_IN_IT) || says(ask, &MORE);
-            // Only a number, a search and an address are sure to be in the way. In Finder a field is a file's name.
+            // Only number, search and address content is surely in the way; a Finder field is a file name.
             let one_line = !held.contains('\n') && !text.contains('\n');
             let rename = s.app.bundle_id == "com.apple.finder" && !c.is_search();
             let replaces = self.keyboard

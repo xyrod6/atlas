@@ -1,11 +1,9 @@
-//! The words of a turn's outcome: receipt-note parsing, refusal codes and their plain lines for the user,
-//! and the history lines the replan carries. Codes only reach the log; no spoken or screen text does.
+//! The words of a turn's outcome: receipt notes, refusal lines, replan history.
+//! Privacy: only codes reach the log, never spoken or screen text.
 
 use super::*;
 
-/// What the user reads when a refusal or a receipt reason code ends something THEY asked for.
-/// `None`: nothing is said (the user did it themselves, or there is nothing they can do about it).
-/// Config and file names never appear here: they go to the log.
+/// `None`: nothing is said. Config and file names never appear here: they go to the log.
 pub(super) fn plain_refusal(code: &str) -> Option<&'static str> {
     Some(match code {
         "no_target_app" => "I'm not sure which app to use. Click the one you want, then ask again.",
@@ -41,7 +39,6 @@ pub(super) fn block_code(r: BlockReason) -> &'static str {
     }
 }
 
-/// Why a delivery that sent nothing was refused, for the receipt.
 pub(super) fn delivery_reason(d: Delivery) -> String {
     use super::super::action::{AxErr, RefuseReason};
     match d {
@@ -74,12 +71,10 @@ pub(super) fn delivery_reason(d: Delivery) -> String {
     .to_string()
 }
 
-/// What `refuse` writes as the command of a line refused before it was described.
 pub(super) const UNDESCRIBED_COMMAND: &str = "a command";
 
-/// The command of each receipt note (`<what> -> <disposition>`): the text before the last arrow. Notes
-/// without an arrow (a skipped command, a refused done) name no command, and neither does the
-/// placeholder of an undescribed one (two different commands must never look alike).
+/// The text before the last arrow of each note (`<what> -> <disposition>`). The placeholder does not count:
+/// two different commands must never look alike.
 pub(super) fn commands_of(notes: &[String]) -> Vec<String> {
     notes
         .iter()
@@ -89,18 +84,14 @@ pub(super) fn commands_of(notes: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// How the grammar resolved an utterance, once each: `local`, `planner`, `not_understood` or `ambiguous`.
-/// No text: the words of the user never reach the log.
+/// Privacy: the outcome only, never the user's words.
 pub(super) fn log_resolved(outcome: &str) {
     crate::atlas::logfile::line(&format!("[atlas] resolved {outcome}"));
 }
 
-/// What the user hears when the loop guard accepts a done that no receipt verified.
 pub(super) const DONE_UNVERIFIED: &str = "Done, I think — please check.";
 
-/// Whether the commands of the turn failed only by being unverified: at least one receipt, every one of
-/// them `delivered_verified` or `delivered_unverified`, and no note of another kind (a skipped command,
-/// a refusal). A single `not_delivered` is a real failure.
+/// A single `not_delivered`, a skip or a refusal is a real failure.
 pub(super) fn only_unverified(notes: &[String]) -> bool {
     let mut any = false;
     for n in notes {
@@ -116,8 +107,7 @@ pub(super) fn only_unverified(notes: &[String]) -> bool {
     any
 }
 
-/// The disposition code of the first command whose receipt was not `delivered_verified`
-/// (`not_delivered/<reason>` for a refusal); `no_receipt` when no note says. Codes only, for the log.
+/// Codes only, for the log.
 pub(super) fn first_unverified_code(notes: &[String]) -> String {
     notes
         .iter()
@@ -138,10 +128,8 @@ pub(super) fn first_unverified_code(notes: &[String]) -> String {
         .unwrap_or_else(|| "no_receipt".to_string())
 }
 
-/// Longest list of commands in `look_again_note`, in characters.
 const DID_MAX: usize = 200;
 
-/// The question after a `done` right behind commands that went out but do not prove what they did.
 pub(super) fn look_again_note(notes: &[String]) -> String {
     let did: String = commands_of(notes)
         .join("; ")
@@ -153,22 +141,17 @@ pub(super) fn look_again_note(notes: &[String]) -> String {
     )
 }
 
-/// What the planner is told after a press that changed nothing.
 pub(super) const DEAD_PRESS: &str = "that press went out and nothing changed on the screen: the control does not work for you, do not press it again. If the request is complete write done; else do it another way, first of all the menu bar (menu \"A\" > \"B\")";
 
-/// What the planner is told when it only waited after such a `done`. While a page loads, the picture may still be that of
-/// the page before (Safari).
+/// While a page loads, Safari's picture may still be that of the page before.
 pub(super) const STANDS_STILL: &str = "you waited and nothing on the screen has changed, so waiting longer will not help. While a page loads the screenshot may be older than the element list: go by the list. If the request is complete write done alone; else do what is missing";
 
-/// What the planner is told while an app that it did not bring is in front. `own` is the one the task works in.
 pub(super) fn other_app_note(front: &str, own: &str) -> String {
     let (front, own) = (clip(front), clip(own));
     format!("{front} came to the front by itself, you were working in {own}. Nothing is pressed or typed in {front} until you write open \"{front}\", only if the request is about it. Else write open \"{own}\" to go on; if the request is complete write done alone")
 }
 
-/// The note for a `done` that was not taken: the first command whose receipt was not
-/// `delivered_verified`, and why that is not enough. The wording asks the planner to look at the
-/// screenshot and, if the request is complete, write `done` alone; repeating the command would loop.
+/// Tells the planner not to repeat the command: that would loop.
 pub(super) fn done_not_taken_note(notes: &[String]) -> String {
     let unverified = notes.iter().find_map(|n| {
         let (what, how) = n.rsplit_once(" -> ")?;
@@ -187,22 +170,18 @@ pub(super) fn done_not_taken_note(notes: &[String]) -> String {
     )
 }
 
-/// The reason in a `not_delivered (<reason>)` disposition; empty when there is none.
 fn reason_of(how: &str) -> &str {
     how.split_once('(')
         .and_then(|(_, r)| r.strip_suffix(')'))
         .unwrap_or("no reason given")
 }
 
-/// The longest history line (characters), and how many earlier turns the replan keeps.
 const HISTORY_LINE_MAX: usize = 160;
 pub(super) const MAX_HISTORY: usize = 30;
 
-/// The note of a line that did not run because one before it failed.
 pub(super) const SKIPPED: &str = "a later command was skipped because an earlier one failed";
 
-/// The notes as the planner reads them, runs of `SKIPPED` as one line too: a run of equal key presses (`key down x8`) is one line, so it does
-/// not push the others out of the section.
+/// A run of equal key presses or skips is one line, so it does not push the others out of the section.
 pub(super) fn collapse(notes: &[String]) -> Vec<String> {
     notes
         .chunk_by(|a, b| a == b && (a.starts_with("Press the key ") || a == SKIPPED))
@@ -213,8 +192,7 @@ pub(super) fn collapse(notes: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// `turn k: <the turn's commands and how they ended>`, at most `HISTORY_LINE_MAX` characters. Commands
-/// as the planner wrote them already travel to the planner; no screen text is in a note.
+/// Privacy: no screen text is in a note.
 pub(super) fn history_line(turn: u32, notes: &[String]) -> String {
     let body = if notes.is_empty() {
         "no commands".to_string()

@@ -1,7 +1,4 @@
-// The runtime core, driven as a pure state machine. Rules and decisions: the
-// contract at the top of `runtime.rs`. Nothing here sleeps or starts a thread: the clock is the
-// `now` argument of `step`, the desktop is `FakeDesktop` (snapshots), the planner is `FakePlanner`,
-// and each `Perform` effect is answered by feeding a `Delivered` input back, like the executor will.
+// The runtime core as a pure state machine: nothing here sleeps or starts a thread, the clock is the `now` of `step`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -29,19 +26,13 @@ mod names;
 mod off_limits;
 mod trigger;
 
-// ---------------------------------------------------------------------------
-// Harness
-// ---------------------------------------------------------------------------
-
 fn allowing(bundle: &str) -> AppPolicy {
     let mut p = AppPolicy::default();
     p.allow(bundle);
     p
 }
 
-/// What the input tap does for the runtime: the `Takeover` machine runs there,
-/// fed raw input; it publishes the shared `TakeoverCell` and sends only the rare `Signal`
-/// transitions. The runtime sees nothing of a user input that causes no transition.
+/// The runtime sees nothing of a user input that causes no transition in the tap's `Takeover` machine.
 struct Sim {
     rt: Runtime,
     epoch: Arc<EpochCell>,
@@ -51,15 +42,11 @@ struct Sim {
     now: u64,
     desk: FakeDesktop,
     planner: FakePlanner,
-    /// The snapshot most recently handed to the runtime.
     last_snapshot: Option<Snapshot>,
-    /// The `req` of the newest `TakeSnapshot` the runtime asked for (0 before any): what `snap()`
-    /// answers, as the executor echoes it.
     last_req: u64,
 }
 
 impl Sim {
-    /// Mail is in front and allowed by the policy.
     fn new() -> Sim {
         Sim::with_policy(allowing(MAIL_BUNDLE))
     }
@@ -70,7 +57,6 @@ impl Sim {
         s
     }
 
-    /// No frontmost app known yet.
     fn bare(policy: AppPolicy) -> Sim {
         let epoch = Arc::new(EpochCell::default());
         let kill = Arc::new(AtomicBool::new(false));
@@ -98,7 +84,6 @@ impl Sim {
         }
     }
 
-    /// Publish what the tap's state machine says and deliver the transition, as the slice loop does.
     fn publish(&mut self, sig: Option<Signal>) -> Vec<Effect> {
         let Some(sig) = sig else { return vec![] };
         let now = self.now;
@@ -110,25 +95,21 @@ impl Sim {
         self.step(Input::Takeover(sig))
     }
 
-    /// A raw user input reaches the tap. The runtime only hears about a transition.
     fn user(&mut self, i: UserInput) -> Vec<Effect> {
         let sig = self.tap.on_input(i, self.now);
         self.publish(sig)
     }
 
-    /// The slice loop ticks the machine: a resume after 1.5 s of quiet.
     fn tap_tick(&mut self) -> Vec<Effect> {
         let sig = self.tap.tick(self.now);
         self.publish(sig)
     }
 
-    /// Secure Event Input switches on or off.
     fn blind(&mut self, on: bool) -> Vec<Effect> {
         self.cell.set_keyboard_blind(on);
         self.step(Input::KeyboardBlind(on))
     }
 
-    /// Re-arm after a kill: the machine in the tap and the runtime.
     fn reset(&mut self) -> Vec<Effect> {
         self.tap.reset();
         self.step(Input::Reset)
@@ -151,21 +132,17 @@ impl Sim {
         fx
     }
 
-    /// An already-resolved action as a producer (the planner, a `desk_*` tool) hands it over: the
-    /// target node and the anchor come from the producer's own view of the screen (`view`), which may
-    /// be older than what the desktop shows now. `epoch` is the epoch the producer works in.
+    /// `view` is the producer's own look at the screen and may be older than what the desktop shows now.
     fn action_in(&mut self, view: &Snapshot, a: ResolvedAction, epoch: Epoch) -> Vec<Effect> {
         self.step(action_input(view, a, epoch))
     }
 
-    /// `action_in` with the producer looking at the desktop right now, in the current epoch.
     fn do_action(&mut self, a: ResolvedAction) -> Vec<Effect> {
         let view = self.desk.snapshot(self.now);
         let epoch = self.epoch.current();
         self.action_in(&view, a, epoch)
     }
 
-    /// The planner of the newest `StartPlanner` reports that it ended.
     fn planner_done(&mut self) -> Vec<Effect> {
         let epoch = self
             .planner
@@ -176,7 +153,6 @@ impl Sim {
         self.step(Input::PlannerDone { epoch })
     }
 
-    /// Answer the snapshot request `req` (whichever it is) with the desktop as it is now.
     fn snap_for(&mut self, req: u64) -> Vec<Effect> {
         let s = self.desk.snapshot(self.now);
         self.last_snapshot = Some(s.clone());
@@ -191,7 +167,6 @@ impl Sim {
         self.step(Input::Text(t.to_string()))
     }
 
-    /// Answer a `TakeSnapshot` with the desktop as it is now.
     fn snap(&mut self) -> Vec<Effect> {
         let at = self.now;
         self.snap_taken_at(at)
@@ -221,7 +196,6 @@ impl Sim {
         })
     }
 
-    /// Text -> snapshot -> the single Perform it must produce.
     fn run_to_perform(&mut self, t: &str) -> u64 {
         self.text(t);
         let fx = self.snap();
@@ -234,7 +208,6 @@ impl Sim {
         p[0].id
     }
 
-    /// Text -> snapshot -> the single confirmation it must ask.
     fn run_to_ask(&mut self, t: &str) -> ConfirmRequest {
         self.text(t);
         let fx = self.snap();
@@ -248,8 +221,7 @@ impl Sim {
     }
 }
 
-/// The `Input::Action` a producer builds from its view of the screen. A target that is not in the
-/// view (a bogus node id) has no anchor.
+/// A target that is not in the view (a bogus node id) has no anchor.
 fn action_input(view: &Snapshot, a: ResolvedAction, epoch: Epoch) -> Input {
     let anchor = a
         .target
@@ -293,7 +265,6 @@ fn performs(fx: &[Effect]) -> Vec<Perf<'_>> {
         .collect()
 }
 
-/// The `req` of the one `TakeSnapshot` in this batch.
 fn the_req(fx: &[Effect]) -> u64 {
     let r: Vec<u64> = fx
         .iter()
@@ -410,7 +381,6 @@ fn receipts(fx: &[Effect]) -> Vec<Rcpt> {
         .collect()
 }
 
-/// The one receipt of this batch, which must be `NotDelivered` with the given reason.
 fn one_not_delivered(fx: &[Effect], reason: &str) {
     let r = receipts(fx);
     assert_eq!(r.len(), 1, "expected one receipt, got {fx:?}");
@@ -418,8 +388,7 @@ fn one_not_delivered(fx: &[Effect], reason: &str) {
     assert_eq!(r[0].reason.as_deref(), Some(reason), "{fx:?}");
 }
 
-/// The late delivery of a voided Perform: exactly one receipt for `id` with reason
-/// "interrupted", and nothing that touches the desktop (never a retry).
+/// The late delivery of a voided Perform: never a retry.
 fn assert_interrupted(fx: &[Effect], id: u64) -> Rcpt {
     let r = receipts(fx);
     assert_eq!(
@@ -473,7 +442,6 @@ fn transcripts(fx: &[Effect]) -> Vec<(Option<u64>, String, TranscriptStage)> {
         .collect()
 }
 
-/// Nothing that touches the desktop, the planner or the user's attention.
 fn assert_no_actions(fx: &[Effect]) {
     for e in fx {
         assert!(
@@ -558,7 +526,6 @@ fn combo(key: &str, cmd: bool) -> KeyCombo {
     }
 }
 
-// Aliases only (clippy::type_complexity); no behaviour.
 type AskCase<'a> = (&'a str, Box<dyn Fn() -> (Sim, ConfirmRequest)>);
 type KeyCase<'a> = (
     Option<&'a str>,
@@ -567,10 +534,6 @@ type KeyCase<'a> = (
     Option<&'a str>,
     Option<&'a str>,
 );
-
-// ---------------------------------------------------------------------------
-// 1. The happy path: utterance -> snapshot -> resolve -> classify -> perform -> receipt
-// ---------------------------------------------------------------------------
 
 /// The executor performs before it goes on to the next effect, so an `acting` behind the perform would be seen only
 /// once the click is over.
@@ -700,8 +663,7 @@ fn the_receipt_follows_the_disposition_table() {
 
 #[test]
 fn a_secure_input_refusal_reads_secure_input_not_user_active() {
-    // Secure Event Input is not the user taking over; the receipt (what the person and the
-    // planner read) names it, and a real user takeover keeps its own code.
+    // Secure Event Input is not the user taking over, and the receipt names it.
     for (d, want) in [
         (Delivery::Refused(RefuseReason::SecureInput), "secure_input"),
         (
@@ -777,10 +739,6 @@ fn each_command_gets_a_larger_epoch_and_a_new_action_id() {
     assert_eq!(p[0].epoch, s.epoch.current());
 }
 
-// ---------------------------------------------------------------------------
-// 2. Voice: prefetch, freshness of the prefetched snapshot
-// ---------------------------------------------------------------------------
-
 #[test]
 fn speech_start_without_a_known_app_listens_and_prefetches_nothing() {
     let mut s = Sim::bare(allowing(MAIL_BUNDLE));
@@ -806,7 +764,6 @@ fn a_final_uses_the_fresh_prefetched_snapshot_without_a_new_one() {
     assert_eq!(p.len(), 1, "{fx:?}");
     assert_eq!(p[0].action.action, Action::Press);
     assert_eq!(p[0].action.target, Some(s.desk.id_of("Reply")));
-    // The speech start cancels nothing, the final is what bumps (once).
     assert!(p[0].epoch > e_after_start);
     assert_eq!(p[0].epoch, s.epoch.current());
 }
@@ -945,7 +902,6 @@ fn a_final_without_a_speech_start_cancels_an_in_flight_turn() {
     let e = s.epoch.current();
     s.step(final_text(9, 4, "click Get Mail"));
     assert!(s.epoch.current() > e, "a new utterance is a new epoch");
-    // The late delivery is reported as interrupted.
     let fx = s.deliver(id, Delivery::Sent, VerifyOutcome::Verified);
     assert_interrupted(&fx, id);
 }
@@ -1078,15 +1034,10 @@ fn typed_commands_work_while_the_voice_is_absent() {
     assert!(id >= 1);
 }
 
-// ---------------------------------------------------------------------------
-// 3. Resolution outcomes that are not a local action
-// ---------------------------------------------------------------------------
-
 #[test]
 fn a_click_on_nothing_in_the_element_table_goes_to_the_planner() {
-    // "click 3, plus, 4, equals in the calculator" said "Didn't catch that". The
-    // table misses web content, icons and canvases, and free speech is not the grammar: the planner
-    // has the screenshot and may still find it.
+    // "click 3, plus, 4, equals in the calculator" said "Didn't catch that". The table misses web content, icons
+    // and canvases: the planner has the screenshot and may still find it.
     let mut s = Sim::new();
     s.text("click banana");
     let fx = s.snap();
@@ -1178,7 +1129,6 @@ fn a_planner_that_finished_is_not_cancelled_again() {
 
 #[test]
 fn a_spoken_new_command_cancels_an_active_planner_turn() {
-    // Was `speech_start_cancels_...`: the final decides, not the speech start.
     let mut s = Sim::new();
     s.text("open Notes and then type hi");
     s.snap();
@@ -1233,10 +1183,6 @@ fn a_snapshot_nobody_asked_for_changes_nothing() {
     assert!(receipts(&fx).is_empty());
 }
 
-// ---------------------------------------------------------------------------
-// 4. Safety gates before any Perform
-// ---------------------------------------------------------------------------
-
 #[test]
 fn a_denied_app_is_blocked_without_asking() {
     let mut p = AppPolicy::default();
@@ -1269,10 +1215,6 @@ fn an_unknown_app_does_not_ask_for_a_plain_press_but_still_asks_for_a_consequent
     assert_eq!(req.app, "Mail");
     assert!(req.summary.contains("Send"), "{}", req.summary);
 }
-
-// ---------------------------------------------------------------------------
-// 5. Confirmations
-// ---------------------------------------------------------------------------
 
 #[test]
 fn click_send_asks_and_does_not_perform() {
@@ -1378,7 +1320,6 @@ fn a_confirmation_times_out_as_a_deny() {
     assert_eq!(last_state(&fx), Some(UiState::Idle));
     assert_no_actions(&fx);
     assert!(!s.rt.is_pending(&req.id, s.now));
-    // The user clicks Approve a moment too late.
     s.advance(5);
     assert!(s.confirm(&req.id, ConfirmAnswer::Once).is_empty());
 }
@@ -1393,8 +1334,7 @@ fn an_answer_after_the_deadline_is_refused_even_if_no_tick_collected_it_yet() {
     assert!(!has_perform(&fx), "{fx:?}");
 }
 
-/// What a voice or typed answer did: runs the inputs, then, when the runtime wants a fresh look before it acts
-/// (the approval is re-bound to a new snapshot), answers it. Returns every effect.
+/// Also answers the fresh look the runtime wants before it acts (the approval is re-bound to a new snapshot).
 fn say_and_settle(s: &mut Sim, seq: &[Input]) -> Vec<Effect> {
     let mut fx = vec![];
     for i in seq {
@@ -1406,9 +1346,7 @@ fn say_and_settle(s: &mut Sim, seq: &[Input]) -> Vec<Effect> {
     fx
 }
 
-/// The ways of saying yes: typed, and spoken the way the voice events deliver it (speech_start -> final -> end).
 fn yes_phrases() -> Vec<(&'static str, bool)> {
-    // (phrase, spoken)
     let mut v = vec![];
     for p in [
         "yes",
@@ -1444,7 +1382,6 @@ fn as_inputs(phrase: &str, spoken: bool, session: u64) -> Vec<Input> {
 
 #[test]
 fn a_spoken_or_typed_yes_approves_the_pending_confirmation_of_every_kind() {
-    // (how the confirmation arises)
     let cases: Vec<AskCase> = vec![
         (
             "lexicon",
@@ -1500,7 +1437,6 @@ fn a_spoken_or_typed_yes_approves_the_pending_confirmation_of_every_kind() {
                 "{name}: {phrase:?} spoken={spoken} must approve exactly once: {fx:?}"
             );
             assert!(!s.rt.is_pending(&req.id, s.now), "{name}: {phrase:?}");
-            // Approved once: a second yes (or a late button answer) does nothing more.
             let again = s.step(Input::Text("yes".into()));
             assert!(
                 !has_perform(&again) && receipts(&again).is_empty(),
@@ -1532,7 +1468,6 @@ fn a_voice_approval_performs_the_action_that_was_asked_about() {
 
 #[test]
 fn send_it_approves_only_while_something_waits() {
-    // With a confirmation pending it is a yes.
     let mut s = Sim::new();
     let req = s.run_to_ask("click Send");
     let fx = say_and_settle(&mut s, &[Input::Text("send it".into())]);
@@ -1541,7 +1476,6 @@ fn send_it_approves_only_while_something_waits() {
         vec![(req.id.clone(), ConfirmOutcome::Approved)],
         "{fx:?}"
     );
-    // With nothing pending it is an ordinary command: it goes to the planner / resolver, not swallowed.
     let mut s = Sim::new();
     let fx = s.step(Input::Text("send it".into()));
     assert!(closed(&fx).is_empty());
@@ -1556,7 +1490,6 @@ fn send_it_approves_only_while_something_waits() {
 fn a_yes_with_two_confirmations_pending_approves_neither() {
     let mut s = Sim::new();
     let first = s.run_to_ask("click Send");
-    // A second ask for the same sheet (as `do_action` from a producer would make): cmd+return sends.
     s.do_action(ra(Action::Key(combo("return", true)), None));
     let fx = s.snap();
     let second = asks(&fx)[0].clone();
@@ -1567,12 +1500,10 @@ fn a_yes_with_two_confirmations_pending_approves_neither() {
         "a yes would be a guess: {fx:?}"
     );
     assert!(s.rt.is_pending(&first.id, s.now) && s.rt.is_pending(&second.id, s.now));
-    // "no" denies them all.
     let fx = s.step(Input::Text("no".into()));
     assert_eq!(closed(&fx).len(), 2, "{fx:?}");
 }
 
-/// Approve a confirmation with `Once`; when the runtime wants a fresh look first, answer it.
 fn approve(s: &mut Sim, id: &str) -> Vec<Effect> {
     let fx = s.confirm(id, ConfirmAnswer::Once);
     if has_perform(&fx) {
@@ -1598,8 +1529,7 @@ fn a_yes_with_nothing_to_confirm_does_nothing() {
 
 #[test]
 fn a_spoken_no_denies_the_pending_confirmation() {
-    // REWRITTEN: the spoken forms go speech_start -> final, and the sheet must still be
-    // there when the final arrives; it is denied (reason "denied"), never "cancelled".
+    // The sheet must still be there when a spoken final arrives: denied, never "cancelled".
     let typed = [
         vec![Input::Text("no".into())],
         vec![Input::Text("nope".into())],
@@ -1637,8 +1567,7 @@ fn a_spoken_no_denies_the_pending_confirmation() {
 
 #[test]
 fn an_unrelated_utterance_denies_the_pending_confirmation_and_runs_as_a_new_command() {
-    // The safer of the two readings: the old ask is voided (never approved) and the new words are classified from
-    // scratch, so a risky new command asks again.
+    // The safer reading: the old ask is voided and a risky new command asks again.
     for spoken in [false, true] {
         let mut s = Sim::new();
         let req = s.run_to_ask("click Send");
@@ -1661,7 +1590,6 @@ fn an_unrelated_utterance_denies_the_pending_confirmation_and_runs_as_a_new_comm
             "the old ask cannot be approved afterwards"
         );
     }
-    // A new risky command asks again instead of inheriting the old approval.
     let mut s = Sim::new();
     let req = s.run_to_ask("click Send");
     s.step(Input::Text("click Send".into()));
@@ -1679,9 +1607,7 @@ fn a_no_with_nothing_pending_does_nothing() {
     assert!(receipts(&fx).is_empty());
 }
 
-// `speaking_anything_new_voids_the_pending_confirmation` asserted that a
-// bare speech_start cancels the sheet. A speech_start only says that somebody started talking; the
-// sheet is voided when the final turns out to be a new command (next two tests).
+// A speech_start only says that somebody started talking: the final is what voids the sheet.
 #[test]
 fn speech_start_keeps_the_pending_confirmation_and_it_can_still_be_approved() {
     let mut s = Sim::new();
@@ -1791,7 +1717,6 @@ fn the_sheet_still_times_out_while_the_user_is_talking() {
     assert_eq!(closed(&fx), vec![(req.id.clone(), ConfirmOutcome::Expired)]);
 }
 
-/// The batch holds a receipt with this reason (it may hold others, e.g. the new turn's).
 fn one_not_delivered_in(fx: &[Effect], reason: &str) {
     let hits = receipts(fx)
         .into_iter()
@@ -1838,7 +1763,6 @@ fn stop_voids_the_turn_and_the_confirmation_but_is_not_absorbing() {
             "{stop:?}: a stop is not a kill"
         );
         assert!(s.confirm(&req.id, ConfirmAnswer::Once).is_empty());
-        // Next command works.
         s.advance(10);
         let fx = s.text("click Reply");
         assert_eq!(snapshot_requests(&fx).len(), 1, "{stop:?}");
@@ -1850,7 +1774,6 @@ fn stop_voids_an_in_flight_perform_and_a_waiting_snapshot_and_the_planner() {
     let mut s = Sim::new();
     let id = s.run_to_perform("click Reply");
     s.step(Input::Stop);
-    // Was `.is_empty()`; the late delivery is reported as interrupted.
     let fx = s.deliver(id, Delivery::Sent, VerifyOutcome::Verified);
     assert_interrupted(&fx, id);
 
@@ -1898,7 +1821,6 @@ fn a_yes_never_widens_the_policy() {
     let fx = s.confirm(&req.id, ConfirmAnswer::Once);
     assert_eq!(performs(&fx).len(), 1);
     assert_eq!(s.rt.policy(), &before);
-    // And the next Send asks again.
     let id = performs(&fx)[0].id;
     s.deliver(id, Delivery::Sent, VerifyOutcome::Verified);
     s.advance(100);
@@ -1988,7 +1910,6 @@ fn an_unexpected_change_while_the_sheet_was_up_forces_a_retake_after_approval() 
 fn a_pause_keeps_the_sheet_alive_and_the_approval_waits_for_the_resume() {
     let mut s = Sim::new();
     let req = s.run_to_ask("click Send");
-    // The mouse travels to the Approve button.
     let fx = s.user(UserInput::MouseMove {
         dx: 40.0,
         dy: 40.0,
@@ -2017,15 +1938,10 @@ fn a_pause_keeps_the_sheet_alive_and_the_approval_waits_for_the_resume() {
     assert_eq!(performs(&fx).len(), 1, "{fx:?}");
 }
 
-// ---------------------------------------------------------------------------
-// 6. Turn epoch: a new utterance cancels the old one and the check-to-perform window is closed
-// ---------------------------------------------------------------------------
-
 #[test]
 fn a_spoken_command_during_an_in_flight_perform_voids_it_and_the_late_delivery_is_reported_as_interrupted(
 ) {
-    // Was `..._emits_nothing` (`fx.is_empty()`). The click may have landed;
-    // staying silent would hide it. The spoken command's final voids it, not its start.
+    // The click may have landed: staying silent would hide it.
     let mut s = Sim::new();
     let id = s.run_to_perform("click Reply");
     let e = s.epoch.current();
@@ -2054,7 +1970,6 @@ fn a_new_typed_command_cancels_the_in_flight_one() {
     let fx = s.text("click Get Mail");
     assert!(s.epoch.current() > e1);
     assert_eq!(snapshot_requests(&fx).len(), 1);
-    // Was `.is_empty()`.
     let late = s.deliver(first, Delivery::Sent, VerifyOutcome::Verified);
     assert_interrupted(&late, first);
     let fx = s.snap();
@@ -2068,8 +1983,6 @@ fn a_new_typed_command_cancels_the_in_flight_one() {
 fn a_snapshot_for_a_cancelled_turn_is_not_acted_on() {
     let mut s = Sim::new();
     let first = the_req(&s.text("click Reply"));
-    // The user says a new command before the first snapshot arrives (its final
-    // cancels the turn; its speech start alone does not).
     say(&mut s, 2, "click Get Mail");
     let fx = s.snap_for(first);
     assert!(!has_perform(&fx), "{fx:?}");
@@ -2078,9 +1991,8 @@ fn a_snapshot_for_a_cancelled_turn_is_not_acted_on() {
 
 #[test]
 fn an_epoch_bumped_by_someone_else_before_the_snapshot_arrives_prevents_the_perform() {
-    // The voice thread bumps the shared epoch on arrival of a speech_start; the runtime has not
-    // seen that event yet. The check-to-perform window is closed because the runtime compares the
-    // turn's epoch with the shared cell in the very step that would emit the Perform.
+    // The voice thread bumps the shared epoch before the runtime sees the event: the step that would emit the
+    // Perform compares the turn's epoch with the cell.
     let mut s = Sim::new();
     s.text("click Reply");
     s.epoch.bump();
@@ -2092,9 +2004,7 @@ fn an_epoch_bumped_by_someone_else_before_the_snapshot_arrives_prevents_the_perf
 
 #[test]
 fn an_epoch_bumped_by_someone_else_does_not_void_a_pending_confirmation() {
-    // Was `..._voids_a_pending_confirmation` (is_pending false, no Perform).
-    // The only outside bumper is the voice thread on a speech_start; the sheet outlives it and is voided
-    // only by what the final turns out to be.
+    // The sheet outlives the voice thread's bump and is voided only by what the final turns out to be.
     let mut s = Sim::new();
     let req = s.run_to_ask("click Send");
     s.epoch.bump();
@@ -2119,7 +2029,6 @@ fn an_epoch_bumped_by_someone_else_voids_the_late_delivery_and_a_planner_hand_of
     let mut s = Sim::new();
     let id = s.run_to_perform("click Reply");
     s.epoch.bump();
-    // Was `.is_empty()`.
     let fx = s.deliver(id, Delivery::Sent, VerifyOutcome::Verified);
     assert_interrupted(&fx, id);
 
@@ -2142,10 +2051,6 @@ fn the_perform_epoch_is_the_shared_epoch_at_emission() {
     assert_eq!(s.rt.epoch(), s.epoch.current());
 }
 
-// ---------------------------------------------------------------------------
-// 7. Takeover: pause, resume, kill
-// ---------------------------------------------------------------------------
-
 #[test]
 fn untagged_input_pauses_and_a_waiting_turn_is_parked_until_the_resume_resnapshots() {
     let mut s = Sim::new();
@@ -2160,12 +2065,11 @@ fn untagged_input_pauses_and_a_waiting_turn_is_parked_until_the_resume_resnapsho
     );
     assert_no_actions(&fx);
 
-    // The snapshot that was already on its way arrives while paused: not acted on.
     s.advance(50);
     let fx = s.snap();
     assert_no_actions(&fx);
 
-    // Quiet for 1.5 s: the tap's machine resumes. The stored snapshot is not reused.
+    // The stored snapshot is not reused after the resume.
     s.advance(1_600);
     let fx = s.tap_tick();
     assert_eq!(
@@ -2229,7 +2133,6 @@ fn a_pause_voids_an_in_flight_perform_and_a_resume_has_nothing_to_replay() {
     s.advance(30);
     let fx = s.user(UserInput::Click { tagged: false });
     assert_eq!(last_state(&fx), Some(UiState::Paused));
-    // Was `.is_empty()`. The user took over mid-click: say what happened.
     let late = s.deliver(id, Delivery::Sent, VerifyOutcome::Verified);
     assert_interrupted(&late, id);
     assert!(
@@ -2305,12 +2208,10 @@ fn esc_esc_kills_everything_and_nothing_more_is_performed() {
     assert!(s.epoch.current() > e);
     assert_no_actions(&fx);
 
-    // Was `.is_empty()`. The click may have landed before the kill.
     let late = s.deliver(id, Delivery::Sent, VerifyOutcome::Verified);
     assert_interrupted(&late, id);
     s.advance(10);
-    // A new typed or spoken command re-arms first (see
-    // `a_typed_or_spoken_command_after_esc_esc_re_arms_first_and_is_then_handled_normally`). Everything else that is not a new command stays inert while killed.
+    // A new typed or spoken command re-arms; everything else stays inert while killed.
     assert_no_actions(&s.step(speech_start(3)));
     assert_no_actions(&s.do_action(ra(Action::Press, Some(NodeId(1)))));
     assert_no_actions(&s.snap());
@@ -2346,8 +2247,7 @@ fn a_kill_cancels_a_pending_confirmation() {
 
 #[test]
 fn esc_esc_still_kills_and_a_yes_afterwards_approves_nothing() {
-    // Voice confirmation did not touch the kill switch: Esc-Esc voids the pending ask first, and a "yes" said
-    // after it (voice or typed) finds nothing to approve and Atlas stays killed.
+    // A "yes" after Esc-Esc finds nothing to approve, and Atlas stays killed.
     for spoken in [false, true] {
         let mut s = Sim::new();
         let req = s.run_to_ask("click Send");
@@ -2425,7 +2325,7 @@ fn reset_when_nothing_was_killed_is_harmless_and_ids_keep_counting() {
     assert!(second > first, "a reset must not reuse action ids");
 }
 
-// ---- the shared cell is authoritative; Secure Event Input is a pause with a reason
+// The shared cell is authoritative; Secure Event Input is a pause with a reason.
 
 #[test]
 fn a_pause_whose_signal_was_lost_is_still_honoured_from_the_cell() {
@@ -2441,7 +2341,6 @@ fn a_pause_whose_signal_was_lost_is_still_honoured_from_the_cell() {
         "the pause is handled like a signalled one"
     );
     assert_eq!(last_state(&fx), Some(UiState::Paused));
-    // Same for the resume.
     s.advance(1_600);
     s.cell.publish(false, false, s.now);
     let fx = s.step(Input::Tick);
@@ -2465,10 +2364,8 @@ fn a_kill_whose_signal_was_lost_is_still_honoured_from_the_cell() {
     );
     assert!(has_cancel_planner(&fx), "{fx:?}");
     assert_eq!(last_state(&fx), Some(UiState::Killed));
-    // Was `.is_empty()`.
     let late = s.deliver(id, Delivery::Sent, VerifyOutcome::Verified);
     assert_interrupted(&late, id);
-    // (A typed command now re-arms; an already-resolved action stays refused while killed.)
     assert_no_actions(&s.do_action(ra(Action::Press, Some(NodeId(1)))));
 }
 
@@ -2502,7 +2399,6 @@ fn secure_input_is_a_pause_with_a_ui_reason() {
         s.epoch.current() > e,
         "an in-flight Perform is void: the kill switch cannot work now"
     );
-    // Was `.is_empty()`.
     let late = s.deliver(id, Delivery::Sent, VerifyOutcome::Verified);
     assert_interrupted(&late, id);
     let st: Vec<(UiState, Option<String>)> = ui(&fx)
@@ -2570,7 +2466,7 @@ fn nothing_acts_during_secure_input_and_a_parked_command_resumes_when_it_ends() 
 fn what_was_begun_before_the_screen_was_locked_does_not_go_on_after_it() {
     let mut s = Sim::new();
     s.text("click Reply");
-    // Locked: no key reaches the tap. The shell ends the task (`Input::Stop`).
+    // Locked: no key reaches the tap, so the shell ends the task.
     s.blind(true);
     s.step(Input::Stop);
     s.advance(60_000);
@@ -2627,7 +2523,6 @@ fn a_100k_mouse_move_flood_never_reaches_the_runtime_and_esc_esc_still_kills() {
     let mut heard = 0usize;
     for i in 0..100_000u64 {
         let _ = i;
-        // Each tiny move is below the slop; only the machine in the tap sees it.
         if !s
             .user(UserInput::MouseMove {
                 dx: 0.0,
@@ -2646,10 +2541,6 @@ fn a_100k_mouse_move_flood_never_reaches_the_runtime_and_esc_esc_still_kills() {
     s.user(key_down(ESC_KEYCODE));
     assert!(s.kill.load(Ordering::SeqCst));
 }
-
-// ---------------------------------------------------------------------------
-// 8. Typing binds the live focused element; keys are judged by the live focus
-// ---------------------------------------------------------------------------
 
 #[test]
 fn type_without_a_target_binds_the_live_focused_element() {
@@ -2700,7 +2591,6 @@ fn typing_into_a_secure_focus_is_blocked_however_it_is_reached() {
         ("AXSecureTextField", "Password"),
         ("AXSearchField", "Search"),
     ];
-    // focus on the password field
     let mut s = Sim::new();
     s.desk = FakeDesktop::with_items(&items);
     s.desk.focus_on("Password");
@@ -2731,8 +2621,7 @@ fn typing_into_a_secure_focus_is_blocked_however_it_is_reached() {
 
 #[test]
 fn a_keys_verdict_depends_on_the_key_and_the_focused_element_not_on_the_named_one() {
-    // only consequential actions are confirmed: plain Enter asks where it presses a control that a click
-    // would ask about, whatever target the plan named.
+    // Plain Enter asks where a click on the focused control would, whatever target the plan named.
     // (focused title, key, named target, the reason of the confirmation)
     let cases: [KeyCase; 9] = [
         (Some("Search"), "enter", false, None, None),
@@ -2833,10 +2722,6 @@ fn a_pre_resolved_risky_action_asks_like_a_spoken_one() {
     assert_eq!(a[0].reason, "lexicon");
     assert!(!has_perform(&fx));
 }
-
-// ---------------------------------------------------------------------------
-// 9. The wire form of the UI events (what the windows read)
-// ---------------------------------------------------------------------------
 
 #[test]
 fn ui_events_have_the_documented_json_shape() {
@@ -3007,8 +2892,7 @@ fn ui_events_map_to_the_four_tauri_channels() {
 
 #[test]
 fn the_on_screen_presence_events_have_the_documented_json_shape() {
-    // The HUD pill and the target outline read these. `rect` is the target's frame as the snapshot
-    // recorded it (screen points, top-left origin).
+    // Screen points, top-left origin.
     let rect = Rect {
         x: 10.0,
         y: 20.5,
@@ -3082,10 +2966,6 @@ fn every_ui_event_a_real_run_produces_serializes_with_a_type_tag() {
         assert!(!u.channel().is_empty());
     }
 }
-
-// ---------------------------------------------------------------------------
-// 10. Properties
-// ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug)]
 enum Late {
@@ -3196,9 +3076,6 @@ fn outcome(k: u8) -> Actuation {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 64, failure_persistence: None, ..ProptestConfig::default() })]
 
-    // After an action was delivered without evidence (or may have landed) nothing the world does
-    // later can make the runtime perform again: no retry, no replay on resume, no replay on a
-    // repeated or conflicting delivery report.
     #[test]
     fn a_delivered_unverified_action_is_never_performed_again(
         first in 1u8..3,
@@ -3217,8 +3094,7 @@ proptest! {
                 Late::Snap(fresh) => { let at = if fresh { s.now } else { 0 }; s.snap_taken_at(at) }
                 Late::Deliver(k, plus_one) => { let i = if plus_one { id + 1 } else { id }; s.step(Input::Delivered { action_id: i, result: outcome(k) }) }
                 Late::User(k) => {
-                    // The tap's machine hears it; the runtime only hears a transition. Odd kinds
-                    // also flip Secure Event Input to widen the mix.
+                    // Odd kinds also flip Secure Event Input to widen the mix.
                     let mut fx = s.user(user_input(k));
                     if k % 2 == 1 {
                         fx.extend(s.blind(k % 4 == 1));
@@ -3297,9 +3173,6 @@ fn op() -> impl Strategy<Value = Op> {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 64, failure_persistence: None, ..ProptestConfig::default() })]
 
-    // Whatever mix of speech, typing, takeover, observer noise, snapshots and answers arrives:
-    // a Perform is only emitted for the current epoch, with the kill flag clear and takeover
-    // active, ids only grow, and no second Perform starts while one is in flight in its epoch.
     #[test]
     fn performs_respect_epoch_kill_pause_and_serial_execution(ops in proptest::collection::vec(op(), 1..60)) {
         let mut s = Sim::new();
@@ -3351,12 +3224,6 @@ proptest! {
     }
 }
 
-// ===========================================================================
-// 11. Work that was overtaken: older snapshots, other epochs, lost signals.
-//     (More of it in `mac/hw_tests.rs`, `confirm_tests.rs` and `tap_tests.rs`.)
-// ===========================================================================
-
-/// The Mail items with `first` in front of them: the tree shifted by an insertion.
 fn mail_with(first: &[(&'static str, &'static str)]) -> Vec<(&'static str, &'static str)> {
     first
         .iter()
@@ -3372,8 +3239,6 @@ fn two_deletes() -> Vec<(&'static str, &'static str)> {
         ("AXButton", "Reply"),
     ]
 }
-
-// ---- An Input::Action is re-located by its anchor in the snapshot the runtime acts on --------
 
 #[test]
 fn an_action_follows_its_anchor_when_a_node_was_inserted_before_its_target() {
@@ -3428,7 +3293,7 @@ fn an_action_on_a_duplicate_label_is_refused_when_its_place_moved() {
     let view = s.desk.snapshot(s.now);
     let second = s.desk.ids_of("Delete")[1];
     let e = s.epoch.current();
-    // Two items in front: both Deletes moved, none sits where the recorded one did.
+    // Both Deletes moved, none sits where the recorded one did.
     s.desk.replace_items(&[
         ("AXButton", "Archive"),
         ("AXButton", "Mark Read"),
@@ -3495,8 +3360,6 @@ fn an_approved_action_is_relocated_by_its_anchor_after_the_tree_shifted() {
     assert_eq!(p[0].snap, snap.id);
 }
 
-// ---- A re-bound approval needs the anchor, not just an equal identity ----------------------
-
 #[test]
 fn an_approved_duplicate_is_refused_when_the_tree_shifted_before_the_approval() {
     let mut s = Sim::new();
@@ -3504,7 +3367,7 @@ fn an_approved_duplicate_is_refused_when_the_tree_shifted_before_the_approval() 
     let req = s.run_to_ask("click the second delete button");
     assert_eq!(req.reason, "lexicon");
     s.advance(10_000);
-    // One item inserted in front: "the second delete" is now a different button than the one asked about.
+    // "the second delete" is now a different button than the one asked about.
     s.desk.replace_items(&[
         ("AXButton", "Archive"),
         ("AXButton", "Delete"),
@@ -3543,8 +3406,6 @@ fn an_approved_duplicate_still_performs_when_both_kept_their_place() {
     assert_eq!(p.len(), 1, "{fx:?}");
     assert_eq!(p[0].action.target, Some(second));
 }
-
-// ---- A key without a target binds the live focus, like a typed text ------------------
 
 #[test]
 fn a_key_without_a_target_is_bound_to_the_live_focused_element() {
@@ -3617,11 +3478,6 @@ fn a_key_that_names_its_own_target_keeps_it() {
     assert_eq!(performs(&fx)[0].action.target, Some(search));
 }
 
-// ---- See the rewritten confirmation tests in section 5; the survival of the sheet across
-//      voice epoch bumps is also pinned by `an_epoch_bumped_by_someone_else_does_not_void_...`.
-
-// ---- Epochs on planner lines and planner-done ----------------------------------------------
-
 #[test]
 fn a_planner_line_runs_in_the_planners_epoch_and_does_not_cancel_its_own_planner() {
     let mut s = Sim::new();
@@ -3652,7 +3508,6 @@ fn a_planner_line_runs_in_the_planners_epoch_and_does_not_cancel_its_own_planner
         receipts(&fx)[0].disposition,
         UiDisposition::DeliveredVerified
     );
-    // Once the task has acted the HUD says Acting while the planner works on the rest.
     assert_eq!(
         last_state(&fx),
         Some(UiState::Acting),
@@ -3674,15 +3529,12 @@ fn a_planner_line_from_a_stale_epoch_is_dropped_without_a_trace() {
     let pe = s.planner.started[0].epoch;
     let view = s.desk.snapshot(s.now);
     let reply = s.desk.id_of("Reply");
-    // The user talks over it with a new command: new epoch, the planner is cancelled (by
-    // the command's final, not its speech start).
     say(&mut s, 2, "click Get Mail");
     let fx = s.action_in(&view, ra(Action::Press, Some(reply)), pe);
     assert!(
         fx.is_empty(),
         "a line of a cancelled planner changes nothing: {fx:?}"
     );
-    // It does not come back later either: the next snapshot serves the new command only.
     let fx = s.snap();
     let p = performs(&fx);
     assert_eq!(p.len(), 1, "{fx:?}");
@@ -3722,7 +3574,6 @@ fn a_done_from_a_planner_that_was_replaced_does_not_end_the_new_one() {
         states(&fx).is_empty(),
         "the old planner's end says nothing about the new one: {fx:?}"
     );
-    // The new planner is still active: a new utterance cancels it.
     let cancels = s.planner.cancels;
     let fx = s.text("click Reply");
     assert!(
@@ -3746,15 +3597,12 @@ fn the_done_of_the_current_planner_ends_the_turn() {
     );
 }
 
-// ---- Numbered snapshot requests, only the latest answer counts ------------------------------
-
 #[test]
 fn every_snapshot_request_has_its_own_larger_number() {
     let mut s = Sim::new();
     let r1 = the_req(&s.text("click Reply"));
     s.step(Input::Stop);
     let r2 = the_req(&s.text("click Reply"));
-    // A speech start prefetches only with nothing in progress.
     s.step(Input::Stop);
     let r3 = the_req(&s.step(speech_start(3)));
     assert!(
@@ -3810,8 +3658,7 @@ fn an_answer_from_before_a_resume_does_not_serve_the_resumed_turn() {
 
 #[test]
 fn a_request_that_predates_the_last_perform_cannot_vouch_for_the_screen_afterwards() {
-    // The sheet outlives a speech_start, so the prefetch the speech_start asked for is still
-    // out when the approved click is performed. Its read began before the click.
+    // The speech_start's prefetch is still out when the approved click is performed: its read began before the click.
     let mut s = Sim::new();
     let req = s.run_to_ask("click Send");
     let r_pre = the_req(&s.step(speech_start(5)));
@@ -3848,8 +3695,6 @@ fn a_snapshot_with_id_zero_is_refused() {
     assert_no_actions(&fx);
 }
 
-// ---- Confirm ids are unique across runtime instances ----------------------------------------
-
 #[test]
 fn confirm_ids_are_unique_across_runtime_instances() {
     let ids: Vec<String> = (0..5)
@@ -3877,8 +3722,6 @@ fn an_answer_with_another_runtimes_id_is_unknown() {
     assert!(!b.rt.is_pending(&ra.id, b.now));
     assert!(b.rt.is_pending(&rb.id, b.now), "b's own sheet is untouched");
 }
-
-// ---- Honest receipts for interrupted work ---------------------------------------------------
 
 #[test]
 fn a_voided_performs_late_delivery_is_reported_with_the_actuations_disposition() {
@@ -3923,7 +3766,6 @@ fn a_voided_performs_late_delivery_is_reported_with_the_actuations_disposition()
                 "{d:?}/{v:?}: the click may have landed, retrying is not safe"
             );
         }
-        // Never retried: the only Perform that follows is the new command's.
         let fx = s.snap();
         let p = performs(&fx);
         assert_eq!(p.len(), 1, "{d:?}/{v:?}: {fx:?}");
@@ -3991,7 +3833,6 @@ fn a_perform_dropped_because_another_is_in_flight_says_interrupted_and_settles()
     let e = s.epoch.current();
     let view = s.desk.snapshot(s.now);
     let get_mail = s.desk.id_of("Get Mail");
-    // Same epoch: not a new turn, so the first Perform is still the live one.
     let mut fx = s.action_in(&view, ra(Action::Press, Some(get_mail)), e);
     if !snapshot_requests(&fx).is_empty() {
         fx.extend(s.snap());
@@ -4002,7 +3843,6 @@ fn a_perform_dropped_because_another_is_in_flight_says_interrupted_and_settles()
         last_state(&fx).is_some_and(|st| st != UiState::Thinking),
         "the UI must not hang in Thinking: {fx:?}"
     );
-    // The first one is unaffected.
     let fx = s.deliver(id, Delivery::Sent, VerifyOutcome::Verified);
     let r = receipts(&fx);
     assert_eq!(r.len(), 1, "{fx:?}");
@@ -4011,8 +3851,6 @@ fn a_perform_dropped_because_another_is_in_flight_says_interrupted_and_settles()
         (UiDisposition::DeliveredVerified, None)
     );
 }
-
-// ---- The shared kill flag is read, not only written ----------------------------------------
 
 #[test]
 fn the_shared_kill_flag_kills_the_runtime_on_its_next_step() {
@@ -4027,11 +3865,9 @@ fn the_shared_kill_flag_kills_the_runtime_on_its_next_step() {
         s.kill.load(Ordering::SeqCst),
         "the flag stays set until a Reset"
     );
-    // (A typed command now re-arms; an already-resolved action stays refused while killed.)
     assert_no_actions(&s.do_action(ra(Action::Press, Some(NodeId(1)))));
     assert_no_actions(&s.step(speech_start(3)));
     assert_no_actions(&s.snap());
-    // Re-armed by a Reset like any kill.
     let fx = s.reset();
     assert_eq!(last_state(&fx), Some(UiState::Idle));
     assert!(!s.kill.load(Ordering::SeqCst));
@@ -4079,10 +3915,7 @@ fn the_runtimes_own_kill_is_not_handled_twice() {
     assert_eq!(s.planner.cancels, cancels);
 }
 
-// ---- Format characters in the confirm-sheet summary ----------------------------------------
-
-/// The characters that change how text is shown: bidi embeddings and isolates, zero-width and direction marks,
-/// the Unicode line and paragraph separators.
+/// Characters that change how text is shown: bidi, zero-width and direction marks, line and paragraph separators.
 fn format_hazards() -> Vec<char> {
     ('\u{202A}'..='\u{202E}')
         .chain('\u{2066}'..='\u{2069}')
@@ -4149,9 +3982,7 @@ fn typed_text_with_format_characters_is_escaped_in_the_confirm_summary() {
 
 #[test]
 fn a_key_name_with_format_characters_is_not_a_denylisted_key_so_no_sheet_shows_it() {
-    // Only consequential actions are confirmed. Keys ask only when they are on the
-    // denylist, and a name with a format character never matches it, so there is no sheet whose
-    // summary could carry the hazard (the typed-text and label cases above still cover the escaping).
+    // A key name with a format character never matches the denylist, so no sheet can carry the hazard.
     for c in format_hazards() {
         let mut s = Sim::new();
         s.do_action(ra(Action::Key(combo(&format!("a{c}b"), true)), None));
@@ -4177,8 +4008,6 @@ fn a_long_run_of_format_characters_does_not_blow_up_the_summary() {
         a[0].summary.chars().count()
     );
 }
-
-// ---- A stale takeover signal is not news ---------------------------------------------------
 
 #[test]
 fn a_pause_signal_the_cell_does_not_confirm_is_ignored() {
@@ -4225,7 +4054,7 @@ fn a_pause_the_cell_has_already_resumed_does_not_park_the_turn() {
     let mut s = Sim::new();
     s.text("click Reply");
     let e = s.epoch.current();
-    // The user touched the mouse and let go while the Pause signal sat in the channel.
+    // The user let go while the Pause signal sat in the channel.
     s.cell.publish(true, false, s.now);
     s.cell.publish(false, false, s.now + 1);
     let fx = s.step(Input::Takeover(Signal::Pause));
@@ -4237,12 +4066,9 @@ fn a_pause_the_cell_has_already_resumed_does_not_park_the_turn() {
     );
     let fx = s.step(Input::Takeover(Signal::Resume));
     assert!(fx.is_empty(), "{fx:?}");
-    // The snapshot the turn was waiting for is still good: no re-snapshot detour.
     let fx = s.snap();
     assert_eq!(performs(&fx).len(), 1, "{fx:?}");
 }
-
-// ---- Runtime::set_policy (the executor's `Command::SetPolicy`) ------------------------------
 
 #[test]
 fn set_policy_replaces_the_book_for_the_next_classification() {
@@ -4277,10 +4103,7 @@ fn set_policy_leaves_a_pending_confirmation_alone() {
     );
 }
 
-// ---- An approval the human gave is never lost without a word -----------------
-
-/// "click Send" is asked, the mouse travels to the sheet (a pause), the human approves: the approved
-/// action is now parked until the resume.
+/// The mouse travels to the sheet (a pause), so the approved action is parked until the resume.
 fn parked_approval(s: &mut Sim) -> ConfirmRequest {
     let req = s.run_to_ask("click Send");
     let fx = s.user(UserInput::MouseMove {
@@ -4300,8 +4123,6 @@ fn parked_approval(s: &mut Sim) -> ConfirmRequest {
     req
 }
 
-/// Quiet for the idle period: the tap's machine resumes, the parked approval re-snapshots, and the
-/// snapshot is answered.
 fn resume_and_snap(s: &mut Sim) -> Vec<Effect> {
     s.advance(1_600);
     let fx = s.tap_tick();
@@ -4349,7 +4170,6 @@ fn a_parked_approval_survives_a_speech_start_and_a_spoken_yes_and_performs_once_
             "{said}"
         );
 
-        // Exactly once: nothing replays it.
         s.advance(5_000);
         assert_no_actions(&s.step(Input::Tick));
         assert_no_actions(&s.tap_tick());
@@ -4360,8 +4180,7 @@ fn a_parked_approval_survives_a_speech_start_and_a_spoken_yes_and_performs_once_
 fn a_parked_approval_survives_an_epoch_bump_made_by_the_voice_thread() {
     let mut s = Sim::new();
     let _ = parked_approval(&mut s);
-    // The forwarder bumps on a speech_start before the event reaches the loop (and a second time for
-    // the next utterance): the runtime sees only the epoch move.
+    // The forwarder bumps on a speech_start before the event reaches the loop: only the epoch moves.
     s.epoch.bump();
     s.epoch.bump();
     let fx = s.step(Input::Tick);
@@ -4452,7 +4271,6 @@ fn a_parked_approval_is_voided_only_by_a_new_command_a_stop_or_a_kill_and_says_c
         assert!(!has_perform(&fx), "{name}: {fx:?}");
 
         if new_command {
-            // The approval is gone for good: the new command is the one that runs.
             let fx = resume_and_snap(&mut s);
             let p = performs(&fx);
             assert_eq!(p.len(), 1, "{name}: {fx:?}");
@@ -4516,13 +4334,7 @@ fn an_approval_whose_snapshot_request_was_superseded_by_a_speech_start_is_not_si
     );
 }
 
-// ---- The planner loop ---------------------------------------------------------------------
-// A planner turn ends without `done` after running some lines: the port asks for a replan
-// (`Input::PlannerReplan`), the runtime takes a new snapshot and starts the planner again in the same
-// task with what happened to its lines. A failed line stops the rest of the turn; a confirmation ends
-// the planner's task.
-
-/// A planner task is running on Mail (text -> snapshot -> StartPlanner); returns its epoch.
+/// Returns the epoch of the task.
 fn planner_task(s: &mut Sim) -> Epoch {
     s.text("open Notes and then type hi");
     s.snap();
@@ -4530,7 +4342,7 @@ fn planner_task(s: &mut Sim) -> Epoch {
     s.planner.started[0].epoch
 }
 
-/// One planner line (press `title`) through snapshot and perform; returns the Perform's id.
+/// Returns the Perform's id.
 fn planner_press(s: &mut Sim, title: &str, pe: Epoch) -> u64 {
     let view = s.desk.snapshot(s.now);
     let target = s.desk.id_of(title);
@@ -4540,6 +4352,60 @@ fn planner_press(s: &mut Sim, title: &str, pe: Epoch) -> u64 {
     let p = performs(&fx);
     assert_eq!(p.len(), 1, "{fx:?}");
     p[0].id
+}
+
+#[test]
+fn a_lock_ends_a_task_and_whoever_opens_the_screen_is_told_once() {
+    let told = |fx: &[Effect]| {
+        says(fx)
+            .iter()
+            .filter(|(t, _)| t.ends_with("when the screen was locked."))
+            .count()
+    };
+    // What is heard of a lock first differs.
+    let first: [fn(&mut Sim); 3] = [
+        |_| {},
+        |s| {
+            s.cell.set_keyboard_blind(true);
+            s.step(Input::KeyboardBlind(true));
+        },
+        |s| {
+            s.epoch.bump();
+            s.step(Input::Tick);
+        },
+    ];
+    for before in first {
+        let mut s = Sim::new();
+        let pe = planner_task(&mut s);
+        let id = planner_press(&mut s, "Reply", pe);
+        s.deliver(id, Delivery::Sent, VerifyOutcome::Verified);
+        before(&mut s);
+        s.advance(900);
+        let fx = s.step(Input::Locked(true));
+        assert_eq!(told(&fx), 0, "nobody is there to hear it");
+        s.advance(60_000);
+        s.cell.set_keyboard_blind(false);
+        let mut fx = s.step(Input::Tick);
+        fx.extend(s.step(Input::Locked(false)));
+        assert_eq!(told(&fx), 1, "{fx:?}");
+        assert!(planner_starts(&fx).is_empty() && performs(&fx).is_empty());
+        s.step(Input::Locked(true));
+        assert_eq!(told(&s.step(Input::Locked(false))), 0, "once");
+    }
+    let mut s = Sim::new();
+    planner_task(&mut s);
+    s.epoch.bump();
+    s.step(Input::Tick);
+    s.step(Input::Stop);
+    s.step(Input::Locked(true));
+    assert_eq!(told(&s.step(Input::Locked(false))), 0);
+    let mut s = Sim::new();
+    s.step(Input::Locked(true));
+    assert_eq!(told(&s.step(Input::Locked(false))), 0);
+    let pe = planner_task(&mut s);
+    s.step(Input::PlannerDone { epoch: pe });
+    s.step(Input::Locked(true));
+    assert_eq!(told(&s.step(Input::Locked(false))), 0);
 }
 
 #[test]
@@ -4577,16 +4443,13 @@ fn a_replan_starts_the_planner_again_with_the_new_screen_and_the_receipts() {
         note.contains("Reply") && note.contains("delivered_verified"),
         "{note}"
     );
-    // A replan of a turn that performed something keeps the HUD on Acting.
     assert_eq!(last_state(&fx), Some(UiState::Acting));
     assert_eq!(s.planner.started.len(), 2);
     assert_eq!(s.planner.cancels, 0, "a replan is not a cancel");
 
-    // The receipts were handed over once; a second replan starts clean.
     s.step(Input::PlannerReplan { epoch: pe });
     let fx = s.snap();
-    // The compact per-task history of the earlier turns ("turn 0: ...") travels with every
-    // later replan; what is gone is the receipt notes themselves.
+    // The history ("turn 0: ...") travels with every later replan; the receipt notes are gone.
     assert!(
         planner_starts(&fx)[0]
             .turn
@@ -4601,21 +4464,18 @@ fn a_replan_starts_the_planner_again_with_the_new_screen_and_the_receipts() {
 
 #[test]
 fn a_replan_the_planner_does_not_own_changes_nothing() {
-    // No planner task at all.
     let mut s = Sim::new();
     assert!(s
         .step(Input::PlannerReplan {
             epoch: s.epoch.current()
         })
         .is_empty());
-    // A stale epoch.
     let pe = planner_task(&mut s);
     assert!(s
         .step(Input::PlannerReplan {
             epoch: Epoch(pe.0 + 5)
         })
         .is_empty());
-    // After the planner finished.
     s.planner_done();
     assert!(s.step(Input::PlannerReplan { epoch: pe }).is_empty());
     assert_eq!(s.planner.started.len(), 1);
@@ -4645,7 +4505,6 @@ fn a_pause_while_the_replan_waits_for_its_snapshot_ends_the_task() {
     s.blind(true);
     assert_eq!(s.planner.cancels, 1);
     s.blind(false);
-    // The resume must not start a planner that was cancelled.
     let fx = s.snap();
     assert!(planner_starts(&fx).is_empty(), "{fx:?}");
     assert_eq!(s.planner.started.len(), 1);
@@ -4655,19 +4514,17 @@ fn a_pause_while_the_replan_waits_for_its_snapshot_ends_the_task() {
 fn a_failed_line_stops_the_rest_of_the_turn_and_is_reported_to_the_next_one() {
     let mut s = Sim::new();
     let pe = planner_task(&mut s);
-    // Line 1 names an element that is not on the screen: refused as stale.
     let fx = s.do_action(ra(Action::Press, Some(NodeId(999))));
     assert_eq!(snapshot_requests(&fx).len(), 1);
     let fx = s.snap();
     one_not_delivered(&fx, "stale_target");
     assert_no_actions(&fx);
-    // Line 2 was already on its way: it is dropped, not run on a screen the plan no longer fits.
+    // Line 2 was already on its way: it must not run on a screen the plan no longer fits.
     let view = s.desk.snapshot(s.now);
     let reply = s.desk.id_of("Reply");
     let fx = s.action_in(&view, ra(Action::Press, Some(reply)), pe);
     assert!(fx.is_empty(), "{fx:?}");
 
-    // The next turn hears about both, and may act again.
     s.step(Input::PlannerReplan { epoch: pe });
     let fx = s.snap();
     let notes = planner_starts(&fx)[0].turn.last_turn.clone();
@@ -4697,7 +4554,6 @@ fn a_turn_that_stopped_says_which_of_its_commands_went_out_and_worked() {
     s.do_action(ra(Action::Press, Some(NodeId(999))));
     s.snap();
     assert_eq!(sent(&mut s, pe), Some(vec![true, false]));
-    // Counted anew in the next turn.
     s.do_action(ra(Action::Press, Some(NodeId(999))));
     s.snap();
     assert_eq!(sent(&mut s, pe), Some(Vec::new()));
@@ -4707,7 +4563,7 @@ fn a_turn_that_stopped_says_which_of_its_commands_went_out_and_worked() {
     assert_eq!(sent(&mut s, pe), None);
 }
 
-/// One planner `type` line into the Mail body through snapshot and perform; returns the Perform's id.
+/// Types into the Mail body; returns the Perform's id.
 fn planner_type(s: &mut Sim, text: &str, pe: Epoch) -> u64 {
     let view = s.desk.snapshot(s.now);
     let body = s.desk.id_of("Body");
@@ -4721,14 +4577,12 @@ fn planner_type(s: &mut Sim, text: &str, pe: Epoch) -> u64 {
 
 #[test]
 fn a_type_line_whose_echo_did_not_match_stops_the_rest_of_the_turn() {
-    // `type` reports `SentUncertain` when a chunk was not echoed: part of the text may be in the field.
-    // A following `key enter` would send a truncated message, so the turn stops there.
+    // A chunk was not echoed: a following `key enter` would send a truncated message.
     let mut s = Sim::new();
     let pe = planner_task(&mut s);
     let id = planner_type(&mut s, "hello there", pe);
     s.deliver(id, Delivery::SentUncertain, VerifyOutcome::NoEvidence);
 
-    // `key enter` was already on its way: dropped, not performed.
     let view = s.desk.snapshot(s.now);
     let fx = s.action_in(&view, ra(Action::Key(combo("enter", false)), None), pe);
     assert!(!has_perform(&fx), "enter must not be performed: {fx:?}");
@@ -4737,7 +4591,6 @@ fn a_type_line_whose_echo_did_not_match_stops_the_rest_of_the_turn() {
         "dropped without a trace in the effects, like a failed line: {fx:?}"
     );
 
-    // The next turn hears about the type line and about the skipped one.
     s.step(Input::PlannerReplan { epoch: pe });
     let fx = s.snap();
     let notes = planner_starts(&fx)[0].turn.last_turn.clone();
@@ -4748,11 +4601,9 @@ fn a_type_line_whose_echo_did_not_match_stops_the_rest_of_the_turn() {
         "{notes:?}"
     );
     assert!(notes.iter().any(|n| n.contains("skipped")), "{notes:?}");
-    // And the planner may act again on the new turn.
     planner_press(&mut s, "Reply", pe);
 }
 
-/// A form of three fields and a button, and a planner's task on it.
 fn task_on_a_form() -> (Sim, Epoch) {
     let mut s = Sim::new();
     s.desk = FakeDesktop::with_items(&[
@@ -4787,13 +4638,12 @@ fn a_field_that_could_not_be_filled_does_not_keep_the_other_fields_empty() {
         assert_eq!(p.len(), 1, "{field} does not depend on the month");
         s.deliver(p[0].0, Delivery::Sent, VerifyOutcome::Verified);
     }
-    // The button does: it would send the form without its date. And so does all that comes after it.
+    // The button would send the form without its date.
     let view = s.desk.snapshot(s.now);
     let button = s.desk.id_of("Get Mail");
     let fx = s.action_in(&view, ra(Action::Press, Some(button)), pe);
     assert!(fx.is_empty(), "{fx:?}");
     assert!(types_into(&mut s, "Bergen", "Town", pe).is_empty());
-    // And `done` is not taken.
     s.step(Input::PlannerReplan { epoch: pe });
     let fx = s.snap();
     let turn = &planner_starts(&fx)[0].turn;
@@ -4820,7 +4670,6 @@ fn what_may_depend_on_the_field_that_failed_does_not_run() {
         let p = types_into(&mut s, text, field, pe);
         assert!(p.is_empty(), "{text:?} into {field} after {result:?}");
     }
-    // After a click that failed nothing is known about the screen.
     let (mut s, pe) = task_on_a_form();
     let id = planner_press(&mut s, "Get Mail", pe);
     let fails = Delivery::NotPerformed(AxErr::ActionUnsupported);
@@ -4839,8 +4688,7 @@ fn a_date_is_not_typed_into_the_text_box_beside_its_field() {
 
 #[test]
 fn a_type_line_with_no_echo_to_read_does_not_stop_the_turn() {
-    // Blind typing (the value cannot be read) is `Sent` with no evidence: nothing says it went wrong,
-    // so the rest of the turn runs.
+    // Blind typing (the value cannot be read) is no sign that it went wrong: the rest of the turn runs.
     let mut s = Sim::new();
     let pe = planner_task(&mut s);
     let id = planner_type(&mut s, "hello", pe);
@@ -4871,7 +4719,6 @@ fn a_confirmation_ends_the_planners_task() {
         "the rest of the plan is not run behind an open question: {fx:?}"
     );
     assert_eq!(s.planner.cancels, 1);
-    // The approval still performs the one action; the task does not go on after it.
     let id = asks(&fx)[0].id.clone();
     let fx = approve(&mut s, &id);
     assert_eq!(performs(&fx).len(), 1);
@@ -4893,7 +4740,6 @@ fn a_new_task_starts_at_turn_zero_with_no_old_receipts() {
     assert_eq!(last.turn.index, 0);
     assert!(last.turn.last_turn.is_empty(), "{:?}", last.turn);
     assert!(!last.turn.user_interacted);
-    // The voided task is remembered as interrupted; nothing else carries over.
     assert_eq!(last.turn.memory.len(), 1, "{:?}", last.turn.memory);
     assert!(
         last.turn.memory[0].ends_with("(interrupted)"),
@@ -4921,7 +4767,6 @@ fn a_replan_that_cannot_get_a_fresh_screen_ends_the_task() {
     let mut s = Sim::new();
     let pe = planner_task(&mut s);
     s.step(Input::PlannerReplan { epoch: pe });
-    // The desktop cannot read the app.
     let req = s.last_req;
     let fx = s.step(Input::Snapshot {
         req,
@@ -4934,17 +4779,11 @@ fn a_replan_that_cannot_get_a_fresh_screen_ends_the_task() {
     assert_eq!(last_state(&fx), Some(UiState::Idle));
 }
 
-// ---------------------------------------------------------------------------
-// Before, every voice command could be refused with `no_target_app`.
-// The tracker only reports an app ACTIVATION, so a user who spoke right after
-// Atlas started never gave the runtime a target. (1) the runtime re-reads the front app through its probe when
-// it has none, (2) "open <app>" needs no target, (3) the user is told where Atlas acts and what it
-// says, as dedicated UI events.
-// ---------------------------------------------------------------------------
+// The tracker only reports an app ACTIVATION, so a user who spoke right after Atlas started gave it no target:
+// the runtime probes the front app when it has none.
 
 use std::sync::atomic::AtomicUsize;
 
-/// A probe that answers `answer` and counts its calls.
 fn probe(answer: Option<AppRef>) -> (Box<dyn FnMut() -> Option<AppRef> + Send>, Arc<AtomicUsize>) {
     let calls = Arc::new(AtomicUsize::new(0));
     let c = calls.clone();
@@ -4993,8 +4832,7 @@ fn target_apps(fx: &[Effect]) -> Vec<Option<String>> {
 
 #[test]
 fn open_with_a_name_that_is_no_installed_app_goes_to_the_planner() {
-    // Free speech after "open" ("open YouTube dot com", "open my last email") was
-    // launched as an app name and failed with not_performed_invalid_element.
+    // Free speech after "open" ("open my last email") was launched as an app name and failed.
     let mut s = Sim::new();
     s.rt.set_app_probe(Box::new(|name: &str| {
         name.eq_ignore_ascii_case("Calculator")
@@ -5008,7 +4846,6 @@ fn open_with_a_name_that_is_no_installed_app_goes_to_the_planner() {
         "{fx:?}"
     );
 
-    // An installed app still launches locally, at once.
     let mut s = Sim::new();
     s.rt.set_app_probe(Box::new(|name: &str| {
         name.eq_ignore_ascii_case("Calculator")
@@ -5025,8 +4862,7 @@ fn open_with_a_name_that_is_no_installed_app_goes_to_the_planner() {
 
 #[test]
 fn a_conversational_open_of_an_installed_app_launches_it_without_a_planner_turn() {
-    // "So could you open terminal?" never acted. It is the grammar's "open", with
-    // lead words, so it launches at once like "open Calculator".
+    // "So could you open terminal?" never acted.
     for said in [
         "So could you open Calculator?",
         "okay can we open calculator",
@@ -5053,10 +4889,8 @@ fn a_conversational_open_of_an_installed_app_launches_it_without_a_planner_turn(
 
 #[test]
 fn an_open_of_a_name_that_is_no_installed_app_tells_the_planner_to_try_spotlight() {
-    // "open the forge application" with three Forge apps installed, or any name the folders do not
-    // hold: the planner is told so up front and goes straight to Spotlight instead of searching.
-    // The note names the `spotlight "<name>"` command, not the cmd+space recipe (those keys
-    // went to the driven app and typed the name into the user's chat), and it says "spotlight" in lower case.
+    // A name the app folders do not hold: the note names the `spotlight` command, not cmd+space (those keys went to
+    // the driven app and typed the name into the user's chat).
     let mut s = Sim::new();
     s.rt.set_app_probe(Box::new(|name: &str| {
         name.eq_ignore_ascii_case("Calculator")
@@ -5112,9 +4946,7 @@ fn the_spotlight_note_also_comes_with_a_conversational_open() {
 
 #[test]
 fn the_spotlight_line_in_the_note_is_a_line_the_parser_reads_back_for_the_name() {
-    // The note is the planner's own example to copy, so the `spotlight "<name>"` in it must be a line the parser
-    // accepts and reads back as the same name (the speech resolver drops punctuation such as quotes, backslashes and
-    // apostrophes from a name, so only letters in any script and spaces reach the note).
+    // The planner copies the note's `spotlight "<name>"`, so the parser must read back the same name.
     use crate::atlas::plan::line::{parse_line, Cmd};
     for name in [
         "Frobnicator",
@@ -5143,7 +4975,6 @@ fn the_spotlight_line_in_the_note_is_a_line_the_parser_reads_back_for_the_name()
 
 #[test]
 fn other_planner_tasks_carry_no_spotlight_note() {
-    // Guard: the note is for a failed app lookup only, not for every planner task.
     let mut s = Sim::new();
     s.rt.set_app_probe(Box::new(|name: &str| {
         name.eq_ignore_ascii_case("Calculator")
@@ -5163,7 +4994,6 @@ fn other_planner_tasks_carry_no_spotlight_note() {
     );
 }
 
-// The wire codes of the two Spotlight failures, as the planner reads them under "--- last turn".
 #[test]
 fn the_wire_codes_of_a_spotlight_that_did_not_open_or_lost_the_keyboard() {
     for (err, code) in [
@@ -5189,7 +5019,6 @@ fn a_typed_command_re_reads_the_front_app_when_none_is_known() {
         "must not refuse with no_target_app: {fx:?}"
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    // And it goes all the way: the snapshot is answered and the click performed.
     let fx = s.snap();
     assert_eq!(performs(&fx).len(), 1, "{fx:?}");
 }
@@ -5222,9 +5051,7 @@ fn a_probe_that_finds_no_app_still_ends_in_no_target_app_and_is_asked_again_next
 
 #[test]
 fn a_command_parked_while_the_user_had_the_controls_asks_the_probe_when_it_resumes() {
-    // Before, nothing had told the runtime which app is in front (it was
-    // there before Atlas), the user was touching the mouse, so the command was parked before anything
-    // looked for a target, and the resume refused it with no_target_app.
+    // Parked by the mouse before anything looked for a target, the resume refused it with no_target_app.
     let mut s = Sim::bare(allowing(MAIL_BUNDLE));
     let (p, calls) = probe(Some(mail_app()));
     s.rt.set_frontmost_probe(p);
@@ -5258,7 +5085,6 @@ fn a_parked_command_whose_probe_finds_nothing_still_ends_in_no_target_app() {
 
 #[test]
 fn a_planner_command_parked_while_the_user_had_the_controls_resumes_with_the_probed_app() {
-    // "Can you answer the questions": more than one word, so it goes to the planner after the snapshot.
     let mut s = Sim::bare(allowing(MAIL_BUNDLE));
     let (p, _) = probe(Some(mail_app()));
     s.rt.set_frontmost_probe(p);
@@ -5291,8 +5117,7 @@ fn a_failed_snapshot_forgets_the_target_so_the_next_command_asks_the_probe_again
 }
 
 #[test]
-// Not "never ask again once an app is known": that kept an app as the
-// target after the user had left it. Every command asks now (see `refresh_frontmost`).
+// Asking only while no app is known kept an app as the target after the user had left it.
 fn the_probe_is_asked_on_every_command_even_with_an_app_known() {
     let mut s = Sim::bare(allowing(MAIL_BUNDLE));
     let (p, calls) = probe(Some(mail_app()));
@@ -5356,7 +5181,6 @@ fn an_open_without_a_target_writes_a_receipt() {
     );
     assert_eq!(last_state(&fx), Some(UiState::Idle));
 
-    // A launch that failed says so, with the actuation's own reason.
     let fx = s.text("open Frobnicator");
     let id = performs(&fx)[0].id;
     let fx = s.deliver(
@@ -5387,7 +5211,6 @@ fn open_is_safe_class_whatever_app_is_in_front() {
     assert!(asks(&fx).is_empty(), "{fx:?}");
     assert_eq!(performs(&fx).len(), 1, "{fx:?}");
 
-    // And a denied front app does not stop the user from going somewhere else.
     let mut p = AppPolicy::default();
     p.deny(MAIL_BUNDLE);
     let mut s = Sim::with_policy(p);
@@ -5426,8 +5249,6 @@ fn only_the_users_words_launch_an_app_without_a_target() {
 fn nothing_is_launched_while_killed() {
     let mut s = Sim::bare(AppPolicy::default());
     s.kill.store(true, Ordering::SeqCst);
-    // The user's own typed "open Calculator" would now re-arm and launch it; what must stay
-    // refused while killed is an action a producer (the planner, a desk tool) hands over.
     let fx = s.step(Input::Action {
         action: ResolvedAction {
             action: Action::OpenApp("Calculator".into()),
@@ -5452,8 +5273,7 @@ fn a_command_that_needs_a_target_still_says_no_target_app_without_one() {
 
 #[test]
 fn a_one_word_command_naming_an_on_screen_button_presses_it() {
-    // "clear" in Calculator was "Didn't catch that" (the one-word gate ran before
-    // trying the word as a button name).
+    // "clear" in Calculator was "Didn't catch that": the one-word gate ran before trying it as a button name.
     let mut s = Sim::new();
     s.desk = FakeDesktop::with_items(&[("AXButton", "Clear"), ("AXButton", "Reply")]);
     s.text("clear");
@@ -5467,7 +5287,6 @@ fn a_one_word_command_naming_an_on_screen_button_presses_it() {
     );
     assert!(says(&fx).is_empty(), "{fx:?}");
 
-    // A one-word mishearing that names nothing on screen is still not sent to the planner.
     let mut s = Sim::new();
     s.desk = FakeDesktop::with_items(&[("AXButton", "Clear")]);
     s.text("Clip");
@@ -5488,7 +5307,6 @@ fn a_one_word_command_naming_an_on_screen_button_presses_it() {
 
 #[test]
 fn not_understood_also_says_what_was_heard() {
-    // One word that names nothing on screen is a mishearing (see the "Clip" test above).
     let mut s = Sim::new();
     s.text("banana");
     let fx = s.snap();
@@ -5590,8 +5408,6 @@ fn every_state_event_carries_the_target_app_or_null() {
     assert_eq!(target_apps(&fx), vec![None]);
 }
 
-// ---- The runtime tells the input tap when nothing is in flight or queued ------------------------
-
 #[test]
 fn the_cell_says_idle_unless_a_turn_a_perform_or_a_planner_task_is_running() {
     let mut s = Sim::new();
@@ -5632,8 +5448,6 @@ fn a_stop_or_a_kill_makes_it_idle_again() {
     assert!(s.cell.idle());
 }
 
-// ---- Pointer actions are judged by the element under their point -------------------------------
-
 type TitledFrame = (&'static str, (f64, f64, f64, f64));
 const POINTER_FRAMES: [TitledFrame; 3] = [
     ("Inbox", (0.0, 0.0, 600.0, 400.0)),
@@ -5641,7 +5455,7 @@ const POINTER_FRAMES: [TitledFrame; 3] = [
     ("Send", (100.0, 10.0, 60.0, 20.0)),
 ];
 
-/// Mail with frames: the window, Reply at (10..70, 10..30) and Send at (100..160, 10..30).
+/// Reply at x 10..70, Send at x 100..160.
 fn pointer_sim() -> Sim {
     let mut s = Sim::new();
     for (title, (x, y, w, h)) in POINTER_FRAMES {
@@ -5668,7 +5482,6 @@ fn drag_action(from: (f64, f64), to: (f64, f64)) -> ResolvedAction {
     ra(Action::DragAt { from, to }, None)
 }
 
-/// A pointer action as the planner hands it over, through the snapshot and the vetting.
 fn pointer_fx(s: &mut Sim, a: ResolvedAction) -> Vec<Effect> {
     s.do_action(a);
     s.snap()
@@ -5705,7 +5518,6 @@ fn a_click_on_a_lexicon_element_asks_and_the_sheet_names_it() {
 
 #[test]
 fn a_click_inside_no_known_element_is_performed_without_asking() {
-    // Only consequential actions are confirmed.
     let mut s = pointer_sim();
     let fx = pointer_fx(&mut s, click_action(700.0, 500.0));
     assert!(asks(&fx).is_empty(), "{fx:?}");
@@ -5734,8 +5546,7 @@ fn a_drag_is_judged_at_both_ends() {
     let mut s = pointer_sim();
     let fx = pointer_fx(&mut s, drag_action((110.0, 15.0), (20.0, 15.0)));
     assert_eq!(asks(&fx)[0].detail.as_deref(), Some("send"));
-    // Safe start, end in no known element: only consequential actions are confirmed,
-    // and a point with no facts is none.
+    // A point with no facts is not consequential.
     let mut s = pointer_sim();
     let fx = pointer_fx(&mut s, drag_action((20.0, 15.0), (700.0, 500.0)));
     assert!(asks(&fx).is_empty(), "{fx:?}");
@@ -5759,9 +5570,7 @@ fn opening_an_https_url_is_safe_class() {
 
 #[test]
 fn a_shortcut_the_user_says_runs_without_asking_unless_it_sends_or_trashes() {
-    // "paste", "reload", "go back" are the user's own words; asking "say yes" for them
-    // is friction. Only consequential actions are confirmed: only the denylist
-    // (safety.rs) asks (send, log out, move to Trash); quit, closing a tab and plain Enter run.
+    // Asking "say yes" for the user's own words is friction: only the denylist in safety.rs asks.
     for said in [
         "paste",
         "reload",
@@ -5796,15 +5605,9 @@ fn a_shortcut_the_user_says_runs_without_asking_unless_it_sends_or_trashes() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Voice, the final decides, not the start of speech
-// ---------------------------------------------------------------------------
-//
-// People pause inside a sentence, often for longer than the 800 ms that end an utterance. If a SpeechStart cancelled
-// the running task at once, the second half of a sentence would cancel the first, and a cough or an "uhm" (whose final
-// is empty) would kill the task with nothing in its place.
+// The final decides, not the start of speech: people pause longer than the 800 ms that end an utterance, and a
+// cough or an "uhm" (empty final) must not kill the task.
 
-/// A spoken command through the bus: speech start, then its final.
 fn say(s: &mut Sim, session: u64, text: &str) -> Vec<Effect> {
     let mut fx = s.step(speech_start(session));
     fx.extend(s.step(final_text(session, 1, text)));
@@ -5853,8 +5656,7 @@ fn the_rest_of_a_sentence_after_a_pause_joins_the_first_half() {
     let mut s = Sim::new();
     say(&mut s, 1, "write a mail to Anna");
     s.snap();
-    // A thinking pause of ~1.5 s: the first half's final came ~1 s after the words stopped (the
-    // endpoint and the transcription), and the user goes on 0.5 s after that.
+    // A thinking pause of ~1.5 s: the first final comes ~1 s after the words, the user goes on 0.5 s later.
     s.advance(500);
     let fx = say(&mut s, 2, "about the meeting tomorrow");
     assert!(
@@ -5874,8 +5676,7 @@ fn the_rest_of_a_sentence_after_a_pause_joins_the_first_half() {
 
 #[test]
 fn the_rest_of_a_sentence_after_a_done_action_goes_to_the_planner_with_the_first_half() {
-    // "Open Notes ... and type hi": the first half already ran locally; running it again could
-    // repeat it, so the planner gets the new words and is told the first half is done.
+    // The first half already ran locally, so the planner is told it is done.
     let mut s = Sim::new();
     say(&mut s, 1, "click Reply");
     let fx = s.snap();
@@ -5885,9 +5686,7 @@ fn the_rest_of_a_sentence_after_a_done_action_goes_to_the_planner_with_the_first
     say(&mut s, 2, "and then type hi");
     s.snap();
     let msg = &s.planner.started.last().expect("a planner turn").msg;
-    // Told only "(said right after "click seven and", which is already done)",
-    // the planner pressed 7 again (77 + 3). It now gets the whole sentence, which part is done and
-    // must not be repeated, and which part is left.
+    // Told only which part was done, the planner pressed 7 again (77 + 3): it gets the whole sentence.
     assert_eq!(
         msg,
         "The user said: \"click Reply and then type hi\". \"click Reply\" is already done: do not \
@@ -5926,8 +5725,7 @@ fn a_typed_command_never_joins_an_earlier_utterance() {
 
 #[test]
 fn just_the_name_starts_nothing_and_says_nothing() {
-    // "Atlas." alone is the user getting attention, not a task: no snapshot, no planner turn, no
-    // "Didn't catch that", and it is not a command that would void a running one.
+    // "Atlas." alone is the user getting attention: it does not void a running task either.
     let mut s = Sim::new();
     for (i, heard) in ["Atlas.", "Hey Atlas,", "okay atlas", "Atlas"]
         .into_iter()
@@ -5993,8 +5791,7 @@ fn after_a_stop_the_next_words_are_a_new_command() {
 
 #[test]
 fn quick_commands_one_after_another_stay_separate_and_local() {
-    // "Click Reply ... click Get Mail" with a short breath between: each is a whole command of its
-    // own, so the second is not glued to the first (and does not go to the planner).
+    // Two whole commands with a short breath between are not glued together.
     let mut s = Sim::new();
     say(&mut s, 1, "click Reply");
     let fx = s.snap();
@@ -6025,8 +5822,7 @@ fn words_two_seconds_after_the_first_half_arrived_are_a_new_command() {
 
 #[test]
 fn the_rest_of_a_sentence_joins_when_it_began_before_the_first_half_was_transcribed() {
-    // The real order: the speech part announces the second half (speech_start 2) before the first
-    // half's final is out; the late final 1 must not use up speech_start 2.
+    // The real order: speech_start 2 comes before final 1, which must not use it up.
     let mut s = Sim::new();
     s.step(speech_start(1));
     s.advance(1_500);
@@ -6045,8 +5841,7 @@ fn the_rest_of_a_sentence_joins_when_it_began_before_the_first_half_was_transcri
 
 #[test]
 fn the_rest_of_a_sentence_still_joins_when_the_user_typed_in_between() {
-    // The user typed while speaking; the takeover pause forgot the second half's
-    // speech start, so "3" ran alone ("Didn't catch that") instead of "calculate 12 times 3".
+    // The takeover pause forgot the second half's speech start, so "3" ran alone.
     let mut s = Sim::new();
     s.step(speech_start(1));
     s.advance(1_500);
@@ -6065,10 +5860,7 @@ fn the_rest_of_a_sentence_still_joins_when_the_user_typed_in_between() {
     );
 }
 
-// --- a takeover while the planner thinks -------------------------------------------------------
-// The user moved the mouse while "Calculate 12 times 3" was with the planner. The
-// pause cancelled the planner and parked nothing, so the resume found no turn and the command was
-// gone without a word.
+// A takeover while the planner thinks parked nothing, so the command was gone without a word.
 
 #[test]
 fn a_pause_before_the_planner_did_anything_restarts_its_task_at_the_resume() {
@@ -6101,9 +5893,7 @@ fn a_pause_after_the_planner_acted_does_not_run_its_task_again() {
 
 #[test]
 fn the_rest_of_a_sentence_after_a_half_run_on_the_prefetched_screen_is_not_run_again() {
-    // "Click 7" ran at once on the screen prefetched at its speech start, inside
-    // the same step that remembered how much was done before it; the rest ("plus 3 equals") then
-    // joined as if nothing had run, and the planner pressed 7 again (77 + 3).
+    // "Click 7" ran at once on the prefetched screen; the rest then joined as if nothing had run.
     let mut s = Sim::new();
     s.step(speech_start(1));
     s.snap();
@@ -6118,11 +5908,8 @@ fn the_rest_of_a_sentence_after_a_half_run_on_the_prefetched_screen_is_not_run_a
     assert!(msg.contains("do not do it again"), "{msg}");
 }
 
-// ---------------------------------------------------------------------------
-// "what is on my screen" described Microsoft Teams, which was not on the screen at
-// all. The target was the last app an activation named, and the probe was asked only while no target
-// was known, so a missed activation kept the old app for good. Every command asks now.
-// ---------------------------------------------------------------------------
+// "what is on my screen" described an app that was not on it: a missed activation kept the old target for good, so
+// every command asks the probe.
 
 fn both_allowed() -> AppPolicy {
     let mut p = allowing(MAIL_BUNDLE);
@@ -6158,16 +5945,10 @@ fn a_probe_that_finds_nothing_keeps_the_app_already_known() {
     assert_eq!(snapshot_requests(&fx), vec![&mail_app()], "{fx:?}");
 }
 
-// ---------------------------------------------------------------------------
-// An approval keeps its app. Before, the front app was asked again
-// on every way into a turn, including a speech start while the sheet is up (Confirming is not
-// "busy"), the resume of a parked approval and the retake in `advance`. The user's "yes" then
-// snapshotted whatever was in front (Calculator), and `rebind` refused the approved Mail action with
-// `stale_target`. An approved action is never re-probed: it is snapshotted in the app it was asked in.
-// ---------------------------------------------------------------------------
+// An approved action is never re-probed: it is snapshotted in the app it was asked in, or the "yes" lands on
+// whatever is in front and is refused as stale.
 
-/// "click Send" asked on Mail, then the probe starts answering Calculator (the user looked away or
-/// the tracker missed an activation). Five seconds pass, so the approval cannot reuse the old picture.
+/// Five seconds pass, so the approval cannot reuse the old picture.
 fn ask_on_mail_while_calculator_is_in_front() -> (Sim, ConfirmRequest) {
     let mut s = Sim::new();
     let req = s.run_to_ask("click Send");
@@ -6177,7 +5958,6 @@ fn ask_on_mail_while_calculator_is_in_front() -> (Sim, ConfirmRequest) {
     (s, req)
 }
 
-/// Every snapshot this batch asks for is of Mail, the app the approved action belongs to.
 fn assert_only_mail_is_snapshotted(fx: &[Effect], what: &str) {
     for app in snapshot_requests(fx) {
         assert!(
@@ -6187,7 +5967,6 @@ fn assert_only_mail_is_snapshotted(fx: &[Effect], what: &str) {
     }
 }
 
-/// The approved press of "Send" went out on Mail, with no refusal on the way.
 fn assert_sent_on_mail(fx: &[Effect], what: &str) {
     let p = performs(fx);
     assert_eq!(p.len(), 1, "{what}: expected the approved perform: {fx:?}");
@@ -6204,7 +5983,6 @@ fn assert_sent_on_mail(fx: &[Effect], what: &str) {
 #[test]
 fn a_spoken_yes_snapshots_the_app_the_sheet_was_asked_in_not_the_one_in_front_now() {
     let (mut s, _req) = ask_on_mail_while_calculator_is_in_front();
-    // The speech start refreshes the front app (Calculator); what it prefetches is not constrained.
     s.step(speech_start(9));
     let fx = s.step(final_text(9, 2, "yes"));
     assert_only_mail_is_snapshotted(&fx, "the yes");
@@ -6212,7 +5990,6 @@ fn a_spoken_yes_snapshots_the_app_the_sheet_was_asked_in_not_the_one_in_front_no
         fx
     } else {
         assert_eq!(snapshot_requests(&fx).len(), 1, "{fx:?}");
-        // The executor snapshots the app it is asked for: Mail.
         s.snap()
     };
     assert_only_mail_is_snapshotted(&fx, "the answer to the snapshot");
@@ -6221,8 +5998,7 @@ fn a_spoken_yes_snapshots_the_app_the_sheet_was_asked_in_not_the_one_in_front_no
 
 #[test]
 fn a_spoken_yes_works_when_the_speech_start_prefetch_was_of_the_front_app() {
-    // The more realistic run: the executor answers the speech-start prefetch with a snapshot of
-    // Calculator, so the newest picture is of the wrong app when the yes arrives.
+    // The speech-start prefetch is of Calculator, so the newest picture is of the wrong app when the yes arrives.
     let (mut s, _req) = ask_on_mail_while_calculator_is_in_front();
     let fx = s.step(speech_start(9));
     if !snapshot_requests(&fx).is_empty() {
@@ -6244,7 +6020,6 @@ fn a_spoken_yes_works_when_the_speech_start_prefetch_was_of_the_front_app() {
 
 #[test]
 fn a_button_approval_after_a_tracker_activation_keeps_the_app() {
-    // The approval by the button with no speech start: the tracker saw Calculator come to the front.
     let (mut s, req) = ask_on_mail_while_calculator_is_in_front();
     s.step(Input::Frontmost(calc_app()));
     let fx = s.confirm(&req.id, ConfirmAnswer::Once);
@@ -6256,8 +6031,6 @@ fn a_button_approval_after_a_tracker_activation_keeps_the_app() {
 
 #[test]
 fn a_parked_approval_resumes_in_its_own_app_not_the_one_the_probe_finds() {
-    // The mouse travels to the Approve button (pause), the approval waits for the resume, and the
-    // resume looks at the app it was about, not at the one in front.
     let (mut s, req) = ask_on_mail_while_calculator_is_in_front();
     s.user(UserInput::MouseMove {
         dx: 40.0,
@@ -6281,9 +6054,7 @@ fn a_parked_approval_resumes_in_its_own_app_not_the_one_the_probe_finds() {
 
 #[test]
 fn an_approval_snapshots_the_app_by_the_name_it_was_asked_in_not_by_its_bundle_id() {
-    // `approved_app` took the display name from the newest picture or the front app, and
-    // fell back to the bundle id when neither was the app (here both are Calculator). The HUD then
-    // read "com.apple.mail". The name is kept in the pending confirmation from the moment it is asked.
+    // With neither the newest picture nor the front app being Mail, the HUD read "com.apple.mail".
     let (mut s, req) = ask_on_mail_while_calculator_is_in_front();
     let fx = s.step(speech_start(9));
     assert!(
@@ -6304,8 +6075,7 @@ fn an_approval_snapshots_the_app_by_the_name_it_was_asked_in_not_by_its_bundle_i
 
 #[test]
 fn an_approved_action_whose_element_is_gone_is_still_refused_as_stale_target() {
-    // Guard: keeping the app does not widen the approval. The snapshot is of Mail, but the approved
-    // button is gone: `stale_target` and nothing performed.
+    // Keeping the app does not widen the approval: the approved button is gone.
     let (mut s, req) = ask_on_mail_while_calculator_is_in_front();
     s.desk = FakeDesktop::with_items(&[("AXButton", "Reply")]);
     let fx = s.confirm(&req.id, ConfirmAnswer::Once);
@@ -6317,8 +6087,7 @@ fn an_approved_action_whose_element_is_gone_is_still_refused_as_stale_target() {
 
 #[test]
 fn a_replan_asks_the_probe_so_the_next_turn_sees_the_app_the_task_opened() {
-    // Guard (passes today): the planner's next turn is of whatever is in front after its work, e.g.
-    // Calculator after "open Calculator".
+    // The planner's next turn is of whatever is in front after its work.
     let mut s = Sim::with_policy(both_allowed());
     let pe = planner_task(&mut s);
     let (p, calls) = probe(Some(calc_app()));
@@ -6330,8 +6099,7 @@ fn a_replan_asks_the_probe_so_the_next_turn_sees_the_app_the_task_opened() {
 
 #[test]
 fn the_wire_code_of_a_type_aimed_at_a_non_text_element_is_not_performed_not_a_text_box() {
-    // New `AxErr::NotATextBox`: the receipt the planner reads under "--- last turn". Distinct from
-    // `not_performed_attribute_unsupported`, whose legend advice is to click the field's middle.
+    // Distinct from `not_performed_attribute_unsupported`, whose legend advice is to click the field's middle.
     let mut s = Sim::new();
     let id = s.run_to_perform("click Reply");
     let fx = s.deliver(
@@ -6342,17 +6110,9 @@ fn the_wire_code_of_a_type_aimed_at_a_non_text_element_is_not_performed_not_a_te
     one_not_delivered(&fx, "not_performed_not_a_text_box");
 }
 
-// ---- `done` in the turn that does the work ---------------------------------------------
-// Today a turn that ran lines is always followed by a replan, so the model needs a whole extra turn
-// to write `done`. The planner may now write `done` right after its commands; the port tells the
-// runtime with `Input::PlannerSaidDone { epoch }` (only for the `done` command: fail, ask, answer,
-// ignore, a cap and a planner error stay `Input::PlannerDone`, which always ends the task).
-// The runtime ends the task on `PlannerSaidDone` only when every command of the turn was delivered
-// and verified; otherwise it replans exactly as if the turn had ended without `done`. The receipt of
-// the last command usually arrives AFTER the done (both travel the same queue, the OS call is slower),
-// so each case runs in both orders.
+// The receipt of the last command usually arrives AFTER the `done` (the OS call is slower), so each case runs in
+// both orders.
 
-/// The newest planner of the sim says `done` (bare, or with a summary).
 fn said_done_with(s: &mut Sim, summary: Option<&str>) -> Vec<Effect> {
     let epoch = s
         .planner
@@ -6370,8 +6130,7 @@ fn said_done(s: &mut Sim) -> Vec<Effect> {
     said_done_with(s, None)
 }
 
-/// A `done` behind commands that went through is taken after the screen was read, after a press twice: gives it
-/// that.
+/// A clean `done` is taken only after the screen was read, after a press twice.
 fn read_for_done(s: &mut Sim, all: &mut Vec<Effect>) {
     if snapshot_requests(all).is_empty() {
         return;
@@ -6384,9 +6143,6 @@ fn read_for_done(s: &mut Sim, all: &mut Vec<Effect>) {
     }
 }
 
-/// The planner presses Reply and says `done`; the receipt is `d`/`v`, arriving before the done or
-/// after it. Returns every effect of the done and the receipt, in the order they happened, and of the
-/// reading that a clean one needs.
 fn press_done_deliver(
     s: &mut Sim,
     pe: Epoch,
@@ -6492,7 +6248,7 @@ fn a_done_after_a_delivery_that_was_not_clean_replans_like_a_turn_without_done()
 
 #[test]
 fn a_done_after_a_line_refused_before_it_was_performed_replans() {
-    // `Press` of a node that is not on the screen: refused as `stale_target`, no `Delivered` at all.
+    // Refused as `stale_target`: no `Delivered` at all.
     for done_first in [true, false] {
         let mut s = Sim::new();
         let _pe = planner_task(&mut s);
@@ -6552,7 +6308,6 @@ fn a_failed_line_that_skipped_the_next_one_makes_the_turn_unclean() {
         Delivery::NotPerformed(AxErr::ActionUnsupported),
         VerifyOutcome::NoEvidence,
     );
-    // The second line was already on its way: dropped.
     let view = s.desk.snapshot(s.now);
     let get_mail = s.desk.id_of("Get Mail");
     assert!(s
@@ -6569,12 +6324,10 @@ fn a_failed_line_that_skipped_the_next_one_makes_the_turn_unclean() {
 fn the_cleanliness_of_a_turn_does_not_carry_over_to_the_next_turn() {
     let mut s = Sim::new();
     let pe = planner_task(&mut s);
-    // Turn 0: unverified, so the done is not taken.
     let all = press_done_deliver(&mut s, pe, Delivery::Sent, VerifyOutcome::NoEvidence, true);
     assert_eq!(snapshot_requests(&all).len(), 1, "{all:?}");
     let fx = s.snap();
     assert_eq!(planner_starts(&fx)[0].turn.index, 1);
-    // Turn 1: clean, and its done ends the task.
     let all = press_done_deliver(&mut s, pe, Delivery::Sent, VerifyOutcome::Verified, true);
     assert_eq!(snapshot_requests(&all).len(), 2, "{all:?}");
     assert!(planner_starts(&all).is_empty(), "{all:?}");
@@ -6584,8 +6337,7 @@ fn the_cleanliness_of_a_turn_does_not_carry_over_to_the_next_turn() {
 
 #[test]
 fn a_done_after_a_takeover_starts_nothing() {
-    // The user took over while the press was in flight: the planner is cancelled and the late receipt is
-    // "interrupted". That is the user's intent moving on, not a turn to repeat.
+    // A takeover is the user's intent moving on, not a turn to repeat.
     let mut s = Sim::new();
     let pe = planner_task(&mut s);
     let id = planner_press(&mut s, "Reply", pe);
@@ -6600,8 +6352,7 @@ fn a_done_after_a_takeover_starts_nothing() {
 
 #[test]
 fn a_planner_done_that_is_not_the_done_command_always_ends_the_task() {
-    // fail, ask, answer, a cap and a planner error arrive as `PlannerDone`: after an unclean line they
-    // still end the task (a replan would loop on a cap and talk over an `ask`).
+    // A replan here would loop on a cap and talk over an `ask`.
     let mut s = Sim::new();
     let pe = planner_task(&mut s);
     let id = planner_press(&mut s, "Reply", pe);
@@ -6623,7 +6374,6 @@ fn a_done_with_no_lines_ends_the_task() {
 
 #[test]
 fn a_done_from_a_planner_that_is_not_the_active_one_changes_nothing() {
-    // No planner task at all.
     let mut s = Sim::new();
     assert!(s
         .step(Input::PlannerSaidDone {
@@ -6631,7 +6381,6 @@ fn a_done_from_a_planner_that_is_not_the_active_one_changes_nothing() {
             summary: Some("all set".to_string()),
         })
         .is_empty());
-    // A stale epoch: says nothing about the current task, which can still replan.
     let pe = planner_task(&mut s);
     let fx = s.step(Input::PlannerSaidDone {
         epoch: Epoch(pe.0 + 5),
@@ -6644,10 +6393,7 @@ fn a_done_from_a_planner_that_is_not_the_active_one_changes_nothing() {
     assert_eq!(snapshot_requests(&fx).len(), 1, "{fx:?}");
 }
 
-// ---- The HUD between two turns --------------------------------------------------------
-// From the last action of a turn until the next turn's first line the HUD shows Acting: the task is
-// going on, and "Thinking" there is the pause the user notices. Before the task has acted at all it
-// is still Thinking.
+// Between two turns the HUD shows Acting: "Thinking" there is the pause the user notices.
 
 #[test]
 fn the_hud_says_thinking_until_the_task_has_acted() {
@@ -6656,7 +6402,6 @@ fn the_hud_says_thinking_until_the_task_has_acted() {
     let fx = s.snap();
     assert_eq!(planner_starts(&fx).len(), 1);
     assert_eq!(last_state(&fx), Some(UiState::Thinking));
-    // A replan of a turn that performed nothing (only marks or a say) is still Thinking.
     let pe = s.planner.started[0].epoch;
     s.step(Input::PlannerReplan { epoch: pe });
     let fx = s.snap();
@@ -6680,7 +6425,6 @@ fn the_hud_stays_acting_from_the_last_action_to_the_next_turns_first_line() {
         "the task keeps going: {seen:?}"
     );
 
-    // The next turn's first line: waiting for its snapshot is not "thinking" either.
     let view = s.desk.snapshot(s.now);
     let target = s.desk.id_of("Get Mail");
     let mut line = s.action_in(&view, ra(Action::Press, Some(target)), pe);
@@ -6694,21 +6438,8 @@ fn the_hud_stays_acting_from_the_last_action_to_the_next_turns_first_line() {
     assert_eq!(last_state(&line), Some(UiState::Acting));
 }
 
-// ---- "Done" is announced by the runtime, and only when it took the done -----
-// `Input::PlannerSaidDone { epoch, summary: Option<String> }`. `summary` is the text the
-// planner wrote after `done` (`None` for a bare or blank `done`). The port says and
-// transcribes nothing for `done`: the runtime emits, on the clean path only,
-//   `UiEvent::Transcript { session: None, text: "Atlas: <summary or \"done\">", stage: Final }` and
-//   `UiEvent::Say { text: "<summary or \"Done\">", kind: SayKind::Say }`, once each.
-// A done that is not taken replans with one extra note in `turn.last_turn`:
-//   "done not taken: <command> was not verified; if the screenshot shows the request is complete
-//    write done alone, do not repeat it"  (<command> is the command's own note text, e.g. Press "Reply").
-// Loop guard, no turn cap: two consecutive turns whose done was not taken and whose commands are the
-// same end the task with `Say { "I couldn't do that.", SayKind::Error }` (it was
-// "I couldn't confirm it worked", and a second refusal caused only by delivered_unverified receipts is
-// accepted as "Done, I think — please check." instead; see the `f8_` tests).
+// "Done" is announced by the runtime, not the port, and only when it took the done.
 
-/// `press_done_deliver` for any button, with a summary on the done.
 fn press_done_with(
     s: &mut Sim,
     pe: Epoch,
@@ -6831,8 +6562,6 @@ fn a_done_with_no_lines_says_done_and_a_done_nobody_owns_says_nothing() {
         "{all:?}"
     );
 
-    // The user took over while the press was in flight: the planner is cancelled; a late done says
-    // nothing (the task did not end by itself).
     let mut s = Sim::new();
     let pe = planner_task(&mut s);
     let id = planner_press(&mut s, "Reply", pe);
@@ -6845,9 +6574,7 @@ fn a_done_with_no_lines_says_done_and_a_done_nobody_owns_says_nothing() {
 
 #[test]
 fn the_same_commands_twice_with_a_done_that_is_not_taken_end_the_task_as_a_fail() {
-    // `Sent`/`NoEvidence` (delivered_unverified) in both turns ends as "Done, I think"; the fail path is for a REAL
-    // failure, so the press is refused (not_delivered) both times, and the wording is "I couldn't do that.": "I couldn't
-    // confirm it worked" is only true when the work may have been done.
+    // Unverified receipts end as "Done, I think"; the fail path needs a real refusal.
     let refused = Delivery::Refused(RefuseReason::Covered);
     for done_first in [true, false] {
         let mut s = Sim::new();
@@ -6869,7 +6596,6 @@ fn the_same_commands_twice_with_a_done_that_is_not_taken_end_the_task_as_a_fail(
             "the first one replans: {fx:?}"
         );
 
-        // Turn 1 repeats the press, and its done is again not taken.
         let all = press_done_with(
             &mut s,
             pe,
@@ -6901,7 +6627,6 @@ fn the_same_commands_twice_with_a_done_that_is_not_taken_end_the_task_as_a_fail(
 
 #[test]
 fn the_loop_guard_needs_the_same_commands_and_consecutive_refused_dones() {
-    // Different commands in the second turn: the planner is trying something else, so it replans.
     let mut s = Sim::new();
     let pe = planner_task(&mut s);
     press_done_with(
@@ -6928,7 +6653,6 @@ fn the_loop_guard_needs_the_same_commands_and_consecutive_refused_dones() {
     let fx = s.snap();
     assert_eq!(planner_starts(&fx)[0].turn.index, 2, "{fx:?}");
 
-    // Same commands, but the second turn's done is taken (verified this time): the task is done.
     let mut s = Sim::new();
     let pe = planner_task(&mut s);
     press_done_with(
@@ -6956,7 +6680,6 @@ fn the_loop_guard_needs_the_same_commands_and_consecutive_refused_dones() {
         "{all:?}"
     );
 
-    // A turn without a done in between: the refused dones are not consecutive.
     let mut s = Sim::new();
     let pe = planner_task(&mut s);
     press_done_with(
@@ -6986,14 +6709,8 @@ fn the_loop_guard_needs_the_same_commands_and_consecutive_refused_dones() {
     assert_eq!(snapshot_requests(&all).len(), 1, "{all:?}");
 }
 
-// ---- The replan keeps a compact history of the task's earlier turns -----------
-// With the notes of the last turn only, a planner on its third turn would not know what turns 0 and 1 had done and
-// would repeat them. So `turn.last_turn` of turn N starts with one
-// line per earlier turn (oldest first, the last turn excluded), `turn <k>: <that turn's commands and
-// their dispositions>` with k the 0-based turn index, each at most 160 chars, the newest 10 turns
-// kept; the last turn's own receipt notes follow, as before. The history is per task.
+// With only the last turn's notes, a planner on its third turn would repeat what the earlier ones did.
 
-/// Press `title`, deliver `d`/`v`, replan; returns the next turn's request.
 fn press_and_replan(
     s: &mut Sim,
     title: &str,
@@ -7031,10 +6748,8 @@ fn a_replan_carries_one_line_per_earlier_turn_before_the_last_turns_notes() {
         Delivery::Sent,
         VerifyOutcome::NoEvidence,
     );
-    // Turn 1 follows turn 0 directly: there is no earlier turn than the last one.
     assert_eq!(r1.turn.index, 1);
     assert!(history_lines(&r1).is_empty(), "{:?}", r1.turn.last_turn);
-    // Its receipt, and what to do about a press that changed nothing (before: the receipt only).
     assert_eq!(r1.turn.last_turn.len(), 2, "{:?}", r1.turn.last_turn);
 
     let r2 = press_and_replan(
@@ -7085,7 +6800,7 @@ fn a_replan_carries_one_line_per_earlier_turn_before_the_last_turns_notes() {
 fn a_history_line_is_capped_at_160_characters() {
     let mut s = Sim::new();
     let pe = planner_task(&mut s);
-    // Six commands in one turn: their notes alone are over 200 characters.
+    // Their notes alone are over 200 characters.
     for _ in 0..6 {
         let id = planner_press(&mut s, "Get Mail", pe);
         s.deliver(id, Delivery::Sent, VerifyOutcome::Verified);
@@ -7107,7 +6822,7 @@ fn a_history_line_is_capped_at_160_characters() {
 
 #[test]
 fn only_the_newest_thirty_turns_are_kept_in_the_history() {
-    // 30 (was 10): a long task that forgets its first turns repeats them.
+    // A long task that forgets its first turns repeats them.
     let mut s = Sim::new();
     let pe = planner_task(&mut s);
     let mut req = None;
@@ -7191,14 +6906,7 @@ fn a_new_task_starts_with_no_history() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Loop guard false positive, log lines, the
-// port-refused-done guard and the hard turn cap.
-// ---------------------------------------------------------------------------
-
-/// The planner (epoch `pe`) presses an element this screen does not have, as seen on an older view
-/// of it (`name` is its title there), then writes `done`. The line is refused `stale_target` before
-/// it is performed; returns the effects of the done and of the snapshot that refuses the line.
+/// Presses an element seen on an older view (`name` is its title there), then writes `done`.
 fn stale_press_done(s: &mut Sim, pe: Epoch, name: &str) -> Vec<Effect> {
     let mut older = FakeDesktop::with_items(&[("AXButton", name)]);
     let view = older.snapshot(s.now);
@@ -7212,9 +6920,8 @@ fn stale_press_done(s: &mut Sim, pe: Epoch, name: &str) -> Vec<Effect> {
 
 #[test]
 fn two_different_refused_lines_with_a_done_each_are_not_a_loop() {
-    // A line refused before its description exists wrote the placeholder "a command -> not_delivered
-    // (stale_target)", so two DIFFERENT stale presses looked like "the same commands" and the loop
-    // guard ended a task that was only retrying other things.
+    // A placeholder note for a line refused before its description made two DIFFERENT stale presses look the same,
+    // and the loop guard ended the task.
     let mut s = Sim::new();
     let pe = planner_task(&mut s);
     let all = stale_press_done(&mut s, pe, "Alpha");
@@ -7245,8 +6952,7 @@ fn a_done_not_taken_and_the_loop_guard_leave_codes_only_log_lines() {
 
     let mut s = Sim::new();
     let pe = planner_task(&mut s);
-    // Turn 0: the press is refused (an unverified press twice now ends as "Done, I think", so
-    // the failing loop guard needs a real failure), so the done is not taken.
+    // The failing loop guard needs a real refusal: unverified twice ends as "Done, I think".
     let refused = Delivery::Refused(RefuseReason::Covered);
     press_done_with(
         &mut s,
@@ -7258,7 +6964,6 @@ fn a_done_not_taken_and_the_loop_guard_leave_codes_only_log_lines() {
         Some("SECRETSUMMARY"),
     );
     s.snap();
-    // Turn 1: the same press again; its done is refused a second time and the task ends.
     let all = press_done_with(
         &mut s,
         pe,
@@ -7275,7 +6980,7 @@ fn a_done_not_taken_and_the_loop_guard_leave_codes_only_log_lines() {
         .lines()
         .map(|l| l.split_once(' ').map_or(l, |(_, rest)| rest))
         .collect();
-    // The first non-verified disposition code, nothing else of the turn (no label, no summary).
+    // Codes only: no label, no summary.
     let first = format!(
         "[atlas] task {} turn 0 done not taken (not_delivered/refused_covered)",
         pe.0
@@ -7290,8 +6995,6 @@ fn a_done_not_taken_and_the_loop_guard_leave_codes_only_log_lines() {
 
 #[test]
 fn the_loop_guard_failure_is_also_a_transcript_line() {
-    // Like a port failure, the guard's failure shows in the transcript strip, not only as a Say.
-    // Refused (not_delivered) presses, not unverified ones, and the new wording.
     let refused = Delivery::Refused(RefuseReason::Covered);
     let mut s = Sim::new();
     let pe = planner_task(&mut s);
@@ -7327,11 +7030,7 @@ fn the_loop_guard_failure_is_also_a_transcript_line() {
     );
 }
 
-// The port itself refuses a `done` that followed a line it rejected and asks for a
-// replan. That refusal now travels as `Input::PlannerRefusedDone { epoch, lines }` (instead of
-// `PlannerReplan`): `lines` are the rejected lines of the turn as the port reported them. The runtime
-// replans exactly as for `PlannerReplan`, and a second one in a row with the same `lines` ends the task
-// like the loop guard of `resolve_done` ("I couldn't do that." Error, a Transcript line).
+// The port itself refuses a `done` behind a line it rejected: the same rejected lines twice in a row end the task.
 
 fn port_refused_done(s: &mut Sim, pe: Epoch, lines: &[&str]) -> Vec<Effect> {
     s.step(Input::PlannerRefusedDone {
@@ -7351,7 +7050,6 @@ fn a_port_refused_done_replans_like_a_replan() {
     let starts = planner_starts(&fx);
     assert_eq!(starts.len(), 1, "{fx:?}");
     assert_eq!(starts[0].turn.index, 1);
-    // A stale epoch changes nothing.
     assert!(s
         .step(Input::PlannerRefusedDone {
             epoch: Epoch(pe.0 + 5),
@@ -7368,7 +7066,6 @@ fn two_port_refused_dones_with_the_same_rejected_lines_end_the_task() {
     assert_eq!(snapshot_requests(&fx).len(), 1, "{fx:?}");
     s.snap();
     let fx = port_refused_done(&mut s, pe, &["click @99"]);
-    // The loop guard's failure says "I couldn't do that." (it was "I couldn't confirm it worked").
     assert_eq!(
         says(&fx),
         vec![("I couldn't do that.".to_string(), SayKind::Error)],
@@ -7390,7 +7087,6 @@ fn two_port_refused_dones_with_the_same_rejected_lines_end_the_task() {
 
 #[test]
 fn port_refused_dones_need_the_same_lines_and_to_be_consecutive() {
-    // Different rejected lines: the planner is trying something else.
     let mut s = Sim::new();
     let pe = planner_task(&mut s);
     port_refused_done(&mut s, pe, &["click @99"]);
@@ -7399,7 +7095,6 @@ fn port_refused_dones_need_the_same_lines_and_to_be_consecutive() {
     assert!(says(&fx).is_empty(), "{fx:?}");
     assert_eq!(snapshot_requests(&fx).len(), 1, "{fx:?}");
 
-    // A turn with no refused done in between resets the count.
     let mut s = Sim::new();
     let pe = planner_task(&mut s);
     port_refused_done(&mut s, pe, &["click @99"]);
@@ -7413,8 +7108,6 @@ fn port_refused_dones_need_the_same_lines_and_to_be_consecutive() {
 
 #[test]
 fn a_task_ends_after_25_planner_turns() {
-    // Hard cap, whatever the turns did: 25 planner turns run; the replan that would start the 26th
-    // ends the task with a Say instead.
     let _lock = LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let logdir = tempfile::tempdir().unwrap();
     crate::atlas::logfile::install(logdir.path());
@@ -7439,7 +7132,7 @@ fn a_task_ends_after_25_planner_turns() {
     assert_eq!(last_state(&fx), Some(UiState::Idle), "{fx:?}");
     assert_eq!(s.planner.started.len(), 25, "no 26th turn");
 
-    // A log line names the task and the cap (codes and numbers only).
+    // Codes and numbers only.
     let log = std::fs::read_to_string(logdir.path().join("atlas.log")).unwrap_or_default();
     let prefix = format!("[atlas] task {} ", pe.0);
     assert!(
@@ -7450,14 +7143,7 @@ fn a_task_ends_after_25_planner_turns() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// `Effect::PlannerDoneTaken { epoch }`
-// ---------------------------------------------------------------------------
-// The port holds a `done` as pending session memory and cannot see whether the runtime took it. The
-// runtime says so with `Effect::PlannerDoneTaken { epoch }` (the executor forwards it to
-// `PlannerPort::done_taken`), emitted on exactly one path: the clean branch of `resolve_done`, the
-// one that says "Done" / the summary. Every other end of a task, whatever the planner wrote before it,
-// leaves the port without the signal, and the done is no memory.
+// The port holds a `done` as pending session memory: only the clean branch of `resolve_done` may confirm it.
 
 fn done_takens(fx: &[Effect]) -> Vec<Epoch> {
     fx.iter()
@@ -7485,7 +7171,6 @@ fn a_done_the_runtime_took_emits_planner_done_taken_once_with_the_tasks_epoch() 
                 summary,
             );
             assert_eq!(done_takens(&all), vec![pe], "{case}: {all:?}");
-            // It comes with the announcement, not before: both are the clean branch.
             assert_eq!(says(&all).len(), 1, "{case}: {all:?}");
         }
     }
@@ -7501,7 +7186,6 @@ fn a_done_with_no_lines_also_emits_it() {
 
 #[test]
 fn the_signal_waits_until_the_turns_receipts_are_in() {
-    // Done before the receipt: the runtime has not taken it yet, so there is nothing to tell.
     let mut s = Sim::new();
     let pe = planner_task(&mut s);
     let id = planner_press(&mut s, "Reply", pe);
@@ -7518,7 +7202,6 @@ fn a_done_that_is_not_taken_emits_nothing_and_the_later_taken_one_emits_once() {
         let case = format!("done_first={done_first}");
         let mut s = Sim::new();
         let pe = planner_task(&mut s);
-        // Turn 0: unverified, so the done is refused and the task replans.
         let mut all = press_done_with(
             &mut s,
             pe,
@@ -7530,7 +7213,6 @@ fn a_done_that_is_not_taken_emits_nothing_and_the_later_taken_one_emits_once() {
         );
         all.extend(s.snap());
         assert!(done_takens(&all).is_empty(), "{case}: {all:?}");
-        // Turn 1: verified this time; its done is taken.
         let second = press_done_with(
             &mut s,
             pe,
@@ -7552,7 +7234,6 @@ fn the_loop_guard_ending_the_task_emits_no_signal() {
         let pe = planner_task(&mut s);
         let mut all = Vec::new();
         for _ in 0..2 {
-            // Refused presses (a real failure); two unverified ones end as "Done, I think".
             all.extend(press_done_with(
                 &mut s,
                 pe,
@@ -7592,7 +7273,7 @@ fn the_25_turn_cap_after_a_refused_done_emits_no_signal() {
 
     let mut s = Sim::new();
     let pe = planner_task(&mut s);
-    // Turn 0 ends with a done the runtime refuses (unverified): this is the done the port holds.
+    // This refused done is the one the port holds.
     let mut all = press_done_with(
         &mut s,
         pe,
@@ -7603,7 +7284,6 @@ fn the_25_turn_cap_after_a_refused_done_emits_no_signal() {
         Some("all set"),
     );
     all.extend(s.snap());
-    // Then plain replans until the cap ends the task.
     for _ in 0..40 {
         let fx = s.step(Input::PlannerReplan { epoch: pe });
         let capped = !says(&fx).is_empty();
@@ -7623,9 +7303,7 @@ fn the_25_turn_cap_after_a_refused_done_emits_no_signal() {
 
 #[test]
 fn a_confirmation_asked_in_the_same_turn_as_the_done_emits_no_signal_whatever_the_answer() {
-    // `click @Send` + `done "Sent"`: the risky click asks, which ends the planner's task. The late
-    // `PlannerSaidDone` is ignored, so the runtime never took a done; the human's answer changes
-    // nothing about that.
+    // The risky click asks, which ends the planner's task: the late `done` is never taken.
     for done_before_the_ask in [true, false] {
         for answer in [ConfirmAnswer::Deny, ConfirmAnswer::Once] {
             let case = format!("done_before_the_ask={done_before_the_ask}, answer={answer:?}");
@@ -7661,8 +7339,6 @@ fn a_confirmation_asked_in_the_same_turn_as_the_done_emits_no_signal_whatever_th
 
 #[test]
 fn a_stop_or_a_kill_after_a_refused_done_emits_no_signal() {
-    // The user stops (or hits the kill switch) with a refused done on record, with the next turn
-    // waiting for its snapshot or after it started; a late done or receipt afterwards is ignored.
     for how in ["stop", "kill"] {
         let mut s = Sim::new();
         let pe = planner_task(&mut s);
@@ -7679,7 +7355,7 @@ fn a_stop_or_a_kill_after_a_refused_done_emits_no_signal() {
         assert_eq!(s.planner.started.len(), 2, "{how}: the task replanned");
         match how {
             "stop" => all.extend(s.step(Input::Stop)),
-            // A kill the takeover cell confirms (a bare signal is only a wake-up).
+            // A bare signal is only a wake-up: the cell must confirm the kill.
             _ => all.extend(s.publish(Some(Signal::Kill))),
         }
         all.extend(said_done_with(&mut s, Some("all set")));
@@ -7712,7 +7388,7 @@ fn a_takeover_between_the_done_and_its_receipt_emits_no_signal() {
 
 #[test]
 fn a_planner_end_that_is_not_the_done_command_emits_no_signal() {
-    // fail, ask, answer, a cap, a planner error: `PlannerDone`, which the port remembers itself.
+    // The port remembers a `PlannerDone` itself.
     let mut s = Sim::new();
     let pe = planner_task(&mut s);
     let id = planner_press(&mut s, "Reply", pe);
@@ -7723,7 +7399,6 @@ fn a_planner_end_that_is_not_the_done_command_emits_no_signal() {
 
 #[test]
 fn a_done_from_a_planner_that_is_not_the_active_one_emits_no_signal() {
-    // No task at all, then a stale epoch, then the right epoch after the task already ended.
     let mut s = Sim::new();
     let fx = s.step(Input::PlannerSaidDone {
         epoch: s.epoch.current(),
@@ -7738,19 +7413,12 @@ fn a_done_from_a_planner_that_is_not_the_active_one_emits_no_signal() {
     assert!(done_takens(&fx).is_empty(), "{fx:?}");
     let first = said_done(&mut s);
     assert_eq!(done_takens(&first), vec![pe], "{first:?}");
-    // The task is over: a second done for it is ignored, so no second signal.
     let again = said_done(&mut s);
     assert!(done_takens(&again).is_empty(), "{again:?}");
 }
 
-// ---------------------------------------------------------------------------
-// A fresh snapshot near the end of speech.
-// The snapshot prefetched at `SpeechStart` is older than `MAX_SNAPSHOT_AGE_MS` (2000 ms) by the time a
-// long sentence ends, so the Final took a new one and waited for it. A `Partial` after the first
-// prefetch now re-prefetches (`TakeSnapshot`) when the newest snapshot is older than ~1200 ms, with at
-// most one request in flight, so the Final finds one younger than 2000 ms. Nothing changes while a
-// task is running, paused or killed, and a `Partial` with no earlier prefetch asks for nothing.
-// ---------------------------------------------------------------------------
+// By the end of a long sentence the speech-start prefetch is over 2000 ms old, so a Partial re-prefetches once it
+// is older than ~1200 ms and the Final need not wait.
 
 #[test]
 fn a_partial_after_an_old_prefetch_takes_a_fresh_snapshot_so_the_final_can_act_at_once() {
@@ -7768,7 +7436,6 @@ fn a_partial_after_an_old_prefetch_takes_a_fresh_snapshot_so_the_final_can_act_a
     assert!(!has_perform(&fx), "a prefetch alone does nothing: {fx:?}");
     let fx = s.snap(); // taken at 2500
     assert!(!has_perform(&fx), "{fx:?}");
-    // The final comes 1500 ms after that: the first snapshot is 3000 ms old, the second 1500.
     s.advance(1_500);
     let fx = s.step(final_text(1, 3, "click reply."));
     assert!(
@@ -7797,14 +7464,12 @@ fn only_one_refresh_is_in_flight_and_the_next_one_waits_for_the_snapshot_to_age_
     s.advance(1_500);
     let fx = s.step(partial(1, 1, "click ", "Rep"));
     assert_eq!(snapshot_requests(&fx).len(), 1, "{fx:?}");
-    // Still unanswered: more partials do not pile up requests.
     s.advance(100);
     let fx = s.step(partial(1, 2, "click ", "Reply"));
     assert!(snapshot_requests(&fx).is_empty(), "one in flight: {fx:?}");
     s.advance(100);
     let fx = s.step(partial(1, 3, "click reply", ""));
     assert!(snapshot_requests(&fx).is_empty(), "one in flight: {fx:?}");
-    // Answered (taken at 1700): young again, then old again.
     s.snap();
     s.advance(1_000);
     let fx = s.step(partial(1, 4, "click reply", " now"));
@@ -7828,15 +7493,12 @@ fn a_partial_with_no_earlier_prefetch_asks_for_nothing() {
 
 #[test]
 fn a_partial_does_not_disturb_a_running_task_a_pause_or_a_kill() {
-    // Running task (Thinking): the speech heard meanwhile may be a new command, but no snapshot of
-    // its own is taken for it (the same rule as `SpeechStart`).
     let mut s = Sim::new();
     planner_task(&mut s);
     s.advance(3_000);
     let fx = s.step(partial(1, 1, "stop ", "that"));
     assert!(snapshot_requests(&fx).is_empty(), "task running: {fx:?}");
 
-    // Paused (keyboard blind): nothing is requested.
     let mut s = Sim::new();
     s.step(speech_start(1));
     s.snap();
@@ -7845,7 +7507,6 @@ fn a_partial_does_not_disturb_a_running_task_a_pause_or_a_kill() {
     let fx = s.step(partial(1, 1, "click ", "Rep"));
     assert!(snapshot_requests(&fx).is_empty(), "paused: {fx:?}");
 
-    // Killed: nothing is requested.
     let mut s = Sim::new();
     s.step(speech_start(1));
     s.snap();
@@ -7855,18 +7516,8 @@ fn a_partial_does_not_disturb_a_running_task_a_pause_or_a_kill() {
     assert!(snapshot_requests(&fx).is_empty(), "killed: {fx:?}");
 }
 
-// ---------------------------------------------------------------------------
-// The second refused done is softened when it is only unverified.
-// A second consecutive refused `done` with the same commands (the loop guard) is no failure when every
-// receipt was delivered_unverified (the click or key went out and nothing could be observed): the user would do by hand
-// what was done. So:
-// - the cause is only delivered_unverified receipts (of the second turn): the done is ACCEPTED, the
-//   user hears `Say { "Done, I think — please check.", SayKind::Say }` (and a Transcript line), the log
-//   has `done accepted unverified`, and the task is over. It is NOT cleanly verified, so the runtime
-//   does not emit `PlannerDoneTaken`: the port must not remember it as a done task (session memory).
-// - any not_delivered receipt among the cause keeps the fail path, now worded "I couldn't do that."
-//   (the existing loop-guard tests above were updated to it).
-// ---------------------------------------------------------------------------
+// A second refused `done` caused only by delivered_unverified receipts is accepted ("Done, I think"), or the user
+// would redo by hand what was done. Not verified, so the port must not remember it as a done task.
 
 const DONE_I_THINK: &str = "Done, I think — please check.";
 
@@ -7956,7 +7607,7 @@ fn accepting_an_unverified_done_leaves_a_codes_only_log_line() {
     assert!(!log.contains("SECRETSUMMARY"), "{log}");
 }
 
-/// One planner turn with two commands, `Reply` unverified then `Get Mail` refused, and a done.
+/// `Reply` unverified, then `Get Mail` refused, then a done.
 fn mixed_turn_with_done(s: &mut Sim, pe: Epoch, done_first: bool) -> Vec<Effect> {
     let a = planner_press(s, "Reply", pe);
     let mut all = s.deliver(a, Delivery::Sent, VerifyOutcome::NoEvidence);
@@ -7992,7 +7643,6 @@ fn one_real_failure_among_unverified_receipts_keeps_the_fail_path() {
 
 #[test]
 fn it_is_the_second_turns_receipts_that_decide() {
-    // Turn 0 was only unverified; turn 1 repeats the press and it is now refused: a real failure.
     let mut s = Sim::new();
     let pe = planner_task(&mut s);
     press_done_with(
@@ -8021,18 +7671,9 @@ fn it_is_the_second_turns_receipts_that_decide() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Codes-only log lines. Words of the user or the screen never reach them.
-// - per perform: `[atlas-act] task <epoch> <action kind> -> <disposition>[ (<reason>)]`; the kind is
-//   the name of the `Action` variant (Press, TypeText, Key, ClickAt ...), never its payload; the
-//   parenthesized reason is left out when there is none, like the receipt notes.
-// - `[atlas] final→planner <N>ms`: from a voice Final to the `StartPlanner` of its task (0 ms on a
-//   prefetched snapshot).
-// - `[atlas] resolved local|planner|not_understood|ambiguous`: once per utterance that reached a
-//   decision, no text.
-// ---------------------------------------------------------------------------
+// Log lines carry codes only: words of the user or the screen never reach them.
 
-/// The lines of `atlas.log` without their wall-clock stamp.
+/// Without the wall-clock stamp.
 fn log_lines(dir: &std::path::Path) -> Vec<String> {
     std::fs::read_to_string(dir.join("atlas.log"))
         .unwrap_or_default()
@@ -8119,7 +7760,6 @@ fn the_time_from_the_final_to_the_planner_start_is_logged() {
     let logdir = tempfile::tempdir().unwrap();
     crate::atlas::logfile::install(logdir.path());
 
-    // No usable snapshot when the final comes: it waits for one.
     let mut s = Sim::new();
     s.step(speech_start(1));
     s.advance(300);
@@ -8134,7 +7774,6 @@ fn the_time_from_the_final_to_the_planner_start_is_logged() {
         "{lines:#?}"
     );
 
-    // A prefetched snapshot: the planner starts within the final's own step.
     let mut s = Sim::new();
     s.step(speech_start(2));
     s.snap();
@@ -8185,20 +7824,9 @@ fn the_resolver_outcome_of_each_utterance_is_logged_without_its_text() {
     assert!(!all.contains("SECRETBANANA"), "the utterance leaked: {all}");
 }
 
-// ---------------------------------------------------------------------------
-// What a click at a place hits, and keys that go to another app.
-// `click @N` on an element with no `press` is clicked at its frame centre, so the thing that
-//     gets clicked is whatever is at that point, not the element `vet` classified. `vet` now judges a
-//     `Press` that will fall back to a click by BOTH: the target and the element at its centre (the
-//     stricter risk decides), as it already does for a drag's two ends.
-// A planner `key cmd+space` is never performed (it types into the app in front and the keys that
-//     follow go there too): the line fails with a note that says `use spotlight "name"`.
-// Nit: the snapshot refresh near the end of speech belongs to THIS utterance's speech start and
-//     happens at most 3 times per utterance.
-// ---------------------------------------------------------------------------
+// An element with no `press` is clicked at its frame centre, so whatever is at that point is judged too.
 
-/// Mail with a framed group "Row" (no `press`, centre at (100, 50)) and a button titled `over` drawn over
-/// that centre; `over_frame` is the button's frame. Returns the group's id.
+/// A group "Row" with no `press` (centre at (100, 50)) and a button `over` drawn at `over_frame`. Returns the group.
 fn group_with_button_over_its_centre(
     over: &str,
     over_frame: (f64, f64, f64, f64),
@@ -8247,12 +7875,10 @@ fn the_same_goes_for_send_and_an_approval_performs_the_press_once() {
 
 #[test]
 fn a_group_with_a_safe_button_at_its_centre_or_a_delete_elsewhere_is_pressed_without_asking() {
-    // Control: a safe element at the centre.
     let (mut s, row) = group_with_button_over_its_centre("Reply", (80.0, 40.0, 40.0, 20.0));
     let fx = pointer_fx(&mut s, ra(Action::Press, Some(row)));
     assert!(asks(&fx).is_empty(), "{fx:?}");
     assert_eq!(performs(&fx).len(), 1, "{fx:?}");
-    // Control: Delete exists but is nowhere near the centre.
     let (mut s, row) = group_with_button_over_its_centre("Delete", (150.0, 70.0, 40.0, 20.0));
     let fx = pointer_fx(&mut s, ra(Action::Press, Some(row)));
     assert!(asks(&fx).is_empty(), "{fx:?}");
@@ -8267,7 +7893,6 @@ fn space_with_cmd() -> KeyCombo {
     }
 }
 
-/// One planner `key` line through snapshot and vetting: everything the runtime answered.
 fn planner_key_fx(s: &mut Sim, k: KeyCombo, pe: Epoch) -> Vec<Effect> {
     let view = s.desk.snapshot(s.now);
     let mut fx = s.action_in(&view, ra(Action::Key(k), None), pe);
@@ -8301,7 +7926,6 @@ fn the_refusal_halts_the_turn_like_any_failed_line() {
     let mut s = Sim::new();
     let pe = planner_task(&mut s);
     planner_key_fx(&mut s, space_with_cmd(), pe);
-    // The line after it was already on its way: dropped.
     let view = s.desk.snapshot(s.now);
     let reply = s.desk.id_of("Reply");
     let fx = s.action_in(&view, ra(Action::Press, Some(reply)), pe);
@@ -8317,7 +7941,7 @@ fn the_refusal_halts_the_turn_like_any_failed_line() {
 
 #[test]
 fn other_planner_keys_are_still_performed() {
-    // Guard: only the Spotlight shortcut is refused.
+    // Only the Spotlight shortcut is refused.
     for k in [
         combo("space", false),
         combo("tab", true),
@@ -8330,8 +7954,6 @@ fn other_planner_keys_are_still_performed() {
     }
 }
 
-// ---- Nit: the refresh belongs to this utterance and is capped
-
 #[test]
 fn a_partial_of_an_utterance_whose_speech_start_was_never_seen_refreshes_nothing() {
     let mut s = Sim::new();
@@ -8343,7 +7965,6 @@ fn a_partial_of_an_utterance_whose_speech_start_was_never_seen_refreshes_nothing
         snapshot_requests(&fx).is_empty(),
         "no SpeechStart for session 2: {fx:?}"
     );
-    // Control: the session that did start still refreshes.
     let fx = s.step(partial(1, 2, "click ", "Rep"));
     assert_eq!(snapshot_requests(&fx).len(), 1, "{fx:?}");
 }
@@ -8353,7 +7974,6 @@ fn a_late_partial_after_the_final_of_its_utterance_refreshes_nothing() {
     let mut s = Sim::new();
     s.step(speech_start(1));
     s.snap();
-    // One word that is nothing: the final is not understood and the runtime is idle again.
     s.step(final_text(1, 2, "Clip"));
     s.advance(3_000);
     let fx = s.step(partial(1, 3, "click ", "Rep"));
@@ -8378,7 +7998,6 @@ fn at_most_three_refreshes_per_utterance_and_a_new_utterance_starts_over() {
         }
     }
     assert_eq!(asked, 3, "five old-snapshot partials, three refreshes");
-    // The next utterance has its own allowance.
     s.step(final_text(1, 9, "Clip"));
     s.step(speech_start(2));
     s.snap();
@@ -8387,9 +8006,7 @@ fn at_most_three_refreshes_per_utterance_and_a_new_utterance_starts_over() {
     assert_eq!(snapshot_requests(&fx).len(), 1, "{fx:?}");
 }
 
-// ---- A Spotlight act that lost the keyboard mid-text halts the turn
-
-/// One planner `spotlight "<q>"` line through snapshot and vetting; returns the Perform's id.
+/// Returns the Perform's id.
 fn planner_spotlight(s: &mut Sim, q: &str, pe: Epoch) -> u64 {
     let view = s.desk.snapshot(s.now);
     let mut fx = s.action_in(&view, ra(Action::Spotlight(q.into()), None), pe);
@@ -8403,10 +8020,8 @@ fn planner_spotlight(s: &mut Sim, q: &str, pe: Epoch) -> u64 {
 
 #[test]
 fn a_spotlight_that_lost_the_keyboard_halts_the_rest_of_the_turn() {
-    // `SentUncertain` from a Spotlight act: part of the query sits in whatever has the keyboard now. The
-    // planner's next lines (`type "ls"`, `key return`) must not land there: the turn stops, like after an
-    // uncertain `type`. The receipt alone cannot tell this from a blind `Sent` (both are delivered_unverified
-    // and not retry-safe), so the halt rests on the delivery itself.
+    // Part of the query sits in whatever has the keyboard now: `type "ls"` and `key return` must not land there.
+    // The receipt cannot tell this from a blind `Sent`, so the halt rests on the delivery.
     let mut s = Sim::new();
     let pe = planner_task(&mut s);
     let id = planner_spotlight(&mut s, "Terminal", pe);
@@ -8419,7 +8034,6 @@ fn a_spotlight_that_lost_the_keyboard_halts_the_rest_of_the_turn() {
         "{fx:?}"
     );
 
-    // `type "ls"` and `key return` were already on their way: dropped, not performed.
     let view = s.desk.snapshot(s.now);
     let body = s.desk.id_of("Body");
     let fx = s.action_in(&view, ra(Action::TypeText("ls".into()), Some(body)), pe);
@@ -8432,7 +8046,6 @@ fn a_spotlight_that_lost_the_keyboard_halts_the_rest_of_the_turn() {
     );
     assert!(fx.is_empty(), "dropped without a trace: {fx:?}");
 
-    // The next turn hears about the Spotlight line and that the rest was skipped, and may act again.
     s.step(Input::PlannerReplan { epoch: pe });
     let fx = s.snap();
     let notes = planner_starts(&fx)[0].turn.last_turn.clone();
@@ -8448,8 +8061,7 @@ fn a_spotlight_that_lost_the_keyboard_halts_the_rest_of_the_turn() {
 
 #[test]
 fn a_spotlight_that_went_through_does_not_halt_the_turn() {
-    // Guard: only the uncertain delivery halts. A verified launch, and a full delivery with nothing to see
-    // (`Sent`, no evidence: Spotlight kept the keyboard to the end), let the planner's next lines run.
+    // Only the uncertain delivery halts.
     for v in [VerifyOutcome::Verified, VerifyOutcome::NoEvidence] {
         let mut s = Sim::new();
         let pe = planner_task(&mut s);
@@ -8459,20 +8071,8 @@ fn a_spotlight_that_went_through_does_not_halt_the_turn() {
     }
 }
 
-// =====================================================================================================
-// Memory, follow-ups and answers by keyboard. What the tests rely on (runtime.rs unless noted):
-// - `TurnInfo::memory: Vec<String>`: the session memory lines (oldest first), set on EVERY `StartPlanner`
-//   (turn 0 and the replans). The runtime owns the memory; the port only renders it.
-// - `Input::PlannerEnded { epoch, end: PlannerEnd }`, `PlannerEnd::{Answered(Option<String>), Failed(String),
-//   Asked(String), Ignored}`: how a task the planner ended on its own ended (sent by the port right
-//   before its `PlannerDone`). Ignored only when `epoch` is the active planner's.
-// - `TaskOutcome`, `memory_line`, `SessionMemory`, `MEMORY_MAX`, `MEMORY_TTL_MS`, `MEMORY_LINE_MAX`.
-// - `resolver::{FollowUp, parse_follow_up}`; `TakeoverCell::{set_confirm_generation, confirm_generation,
-//   post_confirm_answer(gen, answer), take_confirm_answer() -> Option<(gen, answer)>}` (see
-//   replaced the bool `confirm_pending` and the generation-less answer; see `takeover_tests.rs`).
-// =====================================================================================================
+// Memory, follow-ups and answers by keyboard.
 
-/// A typed command; when the runtime asks for a snapshot first, answer it. Every effect.
 fn settle_text(s: &mut Sim, t: &str) -> Vec<Effect> {
     let mut fx = s.text(t);
     if !has_perform(&fx) && !snapshot_requests(&fx).is_empty() {
@@ -8481,7 +8081,6 @@ fn settle_text(s: &mut Sim, t: &str) -> Vec<Effect> {
     fx
 }
 
-/// The same, spoken (speech start, then the final).
 fn settle_voice(s: &mut Sim, session: u64, t: &str) -> Vec<Effect> {
     let mut fx = s.step(speech_start(session));
     fx.extend(s.step(final_text(session, 1, t)));
@@ -8502,8 +8101,6 @@ fn first_idx<F: Fn(&UiState) -> bool>(fx: &[Effect], f: F) -> Option<usize> {
     states(fx).iter().position(f)
 }
 
-// ---- Esc-Esc is not a dead end -------------------------------------------------------------
-
 #[test]
 fn a_typed_or_spoken_command_after_esc_esc_re_arms_first_and_is_then_handled_normally() {
     for spoken in [false, true] {
@@ -8521,7 +8118,6 @@ fn a_typed_or_spoken_command_after_esc_esc_re_arms_first_and_is_then_handled_nor
             !s.kill.load(Ordering::SeqCst) && !s.cell.killed(),
             "spoken={spoken}: Reset was applied: {fx:?}"
         );
-        // Idle (the reset) comes before the turn's own Thinking.
         let idle = first_idx(&fx, |u| *u == UiState::Idle);
         let thinking = states(&fx).iter().rposition(|u| *u == UiState::Thinking);
         assert!(
@@ -8609,7 +8205,7 @@ fn the_name_alone_when_not_killed_still_says_nothing() {
 
 #[test]
 fn what_is_no_command_does_not_re_arm() {
-    // Noise, a stop, a yes or no: nothing to start, so a killed Atlas stays killed (and silent).
+    // Nothing to start, so a killed Atlas stays killed (and silent).
     for (spoken, said) in [
         (true, "uh"),
         (true, "hmm"),
@@ -8636,7 +8232,6 @@ fn what_is_no_command_does_not_re_arm() {
         assert_no_actions(&fx);
         assert!(!states(&fx).contains(&UiState::Idle), "{said:?}: {fx:?}");
     }
-    // A speech start alone does not either.
     let mut s = Sim::new();
     esc_esc(&mut s);
     assert_no_actions(&s.step(speech_start(1)));
@@ -8657,14 +8252,11 @@ fn a_re_arm_does_not_bring_back_what_the_kill_cancelled() {
     assert!(s.confirm(&req.id, ConfirmAnswer::Once).is_empty());
 }
 
-// ---- "I stopped because you took over"; "continue" ------------------------------------------
-
 const TOOK_OVER: &str = "I stopped because you took over. Say \"continue\" to carry on.";
 const CONTINUE_NOTE: &str = "the user interrupted this task by using the Mac; look at the screen and continue from where it is";
 const PLANNER_MSG: &str = "open Notes and then type hi";
 
-/// A planner task that has already acted (pressed Reply, verified), then the user grabs the mouse.
-/// Returns the effects of the takeover and the epoch of the task.
+/// The task has already pressed Reply (verified) when the user grabs the mouse.
 fn acted_then_taken_over(s: &mut Sim) -> (Vec<Effect>, Epoch) {
     let pe = planner_task(s);
     let id = planner_press(s, "Reply", pe);
@@ -8673,7 +8265,6 @@ fn acted_then_taken_over(s: &mut Sim) -> (Vec<Effect>, Epoch) {
     (s.user(key_down(0)), pe)
 }
 
-/// The user lets go: the tap resumes after 1.5 s of quiet.
 fn user_lets_go(s: &mut Sim) -> Vec<Effect> {
     s.advance(1_600);
     s.tap_tick()
@@ -8773,7 +8364,6 @@ fn continue_works_spoken_too() {
 
 #[test]
 fn an_interrupted_task_is_remembered_for_ten_minutes() {
-    // Alive just inside the TTL ...
     let mut s = Sim::new();
     acted_then_taken_over(&mut s);
     let t0 = s.now;
@@ -8787,7 +8377,7 @@ fn an_interrupted_task_is_remembered_for_ten_minutes() {
         "{fx:?}"
     );
 
-    // ... and gone just after it: "continue" is then an ordinary follow-up word, never the old request.
+    // Past the TTL "continue" is an ordinary follow-up word, never the old request.
     let mut s = Sim::new();
     acted_then_taken_over(&mut s);
     let t0 = s.now;
@@ -8842,8 +8432,6 @@ fn the_newest_interrupted_task_is_the_one_continued() {
     );
 }
 
-// ---- A refusal of a LOCAL action is said in plain words --------------------------------
-
 fn error(text: &str) -> Vec<(String, SayKind)> {
     vec![(text.to_string(), SayKind::Error)]
 }
@@ -8858,13 +8446,11 @@ const COVERED: &str = "Something is covering that spot. Bring the app to the fro
 
 #[test]
 fn local_refusals_are_said_in_plain_words_as_errors() {
-    // no_target_app
     let mut s = Sim::bare(AppPolicy::default());
     let fx = s.text("click Reply");
     one_not_delivered(&fx, "no_target_app");
     assert_eq!(says(&fx), error(NO_TARGET), "{fx:?}");
 
-    // no_permission
     let mut s = Sim::new();
     let fx = s.text("click Reply");
     let req = the_req(&fx);
@@ -8876,14 +8462,12 @@ fn local_refusals_are_said_in_plain_words_as_errors() {
     assert_eq!(says(&fx), error(NO_PERMISSION), "{fx:?}");
     assert_eq!(last_state(&fx), Some(UiState::NeedsPermission));
 
-    // stale_target (an already-resolved action of no planner: a desk tool)
     let mut s = Sim::new();
     s.do_action(ra(Action::Press, Some(NodeId(999))));
     let fx = s.snap();
     one_not_delivered(&fx, "stale_target");
     assert_eq!(says(&fx), error(STALE), "{fx:?}");
 
-    // blocked_denied_app
     let mut p = AppPolicy::default();
     p.deny(MAIL_BUNDLE);
     let mut s = Sim::with_policy(p);
@@ -8891,7 +8475,6 @@ fn local_refusals_are_said_in_plain_words_as_errors() {
     one_not_delivered(&fx, "blocked_denied_app");
     assert_eq!(says(&fx), error(DENIED_APP), "{fx:?}");
 
-    // blocked_secure_field
     let mut s = Sim::new();
     s.desk.secure_focus = true;
     s.text("type hello");
@@ -8927,19 +8510,16 @@ fn a_confirmation_that_runs_out_says_it_once() {
 
 #[test]
 fn what_the_user_did_themselves_is_never_announced_as_an_error() {
-    // denied
     let mut s = Sim::new();
     let req = s.run_to_ask("click Send");
     let fx = s.confirm(&req.id, ConfirmAnswer::Deny);
     one_not_delivered(&fx, "denied");
     assert!(says(&fx).is_empty(), "{fx:?}");
-    // cancelled (a stop with a sheet up)
     let mut s = Sim::new();
     s.run_to_ask("click Send");
     let fx = s.step(Input::Stop);
     one_not_delivered(&fx, "cancelled");
     assert!(says(&fx).is_empty(), "{fx:?}");
-    // interrupted (the user grabbed the mouse while it clicked)
     let mut s = Sim::new();
     let id = s.run_to_perform("click Reply");
     s.user(key_down(0));
@@ -8985,8 +8565,6 @@ fn didnt_catch_and_ambiguous_have_their_new_words_for_voice_too() {
         error("Which one? Say it with a number, like \"click the second Reply\".")
     );
 }
-
-// ---- One-word follow-ups never hit "Didn't catch that" -------------------------------------
 
 #[test]
 fn a_follow_up_with_nothing_in_the_session_says_there_is_nothing_to_repeat() {
@@ -9165,10 +8743,7 @@ fn a_word_that_names_an_on_screen_button_is_still_that_button() {
     assert_eq!(p[0].action.action, Action::Press, "{fx:?}");
 }
 
-// ---- The confirm keyboard fallback, runtime side --------------------------------------------
-
-// `confirm_pending() -> bool` is now `confirm_generation() -> Option<u64>`: Some while a
-// confirmation is up, None otherwise, and a NEW (larger) value for every confirmation that becomes the first.
+// Every confirmation that becomes the first gets a new, larger generation.
 #[test]
 fn the_runtime_tells_the_tap_while_a_confirmation_is_up() {
     let mut s = Sim::new();
@@ -9206,7 +8781,6 @@ fn the_runtime_tells_the_tap_while_a_confirmation_is_up() {
     assert_eq!(s.cell.confirm_generation(), None, "approved");
 }
 
-/// The generation the runtime currently publishes; the test fails when there is none.
 fn gen_up(s: &Sim) -> u64 {
     s.cell
         .confirm_generation()
@@ -9223,7 +8797,6 @@ fn every_new_confirmation_gets_a_new_larger_generation() {
     s.run_to_ask("click Send");
     let g2 = gen_up(&s);
     assert!(g2 > g1, "monotonic: {g1} then {g2}");
-    // Same one asked again after it expired, too.
     s.advance(CONFIRM_TTL_MS + 1);
     s.step(Input::Tick);
     assert_eq!(s.cell.confirm_generation(), None);
@@ -9244,13 +8817,11 @@ fn the_generation_stays_while_the_same_confirmation_is_up_and_moves_when_another
         Some(g_a),
         "nothing changed, so the generation did not either"
     );
-    // A second confirmation parks behind the first (a producer's action), 10 s later.
     s.advance(10_000);
     s.do_action(ra(Action::Key(combo("return", true)), None));
     let fx = s.snap();
     assert_eq!(asks(&fx).len(), 1, "{fx:?}");
-    // The first runs out while the second is still live: the second is now the first, so the keyboard
-    // answer meant for the old one must not fit it.
+    // The second is now the first: the keyboard answer meant for the old one must not fit it.
     s.advance(CONFIRM_TTL_MS - 10_000 + 1);
     let fx = s.step(Input::Tick);
     assert_eq!(closed(&fx).len(), 1, "{fx:?}");
@@ -9262,7 +8833,6 @@ fn the_generation_stays_while_the_same_confirmation_is_up_and_moves_when_another
 fn a_key_approval_posted_by_the_tap_approves_the_pending_confirmation() {
     let mut s = Sim::new();
     let req = s.run_to_ask("click Send");
-    // The answer carries the generation the tap read from the cell.
     s.cell.post_confirm_answer(gen_up(&s), ConfirmAnswer::Once);
     let fx = say_and_settle(&mut s, &[Input::Tick]);
     assert_eq!(
@@ -9301,7 +8871,6 @@ fn a_key_answer_for_an_older_confirmation_is_dropped_and_changes_nothing() {
     let second = s.run_to_ask("click Send");
     assert_ne!(gen_up(&s), g1);
     for answer in [ConfirmAnswer::Once, ConfirmAnswer::Deny] {
-        // A key the user pressed for the first confirmation, delivered late.
         s.cell.post_confirm_answer(g1, answer);
         let fx = say_and_settle(&mut s, &[Input::Tick]);
         assert!(!has_perform(&fx), "{answer:?}: {fx:?}");
@@ -9312,7 +8881,6 @@ fn a_key_answer_for_an_older_confirmation_is_dropped_and_changes_nothing() {
         );
         assert_eq!(s.cell.take_confirm_answer(), None, "taken and dropped");
     }
-    // The right generation still works.
     s.cell.post_confirm_answer(gen_up(&s), ConfirmAnswer::Once);
     let fx = say_and_settle(&mut s, &[Input::Tick]);
     assert_eq!(
@@ -9324,9 +8892,8 @@ fn a_key_answer_for_an_older_confirmation_is_dropped_and_changes_nothing() {
 
 #[test]
 fn a_key_meant_for_the_confirmation_that_just_ran_out_never_approves_the_next_one() {
-    // A is up (generation g_a); B parks behind it; A's time runs out. The user pressed Return for A just
-    // before. The runtime must not hand that Return to B, whether the expiry was already collected or is
-    // collected in the very step that applies the key.
+    // A Return pressed for A just before its time ran out must not go to B, whether or not the expiry was already
+    // collected.
     for collected_first in [true, false] {
         let mut s = Sim::new();
         s.run_to_ask("click Send");
@@ -9377,7 +8944,7 @@ fn a_key_answer_with_nothing_pending_is_dropped_and_never_approves_a_later_ask()
 
 #[test]
 fn a_key_approval_with_two_confirmations_live_approves_neither_and_a_denial_denies_both() {
-    // Like a spoken "yes": with two live it would be a guess.
+    // With two live a "yes" would be a guess.
     let two = |s: &mut Sim| {
         let first = s.run_to_ask("click Send");
         s.do_action(ra(Action::Key(combo("return", true)), None));
@@ -9412,7 +8979,6 @@ fn a_killed_runtime_ignores_a_key_answer() {
     assert!(s.kill.load(Ordering::SeqCst));
 }
 
-/// The `[atlas]` lines of the log file the runtime wrote (without the time stamp).
 fn atlas_log_lines(dir: &std::path::Path) -> Vec<String> {
     std::fs::read_to_string(dir.join("atlas.log"))
         .unwrap_or_default()
@@ -9427,23 +8993,19 @@ fn a_key_answer_is_logged_by_the_runtime_with_codes_only() {
     let logdir = tempfile::tempdir().unwrap();
     crate::atlas::logfile::install(logdir.path());
 
-    // Approved.
     let mut s = Sim::new();
     s.run_to_ask("click Send");
     s.cell.post_confirm_answer(gen_up(&s), ConfirmAnswer::Once);
     say_and_settle(&mut s, &[Input::Tick]);
-    // Denied.
     let mut s = Sim::new();
     s.run_to_ask("click Send");
     s.cell.post_confirm_answer(gen_up(&s), ConfirmAnswer::Deny);
     s.step(Input::Tick);
-    // Stale generation.
     let mut s = Sim::new();
     s.run_to_ask("click Send");
     s.cell
         .post_confirm_answer(gen_up(&s) + 100, ConfirmAnswer::Once);
     s.step(Input::Tick);
-    // Nothing pending.
     let mut s = Sim::new();
     s.cell.post_confirm_answer(1, ConfirmAnswer::Once);
     s.step(Input::Tick);
@@ -9454,7 +9016,6 @@ fn a_key_answer_is_logged_by_the_runtime_with_codes_only() {
     esc_esc(&mut s);
     s.cell.post_confirm_answer(g, ConfirmAnswer::Deny);
     s.step(Input::Tick);
-    // Two live: Once is not one.
     let mut s = Sim::new();
     s.run_to_ask("click Send");
     s.do_action(ra(Action::Key(combo("return", true)), None));
@@ -9491,7 +9052,7 @@ fn a_key_answer_is_logged_by_the_runtime_with_codes_only() {
                 && l.ends_with(" dropped reason=killed")),
         "{lines:?}"
     );
-    // Codes only: no summary, no label of what was asked.
+    // Codes only.
     assert!(
         lines
             .iter()
@@ -9510,10 +9071,7 @@ fn the_expiry_says_it_in_the_same_words_the_countdown_ends_on() {
     assert_eq!(says(&fx), error(NO_YES), "{fx:?}");
 }
 
-// ---- Session memory of every task ------------------------------------------------------------
-
-/// What the planner would be told right now: ask "again" and read the memory of the request it starts
-/// (an empty list when there is nothing to repeat). Leaves a planner task running.
+/// Asks "again" to read the memory the planner would be told; leaves a planner task running.
 fn memory_now(s: &mut Sim) -> Vec<String> {
     s.step(Input::Frontmost(mail_app()));
     let before = s.planner.started.len();
@@ -9629,7 +9187,6 @@ fn the_memory_keeps_the_newest_ten_oldest_first_and_forgets_after_fifteen_minute
     assert!(memory_now(&mut s).is_empty(), "forgotten");
 }
 
-/// A planner task (`PLANNER_MSG`) that pressed Reply (verified); returns its epoch.
 fn planner_task_that_pressed(s: &mut Sim) -> Epoch {
     let pe = planner_task(s);
     let id = planner_press(s, "Reply", pe);
@@ -9658,7 +9215,6 @@ fn a_refused_done_is_no_memory_what_the_task_really_ends_with_is() {
     let pe = planner_task(&mut s);
     let id = planner_press(&mut s, "Reply", pe);
     s.deliver(id, Delivery::Sent, VerifyOutcome::NoEvidence);
-    // Not verified: the done is not taken, the task replans.
     let fx = s.step(Input::PlannerSaidDone {
         epoch: pe,
         summary: None,
@@ -9728,7 +9284,6 @@ fn words_not_for_atlas_and_a_report_that_is_not_the_active_planners_are_not_reme
     s.step(Input::PlannerDone { epoch: pe });
     assert!(memory_now(&mut s).is_empty());
 
-    // A stale epoch, and a report with no planner running.
     let mut s = Sim::new();
     let pe = planner_task(&mut s);
     s.step(Input::PlannerEnded {
@@ -9745,7 +9300,6 @@ fn words_not_for_atlas_and_a_report_that_is_not_the_active_planners_are_not_reme
 
 #[test]
 fn a_task_the_loop_guard_ended_is_remembered_as_failed_or_done_unverified() {
-    // Two turns of the same unverified press: accepted as "Done, I think".
     let mut s = Sim::new();
     let pe = planner_task(&mut s);
     press_done_with(
@@ -9774,7 +9328,6 @@ fn a_task_the_loop_guard_ended_is_remembered_as_failed_or_done_unverified() {
         "{m:?}"
     );
 
-    // Two turns of the same refused press: "I couldn't do that."
     let mut s = Sim::new();
     let pe = planner_task(&mut s);
     let bad = Delivery::NotPerformed(AxErr::ActionUnsupported);
@@ -9896,8 +9449,6 @@ fn an_entry_is_at_most_160_characters_on_one_line_whatever_was_said() {
     assert!(!m[0].chars().any(|c| c.is_control()), "one line: {m:?}");
 }
 
-// ---- The pure part: `memory_line` and `SessionMemory` ---------------------------------------------
-
 #[test]
 fn outcome_names() {
     assert_eq!(TaskOutcome::Done.name(), "done");
@@ -9951,7 +9502,6 @@ fn a_long_line_is_cut_in_the_middle_and_keeps_its_outcome() {
     assert!(l.ends_with(" (failed)"), "{l}");
     assert!(l.contains('…'), "a cut is visible: {l}");
     assert!(l.starts_with("word word"), "{l}");
-    // A line that fits is untouched.
     let short = memory_line("hi", &[], TaskOutcome::Done);
     assert!(!short.contains('…'));
 }
@@ -9997,7 +9547,6 @@ fn session_memory_keeps_ten_oldest_first_and_prunes_by_age() {
     assert!(lines[0].starts_with("task 2 "), "{lines:?}");
     assert!(lines[MEMORY_MAX - 1].starts_with("task 11 "), "{lines:?}");
 
-    // Kept while now - at <= TTL (as the port's memory was), gone after.
     let mut m = SessionMemory::new();
     m.record(1_000, "old", &[], TaskOutcome::Done);
     m.record(1_000 + MEMORY_TTL_MS, "new", &[], TaskOutcome::Done);
@@ -10020,14 +9569,8 @@ fn session_memory_ignores_a_task_with_no_words() {
     assert_eq!(MEMORY_LINE_MAX, 160);
 }
 
-// =====================================================================================================
-// Follow-ups vs on-screen buttons, memory of confirmed / refused / expired tasks, and the OS tap-disable
-// notice, which is no takeover.
-// =====================================================================================================
+// An on-screen button named like a follow-up word wins.
 
-// ---- An on-screen button named like a follow-up word wins -----------------------------------------
-
-/// A wizard page: Back, the one button under test, Cancel.
 fn wizard(title: &str) -> FakeDesktop {
     FakeDesktop::with_items(&[
         ("AXButton", "Back"),
@@ -10036,7 +9579,6 @@ fn wizard(title: &str) -> FakeDesktop {
     ])
 }
 
-/// Something in the session to repeat: a verified local click.
 fn remember_a_click(s: &mut Sim) {
     let id = s.run_to_perform("click Reply");
     s.deliver(id, Delivery::Sent, VerifyOutcome::Verified);
@@ -10092,8 +9634,6 @@ fn the_button_also_wins_over_an_interrupted_task_to_continue() {
     assert_eq!(p[0].action.target, Some(s.desk.id_of("Continue")));
     assert!(planner_starts(&fx).is_empty(), "{fx:?}");
 }
-
-// ---- The spoken address is no part of the button's name ---------------------------
 
 #[test]
 fn an_addressed_follow_up_naming_an_on_screen_button_presses_it() {
@@ -10175,7 +9715,6 @@ fn an_addressed_follow_up_with_no_matching_button_still_follows_the_rules() {
 
 #[test]
 fn a_two_word_follow_up_naming_a_button_presses_it_too() {
-    // Error dialogs say "Try Again".
     for memory in [false, true] {
         let mut s = Sim::new();
         if memory {
@@ -10197,7 +9736,6 @@ fn a_two_word_follow_up_naming_a_button_presses_it_too() {
 
 #[test]
 fn with_no_matching_button_the_follow_up_rules_apply_as_before() {
-    // Memory: to the planner, words verbatim, memory attached, nothing pressed.
     let mut s = Sim::new();
     remember_a_click(&mut s);
     s.desk = wizard("Finish");
@@ -10216,7 +9754,6 @@ fn with_no_matching_button_the_follow_up_rules_apply_as_before() {
     );
     assert!(!has_perform(&fx), "{fx:?}");
 
-    // No memory: the plain sentence, no press, no planner.
     let mut s = Sim::new();
     s.desk = wizard("Finish");
     let fx = settle_text(&mut s, "again");
@@ -10238,7 +9775,6 @@ fn with_no_matching_button_the_follow_up_rules_apply_as_before() {
         "{fx:?}"
     );
 
-    // An interrupted task: continued, not pressed.
     let mut s = Sim::new();
     acted_then_taken_over(&mut s);
     user_lets_go(&mut s);
@@ -10254,7 +9790,6 @@ fn with_no_matching_button_the_follow_up_rules_apply_as_before() {
 
 #[test]
 fn undo_keeps_its_local_shortcut_with_a_wizard_on_screen() {
-    // "undo" with nothing in the session is cmd+z; a screen without an Undo button changes nothing.
     let mut s = Sim::new();
     s.desk = wizard("Continue");
     let fx = settle_text(&mut s, "undo");
@@ -10267,9 +9802,6 @@ fn undo_keeps_its_local_shortcut_with_a_wizard_on_screen() {
     );
 }
 
-// ---- An approved (or refused) confirmation of a planner task is remembered, once ------------------
-
-/// A planner task (`PLANNER_MSG`) whose next line presses Send: it ends in a confirmation.
 fn planner_asks_to_send(s: &mut Sim) -> ConfirmRequest {
     let pe = planner_task(s);
     let view = s.desk.snapshot(s.now);
@@ -10291,7 +9823,7 @@ fn an_approved_confirmation_of_a_planner_task_is_one_line_with_its_outcome() {
             VerifyOutcome::NoEvidence,
             " (done-unverified)",
         ),
-        // Approved after the screen it was asked on went stale: re-bound first, same line.
+        // The screen it was asked on went stale: re-bound first, same line.
         (10_000, Delivery::Sent, VerifyOutcome::Verified, " (done)"),
         (
             0,
@@ -10372,9 +9904,6 @@ fn a_confirmation_answered_by_the_keyboard_is_remembered_the_same_way() {
     );
 }
 
-// ---- A local task that ends without a perform is remembered --------------------------------------
-
-/// The one memory line of a failed local task that started with `words`.
 fn failed_local_line(m: &[String], words: &str) -> String {
     assert_eq!(m.len(), 1, "{m:?}");
     assert!(m[0].starts_with(&format!("{words} → ")), "{m:?}");
@@ -10384,13 +9913,11 @@ fn failed_local_line(m: &[String], words: &str) -> String {
 
 #[test]
 fn a_local_command_refused_before_any_perform_is_remembered_as_failed() {
-    // No app to act on.
     let mut s = Sim::bare(AppPolicy::default());
     let fx = s.text("click Reply");
     one_not_delivered(&fx, "no_target_app");
     failed_local_line(&memory_now(&mut s), "click Reply");
 
-    // An app the user told Atlas to leave alone.
     let mut p = AppPolicy::default();
     p.deny(MAIL_BUNDLE);
     let mut s = Sim::with_policy(p);
@@ -10399,7 +9926,6 @@ fn a_local_command_refused_before_any_perform_is_remembered_as_failed() {
     s.rt.set_policy(AppPolicy::default());
     failed_local_line(&memory_now(&mut s), "click Reply");
 
-    // The approved action no longer fits the screen it is re-bound to.
     let mut s = Sim::new();
     let req = s.run_to_ask("click Send");
     s.advance(10_000);
@@ -10461,18 +9987,16 @@ fn retry_after_a_local_refusal_goes_to_the_planner_with_that_memory() {
     }
 }
 
-// ---- A parked turn must not inherit an earlier approval's words ---------------------
+// A parked turn must not inherit an earlier approval's words.
 
 #[test]
 fn a_command_parked_while_paused_is_remembered_under_its_own_words_when_the_resume_refuses_it() {
     let mut s = Sim::new();
-    // A planner task asks to send; the approval's screen is stale, so it waits for a new snapshot and
-    // has set the memory words/slot of the planner task for its receipt.
+    // The approval waits for a new snapshot and has set the planner task's memory words for its receipt.
     let req = planner_asks_to_send(&mut s);
     s.advance(10_000);
     let fx = s.confirm(&req.id, ConfirmAnswer::Once);
     assert_eq!(snapshot_requests(&fx).len(), 1, "{fx:?}");
-    // The user grabs the mouse; then says a new command, which is parked and cancels the approval.
     s.user(key_down(0));
     let fx = s.text("click Get Mail");
     assert!(
@@ -10481,7 +10005,6 @@ fn a_command_parked_while_paused_is_remembered_under_its_own_words_when_the_resu
             .any(|r| r.reason.as_deref() == Some("cancelled")),
         "the new command cancels the approval: {fx:?}"
     );
-    // The user lets go: the parked command resumes on a snapshot that keeps being stale.
     let mut fx = user_lets_go(&mut s);
     let mut requests = 0;
     while !snapshot_requests(&fx).is_empty() {
@@ -10522,7 +10045,6 @@ fn a_command_parked_while_paused_is_remembered_under_its_own_words_when_the_resu
 
 #[test]
 fn what_the_planner_or_a_desk_tool_sent_is_not_remembered_as_a_local_refusal() {
-    // A planner line that is refused is the planner's to handle: the task ends once, as one line.
     let mut s = Sim::new();
     let pe = planner_task(&mut s);
     s.do_action(ra(Action::Press, Some(NodeId(999))));
@@ -10537,15 +10059,13 @@ fn what_the_planner_or_a_desk_tool_sent_is_not_remembered_as_a_local_refusal() {
     assert_eq!(m.len(), 1, "{m:?}");
     assert!(m[0].starts_with(PLANNER_MSG), "{m:?}");
 
-    // A desk tool has no words of the user's: nothing to remember.
+    // A desk tool has no words of the user's.
     let mut s = Sim::new();
     s.do_action(ra(Action::Press, Some(NodeId(999))));
     let fx = s.snap();
     one_not_delivered(&fx, "stale_target");
     assert!(memory_now(&mut s).is_empty());
 }
-
-// ---- The OS disabling the input tap is a pause, not "you took over" -------------------------------
 
 #[test]
 fn f5a_a_pause_the_tap_marks_as_its_disable_notice_is_no_takeover() {
@@ -10555,7 +10075,7 @@ fn f5a_a_pause_the_tap_marks_as_its_disable_notice_is_no_takeover() {
         let id = planner_press(&mut s, "Reply", pe);
         s.deliver(id, Delivery::Sent, VerifyOutcome::Verified);
         s.advance(50);
-        // The tap publishes the mark before the pause it caused (see `tap_tests.rs`).
+        // The tap publishes the mark before the pause it caused.
         s.cell.set_pause_from_notice(from_notice);
         let fx = s.publish(Some(Signal::Pause));
         assert!(has_cancel_planner(&fx), "from_notice={from_notice}: {fx:?}");
@@ -10576,7 +10096,6 @@ fn f5a_a_pause_the_tap_marks_as_its_disable_notice_is_no_takeover() {
                 "control: a real takeover is still announced"
             );
         }
-        // The pause ends.
         s.advance(1_600);
         s.cell.set_pause_from_notice(false);
         s.publish(Some(Signal::Resume));
@@ -10591,22 +10110,7 @@ fn f5a_a_pause_the_tap_marks_as_its_disable_notice_is_no_takeover() {
     }
 }
 
-// ---------------------------------------------------------------------------
 // An ambiguous target gets numbered badges and the user answers with the number.
-//
-// With 2..=9 candidates that all have a frame, `Resolution::Ambiguous` does not end in the plain
-// "Which one? Say it with a number, ..." sentence. The runtime enters `choosing`:
-// - one `Ink { id: "amb<k>", shape: Label, frame of the node, text: "<k>", color: Accent }` per candidate,
-//   k from 1, in the resolver's visual order; the `NotUnderstood { ambiguous: true }` event stays;
-//   `Say("Which one? Say the number.", Ask)`; state Idle;
-// - a voice or typed utterance that `parse_choice` reads as k removes every badge (`InkRemove`) and
-//   runs the original command on candidate k like a planner action: relocated on a snapshot taken
-//   now, then vetted (a risky pick still asks, a stale one is refused `stale_target`);
-// - any other command, a Tick 10 s after the badges went up, Stop, a kill and a pause remove the
-//   badges too and end the choosing; speech start, partials and fillers leave it alone;
-// - fewer than 2, more than 9, or any candidate without a frame: the plain sentence and no badges.
-// - log lines, codes and numbers only: `[atlas-choose] n=<n>`, `picked=<k>`, `expired`.
-// ---------------------------------------------------------------------------
 
 fn framed_at(s: &mut Sim, node: usize, x: f64, y: f64) {
     s.desk.nodes[node].frame = Some(Rect {
@@ -10617,8 +10121,7 @@ fn framed_at(s: &mut Sim, node: usize, x: f64, y: f64) {
     });
 }
 
-/// Mail with three "Reply" buttons (ids 1, 2, 3 at y 300, 100, 200: visual order 2, 3, 1) and an
-/// "Archive" button (id 4).
+/// Three "Reply" buttons (ids 1, 2, 3 at y 300, 100, 200: visual order 2, 3, 1) and "Archive" (id 4).
 fn replies_sim() -> Sim {
     let mut s = Sim::new();
     s.desk = FakeDesktop::with_items(&[
@@ -10634,7 +10137,6 @@ fn replies_sim() -> Sim {
     s
 }
 
-/// `count` identical framed "Reply" buttons, each on a line of its own.
 fn many_replies_sim(count: usize) -> Sim {
     let mut s = Sim::new();
     s.desk = FakeDesktop::with_items(&vec![("AXButton", "Reply"); count]);
@@ -10689,7 +10191,7 @@ fn badge_ids(n: u32) -> Vec<String> {
 
 const WHICH_ONE: &str = "Which one? Say the number.";
 
-/// "click Reply" on the three replies: the badges are up. Returns the effects of the asking.
+/// Leaves the badges up.
 fn ask_which(s: &mut Sim) -> Vec<Effect> {
     let fx = settle_text(s, "click Reply");
     assert_eq!(inks(&fx).len(), 3, "the badges are up: {fx:?}");
@@ -10721,7 +10223,6 @@ fn candidates_with_frames_get_numbered_badges_in_visual_order() {
         "{fx:?}"
     );
     assert_eq!(not_understood(&fx), vec![("click Reply".to_string(), true)]);
-    // The snapshot the command itself asked for is expected; nothing else may act.
     assert_no_actions(&without_snapshot_requests(&fx));
     assert_eq!(last_state(&fx), Some(UiState::Idle));
 }
@@ -10773,7 +10274,6 @@ fn a_candidate_without_a_frame_means_no_badges_and_the_plain_sentence() {
         error("Which one? Say it with a number, like \"click the second Reply\".")
     );
     assert_no_actions(&without_snapshot_requests(&fx));
-    // And there is nothing to choose from: "two" is an ordinary (unknown) word.
     let fx = settle_text(&mut s, "two");
     assert!(performs(&fx).is_empty(), "{fx:?}");
 }
@@ -10784,7 +10284,6 @@ fn saying_a_number_presses_that_badge() {
     ask_which(&mut s);
     let fx = settle_text(&mut s, "two");
     assert_eq!(ink_removes(&fx), badge_ids(3), "every badge goes: {fx:?}");
-    // The second badge is the node at y 200, which is id 3.
     assert_eq!(only_perform(&fx), (Action::Press, Some(NodeId(3))));
     assert!(
         says(&fx).iter().all(|(t, _)| t != WHICH_ONE),
@@ -10856,7 +10355,6 @@ fn the_pick_is_found_again_on_a_screen_read_now() {
 fn a_pick_that_moved_away_is_refused_as_stale_not_clicked_somewhere_else() {
     let mut s = replies_sim();
     ask_which(&mut s);
-    // The picked button (node 3) is no longer where the badge was.
     framed_at(&mut s, 3, 510.0, 200.0);
     let fx = settle_text(&mut s, "two");
     assert!(!has_perform(&fx), "{fx:?}");
@@ -10911,7 +10409,6 @@ fn another_command_clears_the_badges_and_runs() {
     let fx = settle_text(&mut s, "click Archive");
     assert_eq!(ink_removes(&fx), badge_ids(3), "{fx:?}");
     assert_eq!(only_perform(&fx), (Action::Press, Some(NodeId(4))));
-    // ...and "two" afterwards is not a pick.
     let fx = settle_text(&mut s, "two");
     assert!(!has_perform(&fx), "{fx:?}");
 }
@@ -10989,7 +10486,6 @@ fn the_badges_go_after_ten_seconds_on_a_tick_and_not_before() {
     s.advance(1_001);
     let fx = s.step(Input::Tick);
     assert_eq!(ink_removes(&fx), badge_ids(3), "{fx:?}");
-    // Gone for good: a later tick removes nothing more, and "two" picks nothing.
     s.advance(1_000);
     let fx = s.step(Input::Tick);
     assert!(ink_removes(&fx).is_empty(), "{fx:?}");
@@ -11019,7 +10515,6 @@ fn speech_starts_partials_and_fillers_leave_the_choosing_alone() {
     assert!(ink_removes(&fx).is_empty(), "a filler is nothing: {fx:?}");
     let fx = s.step(end(4, 3, EndReason::Empty));
     assert!(ink_removes(&fx).is_empty(), "{fx:?}");
-    // Still choosing: the number answers it.
     let mut fx = s.step(speech_start(5));
     fx.extend(s.step(final_text(5, 1, "two")));
     if !has_perform(&fx) {
@@ -11033,7 +10528,7 @@ fn a_spoken_pick_survives_the_epoch_bump_the_voice_thread_makes_on_every_command
     let mut s = replies_sim();
     ask_which(&mut s);
     let mut fx = s.step(speech_start(6));
-    // `final_is_a_command("two")`: the voice thread bumps before the event reaches the runtime.
+    // The voice thread bumps before the event reaches the runtime.
     s.epoch.bump();
     fx.extend(s.step(final_text(6, 1, "two")));
     if !has_perform(&fx) {
@@ -11073,22 +10568,8 @@ fn the_choosing_is_logged_with_codes_and_numbers_only() {
     assert!(!all.contains("Reply"), "a label leaked: {all}");
 }
 
-// ---- Speculative start ---------------------------------------------------------------------
-//
-// The speech part sends `speculative{session, seq, ts_ms, text}` when it expects the utterance to end as
-// said. The runtime answers with at most one `Effect::Speculate(PlannerRequest)` per event, the request
-// the planner would get if the final came now with the same words: same snapshot, `turn` index 0 with
-// no last-turn lines, the session memory. It touches nothing else: no UI event, no state change, no
-// planner start, no snapshot request, and it does not spend the snapshot (`latest_used` stays false,
-// so the final that follows finds the very same snapshot and the port can adopt the warm process).
-// Gates (all must hold): not killed or paused; state Idle or Listening; no confirmation pending; no
-// local turn waiting; no planner task; not choosing; `session` is the utterance being heard
-// (`speech_started`); at most 2 per session; at least 2 words; not filler, address only, a control
-// word, a follow-up word or an affirmation; the words cannot be the rest of the previous command
-// (`last_spoken` joins within `CONTINUE_MS`); the newest snapshot is of the app in front, unspent and
-// at most 1200 ms old; and `resolve_utterance` says NeedsPlanner or NoMatch (a local action, an
-// ambiguity or a control is handled locally, a planner call would be wasted). After a speculation the
-// partial-triggered snapshot refreshes of that utterance stop (the snapshot must stay the same).
+// Speculative start: the planner is warmed on the words heard so far. It must not spend or refresh the snapshot, or
+// the final cannot adopt the warm process.
 
 const PLAN_TEXT: &str = "open Notes and then type hi";
 
@@ -11113,7 +10594,7 @@ fn speculations(fx: &[Effect]) -> Vec<&PlannerRequest> {
         .collect()
 }
 
-/// Speech of `session` has begun and its prefetched snapshot (taken now) is in.
+/// Speech has begun and its prefetched snapshot (taken now) is in.
 fn heard(s: &mut Sim, session: u64) {
     s.step(speech_start(session));
     s.snap();
@@ -11220,12 +10701,10 @@ fn a_speculative_event_is_not_a_command_and_changes_nothing_visible() {
     assert!(ui(&fx).is_empty(), "no transcript, state or say: {fx:?}");
     assert_eq!(s.epoch.current(), epoch, "no epoch bump");
     assert!(s.planner.started.is_empty());
-    // Nothing is running: the next thing the user does is not affected.
     let fx = s.text("click Reply");
     assert_eq!(performs(&settled(&mut s, fx)).len(), 1);
 }
 
-/// `fx` plus the snapshot answer when the step asked for one and did not act yet.
 fn settled(s: &mut Sim, mut fx: Vec<Effect>) -> Vec<Effect> {
     if !has_perform(&fx) && !snapshot_requests(&fx).is_empty() {
         fx.extend(s.snap());
@@ -11236,14 +10715,12 @@ fn settled(s: &mut Sim, mut fx: Vec<Effect>) -> Vec<Effect> {
 #[test]
 fn no_speculation_without_the_speech_of_that_session() {
     let mut s = Sim::new();
-    // Nothing heard at all, and a snapshot that is young.
     s.step(Input::Tick);
     assert_not_speculated(&mut s, 1, 1, PLAN_TEXT, "no speech start");
 
     let mut s = Sim::new();
     heard(&mut s, 1);
     assert_not_speculated(&mut s, 2, 1, PLAN_TEXT, "another session's speculation");
-    // Control: its own session still speculates.
     let fx = s.step(speculative(1, 1, PLAN_TEXT));
     assert_eq!(speculations(&fx).len(), 1, "{fx:?}");
 }
@@ -11332,13 +10809,11 @@ fn not_for_noise_address_controls_follow_ups_or_affirmations() {
 
 #[test]
 fn not_for_what_the_grammar_runs_by_itself() {
-    // A local action, one that needs a confirmation, opening an app: no planner call is wasted on them.
     for text in ["click Reply", "click send", "open Notes", "scroll down"] {
         let mut s = Sim::new();
         heard(&mut s, 1);
         assert_not_speculated(&mut s, 1, 1, text, &format!("{text:?} is local"));
     }
-    // An ambiguity gets its badges, not a planner.
     let mut s = replies_sim();
     heard(&mut s, 1);
     assert_not_speculated(&mut s, 1, 1, "click Reply", "ambiguous");
@@ -11346,7 +10821,6 @@ fn not_for_what_the_grammar_runs_by_itself() {
 
 #[test]
 fn the_snapshot_must_be_young_unspent_and_of_the_app_in_front() {
-    // 1200 ms old is still fine, 1201 is not.
     for (age, want) in [(0, true), (1_200, true), (1_201, false), (5_000, false)] {
         let mut s = Sim::new();
         heard(&mut s, 1); // taken at 1000
@@ -11359,7 +10833,6 @@ fn the_snapshot_must_be_young_unspent_and_of_the_app_in_front() {
         );
     }
 
-    // Spent by a command: the next speech's snapshot has not come yet.
     let mut s = Sim::new();
     let fx = settle_text(&mut s, "click Reply");
     let id = performs(&fx)[0].id;
@@ -11367,7 +10840,6 @@ fn the_snapshot_must_be_young_unspent_and_of_the_app_in_front() {
     s.step(speech_start(2)); // asks for a snapshot; not answered
     assert_not_speculated(&mut s, 2, 1, PLAN_TEXT, "the newest snapshot was spent");
 
-    // Another app came to the front since.
     let mut s = Sim::new();
     heard(&mut s, 1);
     s.step(Input::Frontmost(calc_app()));
@@ -11402,8 +10874,7 @@ fn at_most_two_per_session_and_a_new_session_starts_over() {
 
 #[test]
 fn the_rest_of_a_sentence_is_not_speculated_as_a_command_of_its_own() {
-    // "click reply" runs; 900 ms later more speech begins: it may be the rest of that sentence (it
-    // would be joined to it), so a planner call for it alone is wasted.
+    // Speech soon after "click reply" may be the rest of that sentence.
     for (gap, want) in [(500, false), (1_000, false), (1_001, true)] {
         let mut s = Sim::new();
         let fx = settle_voice(&mut s, 1, "click reply");
@@ -11422,14 +10893,12 @@ fn the_rest_of_a_sentence_is_not_speculated_as_a_command_of_its_own() {
 
 #[test]
 fn after_a_speculation_the_partials_of_that_utterance_take_no_new_snapshot() {
-    // Control: without a speculation an old snapshot is refreshed by a partial.
     let mut s = Sim::new();
     heard(&mut s, 1);
     s.advance(1_500);
     let fx = s.step(partial(1, 1, "open ", "Notes"));
     assert_eq!(snapshot_requests(&fx).len(), 1, "{fx:?}");
 
-    // With one, the snapshot stays the one the speculation was made on.
     let mut s = Sim::new();
     heard(&mut s, 1);
     s.advance(500);
@@ -11447,7 +10916,6 @@ fn after_a_speculation_the_partials_of_that_utterance_take_no_new_snapshot() {
         "the partial still shows"
     );
 
-    // The next utterance refreshes again.
     s.step(speech_start(2));
     s.snap();
     s.advance(1_500);
@@ -11469,16 +10937,8 @@ fn a_final_that_differs_from_the_speculation_still_runs_normally() {
     assert!(planner_starts(&fx).is_empty(), "{fx:?}");
 }
 
-// ---- "Atlas" required before voice commands ------------------------------------------------
-//
-// `Input::Settings { name_required }`: changes the setting at once and emits nothing. With it on, a
-// voice `Final` that does not start with the spoken name (`strip_address` removes something: "Atlas, ..",
-// "hey Atlas ..", "ok atlas ..") is ignored without a trace except one log line
-// `[atlas] unaddressed final ignored words=N` (a count, never the words): no transcript, no command,
-// no state change, no epoch change. Exceptions: a yes / no (and the other approvals) while a
-// confirmation is pending; a number while badges are up (`parse_choice`); typed commands (never voice).
-// Partials, speech starts and ends are not affected. The name alone ("Atlas.") still works (it is what
-// re-arms a killed Atlas). A speculation is made only for an addressed utterance.
+// With the name required an unaddressed voice final leaves no trace but a log line with a word count, never the
+// words. A "no", badge numbers and the name alone still work.
 
 fn name_required(s: &mut Sim, on: bool) {
     let fx = s.step(Input::Settings { name_required: on });
@@ -11560,8 +11020,6 @@ fn turning_it_off_again_takes_effect_at_once() {
 
 #[test]
 fn no_answers_a_pending_confirmation_without_the_name() {
-    // An unaddressed yes does not approve; a "no" still
-    // denies, and a stop still cancels.
     for word in ["no", "No."] {
         let mut s = Sim::new();
         name_required(&mut s, true);
@@ -11592,11 +11050,10 @@ fn a_number_picks_a_badge_without_the_name_and_other_words_do_not() {
     let mut s = replies_sim();
     name_required(&mut s, true);
     ask_which(&mut s);
-    // Other unaddressed words leave the badges up.
     s.step(speech_start(5));
     let fx = s.step(final_text(5, 2, "click Archive"));
     assert!(fx.is_empty(), "{fx:?}");
-    // A number picks (the voice thread bumps the epoch on such a final first).
+    // The voice thread bumps the epoch on such a final first.
     let mut fx = s.step(speech_start(6));
     s.epoch.bump();
     fx.extend(s.step(final_text(6, 1, "two")));
@@ -11697,13 +11154,7 @@ fn with_the_setting_off_nothing_about_voice_changes() {
     );
 }
 
-// ---- What an unaddressed final may and may not do to a running task ---------------
-//
-// With the name required, an unaddressed voice final (a TV, a colleague) must not void a running
-// planner task or an in-flight perform: no epoch bump, no cancel, nothing. The voice thread's
-// forwarder honours the same rule (see `executor_tests.rs`).
-// A spoken stop / cancel (what the runtime classifies as `Control::Stop` or
-// `Control::Wait`) is exempt from the name: it always stops, addressed or not.
+// An unaddressed final (a TV, a colleague) must not void a running task; a spoken stop needs no name.
 
 #[test]
 fn an_unaddressed_final_leaves_a_running_planner_task_alone() {
@@ -11721,7 +11172,7 @@ fn an_unaddressed_final_leaves_a_running_planner_task_alone() {
     assert_eq!(s.planner.cancels, cancels, "the planner is not cancelled");
     assert_eq!(s.epoch.current(), pe, "the epoch is not bumped");
 
-    // Its next line still counts (the planner's start spent the snapshot, so the line asks for a fresh one).
+    // The planner's start spent the snapshot, so the line asks for a fresh one.
     let first = s.action_in(&view, ra(Action::Press, Some(reply)), pe);
     let fx = s.snap();
     assert_eq!(performs(&fx).len(), 1, "the task goes on: {first:?} {fx:?}");
@@ -11815,23 +11266,7 @@ fn only_the_stop_words_themselves_are_exempt() {
     }
 }
 
-// ---- Approval needs the name, continuations, speculation available --
-//
-// With the name required, an unaddressed yes / affirmation / "<verb> it" does NOT approve a pending
-// confirmation (a TV's "yeah" must not send a mail): it is ignored like any unaddressed words and the
-// sheet stays up. Approval needs the name ("Atlas, yes"). An unaddressed "no", and the stop words,
-// still deny / cancel; badge numbers stay exempt.
-// With the setting off nothing changes.
-//
-// With the name required an unaddressed final is ignored even when it would join an addressed `last_spoken`:
-// no effects, no cancel, no bump, the planner message unchanged. The user says the rest
-// again with the name. With the setting off the join is unchanged.
-//
-// `Input::SpeculationAvailable(bool)` (default: true) tells the runtime whether a speculation can
-// happen at all (the setting is on and the planner is `claude`). Silent. With `false` the runtime emits
-// no `Effect::Speculate` and the near-speech-end snapshot refresh is NOT suppressed (it exists only to
-// keep a speculation's snapshot unchanged). Also with it available: once a partial of the utterance
-// differs from the speculated text, the speculation is moot and refreshes resume for that session.
+// With the name required, approval needs it too: a TV's "yeah" must not send a mail.
 
 fn pending_sheet(s: &mut Sim) -> ConfirmRequest {
     s.run_to_ask("click Send")
@@ -11878,8 +11313,7 @@ fn an_addressed_yes_approves() {
 
 #[test]
 fn the_other_approval_phrases_approve_when_addressed_too() {
-    // Today (name off too) "Atlas, yeah go ahead" is read as a new command that cancels the sheet,
-    // because the affirmation check sees the name: approval by name must see through it.
+    // The affirmation check must see through the name, or "Atlas, yeah go ahead" cancels the sheet.
     for word in [
         "Atlas, yeah go ahead",
         "Atlas, send it",
@@ -11940,8 +11374,7 @@ fn an_unaddressed_no_and_stop_still_deny_and_cancel_the_sheet() {
 
 #[test]
 fn the_rest_of_an_addressed_sentence_is_ignored_without_the_name() {
-    // With the name required nothing unaddressed is ever joined (the user says the rest
-    // again with the name). Within CONTINUE_MS of the final it would have joined.
+    // Within CONTINUE_MS it would have joined.
     for gap in [300, 1_000] {
         let mut s = Sim::new();
         name_required(&mut s, true);
@@ -11977,7 +11410,6 @@ fn colleague_speech_after_an_addressed_command_never_restarts_the_planner() {
     say(&mut s, 1, "Atlas, write a mail to Anna");
     s.snap();
     let (started, epoch) = (s.planner.started.clone(), s.epoch.current());
-    // Several unaddressed finals in a row, each within CONTINUE_MS of the addressed command.
     for session in 2..5u64 {
         s.advance(250);
         s.step(speech_start(session));
@@ -12028,7 +11460,6 @@ fn the_rest_of_a_sentence_leaves_a_pending_confirmation_pending() {
 
 #[test]
 fn an_unaddressed_final_that_is_not_a_continuation_is_still_ignored() {
-    // Too late.
     let mut s = Sim::new();
     name_required(&mut s, true);
     say(&mut s, 1, "Atlas, write a mail to Anna");
@@ -12040,7 +11471,7 @@ fn an_unaddressed_final_that_is_not_a_continuation_is_still_ignored() {
     assert_eq!(s.planner.started.len(), started, "{fx:?}");
     assert!(transcripts(&fx).is_empty(), "{fx:?}");
 
-    // On time, but a whole command of its own (a TV saying "click Get Mail").
+    // On time, but a whole command of its own (a TV).
     let mut s = Sim::new();
     name_required(&mut s, true);
     say(&mut s, 1, "Atlas, write a mail to Anna");
@@ -12053,7 +11484,6 @@ fn an_unaddressed_final_that_is_not_a_continuation_is_still_ignored() {
     assert!(!has_perform(&fx) && !has_cancel_planner(&fx), "{fx:?}");
     assert!(transcripts(&fx).is_empty(), "{fx:?}");
 
-    // On time, but its speech start was never seen.
     let mut s = Sim::new();
     name_required(&mut s, true);
     say(&mut s, 1, "Atlas, write a mail to Anna");
@@ -12064,7 +11494,6 @@ fn an_unaddressed_final_that_is_not_a_continuation_is_still_ignored() {
     assert!(fx.is_empty(), "{fx:?}");
     assert_eq!(s.planner.started.len(), started);
 
-    // On time, but something else was commanded in between.
     let mut s = Sim::new();
     name_required(&mut s, true);
     say(&mut s, 1, "Atlas, write a mail to Anna");
@@ -12102,7 +11531,6 @@ fn with_speculation_unavailable_none_is_made_and_the_snapshot_refresh_is_not_sup
     heard(&mut s, 1);
     s.advance(500);
     assert_not_speculated(&mut s, 1, 1, PLAN_TEXT, "speculation is unavailable");
-    // The speculative event does not switch the partial refreshes off for the utterance.
     s.advance(1_000);
     let fx = s.step(partial(1, 2, "open Notes and then type", " hi"));
     assert_eq!(
@@ -12132,7 +11560,6 @@ fn a_partial_that_differs_from_the_speculated_text_resumes_the_refreshes() {
     s.advance(500);
     assert_eq!(speculations(&s.step(speculative(1, 1, PLAN_TEXT))).len(), 1);
     s.advance(1_000);
-    // The user kept talking: the speculated words are not what will be said.
     let fx = s.step(partial(1, 2, "open Notes and then type hi and", " save it"));
     assert_eq!(
         snapshot_requests(&fx).len(),
@@ -12156,7 +11583,6 @@ fn a_partial_that_matches_the_speculated_text_keeps_the_snapshot_still() {
     s.advance(500);
     assert_eq!(speculations(&s.step(speculative(1, 1, PLAN_TEXT))).len(), 1);
     s.advance(1_000);
-    // However the words are split between committed and tentative; surrounding blanks do not count.
     for (c, t) in [
         ("open Notes and then type hi", ""),
         ("open Notes and then ", "type hi"),
@@ -12180,18 +11606,8 @@ fn the_refreshes_of_the_next_utterance_are_independent_of_the_last_speculation()
     assert_eq!(snapshot_requests(&fx).len(), 1, "{fx:?}");
 }
 
-// ---- Round K ------------------------------------------------------------------------------------
-//
-// `approval_verb_matches(text, &ConfirmRequest) -> bool` (runtime.rs, `pub`): whether `text`, said
-// while `req` is the pending confirmation, approves it. The spoken address is looked through; "please"
-// and "now" do not count. True for the generic phrases (every word an affirmation word, a set that now
-// includes "and": "go ahead and do it", "yes do it", "do it", "okay", "confirm") and for "<verb> it"
-// with a generic verb ("confirm it", "approve it"), or with a verb that names what the sheet asks: the
-// sheet's `summary` words and its `detail` lemma, through these groups: send/resend, post/publish,
-// submit, delete/remove/trash/"empty trash", pay/buy/purchase, merge, transfer, deploy. A verb of
-// another group ("delete it" over a Send sheet) is no approval: the words are a new command (they
-// cancel the sheet). Applies with and without the name required. The runtime uses it
-// instead of the any-verb `is_approval_phrase`.
+// "<verb> it" approves only with a verb that names what the sheet asks: "delete it" over a Send sheet is a new
+// command.
 
 fn sheet(summary: &str, detail: Option<&str>) -> ConfirmRequest {
     ConfirmRequest {
@@ -12311,7 +11727,6 @@ fn a_verb_of_another_action_does_not_approve() {
             sheet(r#"Press "Post""#, Some("post")),
             vec!["submit it", "delete it", "send it"],
         ),
-        // A sheet that says nothing about its verb accepts only the generic words.
         (
             sheet("Press cmd+Return", None),
             vec!["send it", "delete it", "pay it"],
@@ -12398,10 +11813,7 @@ fn an_unaddressed_mismatched_verb_with_the_name_required_is_just_ignored() {
     assert!(s.rt.is_pending(&req.id, s.now));
 }
 
-// After a speculation the hold on partial-triggered snapshot refreshes ends only when a later
-// partial has MORE words than the speculated text, or other words in the common prefix. Words are
-// lower-cased, stripped of leading and trailing punctuation and split on whitespace, so "Open Notes."
-// is the speculated "open Notes" again; a shorter partial (a prefix of it) keeps the hold too.
+// Case and punctuation do not end the hold on refreshes, nor does a shorter partial.
 
 #[test]
 fn case_punctuation_and_spacing_do_not_end_the_hold() {
@@ -12445,7 +11857,6 @@ fn more_words_or_other_words_in_the_common_prefix_end_the_hold() {
         ("Open Notes and then type hi and save it", ""),
         ("open Mail and then type hi", ""),
         ("open Notes and then write hi", ""),
-        // A shorter partial that already differs.
         ("open Mail", ""),
     ] {
         let mut s = Sim::new();
@@ -12458,9 +11869,7 @@ fn more_words_or_other_words_in_the_common_prefix_end_the_hold() {
     }
 }
 
-// `final_is_a_command` looks through the spoken address when it asks for an affirmation, so
-// "Atlas, okay" / "Atlas, go ahead" are no new command: the voice thread does not bump the epoch for
-// them and the runtime does not speculate on them.
+// "Atlas, go ahead" is no new command: no epoch bump and no speculation.
 
 #[test]
 fn an_addressed_affirmation_is_no_command() {
@@ -12495,20 +11904,8 @@ fn no_speculation_for_an_addressed_affirmation() {
     }
 }
 
-// ---- Round L ------------------------------------------------------------------------------------
-//
-// "and" joined the affirmation words (so "go ahead and do it" approves) but it and "it" say nothing
-// alone: a final made only of "it" / "and" ("And.", "and it", "it.") approves nothing, with or without
-// the name (`is_affirmation` is false when every word is "it" or "and"; it is private, so it is
-// pinned through the runtime and `approval_verb_matches`). Whatever such words do instead (a new command
-// that cancels the sheet, or being ignored) is not asserted: only that the sheet is not approved.
-//
-// The verb match ignores a sheet that says the opposite. When a negating word comes BEFORE the
-// matching verb in the sheet's `summary` words (don, don't / dont, not, undo, cancel, never, no: "Don't
-// Send", "Undo Send", "Cancel Send", "Do not send"), "<verb> it" does not approve it (a mismatch like
-// any other: the words are a new command and the sheet is cancelled). The generic phrases ("yes", "do
-// it", "go ahead and do it") still approve it: the user confirms what the sheet shows. Words are whole
-// tokens ("Send Notes" has no "no").
+// "it" and "and" say nothing alone. "<verb> it" does not approve a sheet that says the opposite ("Don't Send"),
+// but a generic yes does: the user confirms what the sheet shows.
 
 fn sheet_sim(label: &str, name_required_on: bool) -> (Sim, ConfirmRequest) {
     let mut s = Sim::new();
@@ -12608,7 +12005,6 @@ fn a_negating_label_is_not_approved_by_its_verb() {
             assert!(approval_verb_matches(text, &req), "{text:?} over {summary}");
         }
     }
-    // The other groups too.
     let req = sheet(r#"Press "Cancel Delete""#, Some("delete"));
     assert!(!approval_verb_matches("delete it", &req));
     assert!(!approval_verb_matches("remove it", &req));
@@ -12635,7 +12031,6 @@ fn a_negating_sheet_through_the_runtime() {
         ("Cancel Send", false),
         ("Undo Send", true),
     ] {
-        // "send it" is a mismatch: the sheet is cancelled, not approved.
         let (mut s, req) = sheet_sim(label, on);
         let text = if on { "Atlas, send it" } else { "send it" };
         let mut fx = say(&mut s, 5, text);
@@ -12646,7 +12041,6 @@ fn a_negating_sheet_through_the_runtime() {
             vec![(req.id.clone(), ConfirmOutcome::Cancelled)],
             "{text:?} over {label}: {fx:?}"
         );
-        // A generic yes confirms what the sheet shows.
         let (mut s, _req) = sheet_sim(label, on);
         let text = if on { "Atlas, yes" } else { "yes" };
         let mut fx = say(&mut s, 5, text);
@@ -12655,26 +12049,16 @@ fn a_negating_sheet_through_the_runtime() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// A confirmation or a refusal left no trace in `atlas.log`, so a
-// "Delete" press that asked, was denied by the user's own "no", timed out or was refused looked like a
-// silent no-op after the fact. Codes only, like the other `[atlas]` lines (no label, no words):
-// - `[atlas] confirm asked reason=<code>`: when a sheet is raised (`lexicon`, `key_combo`, ...);
-// - `[atlas] confirm approved|denied|expired|voided`: how it ended (answered yes, answered no or said
-//   no, ran out of time, cancelled by a new command, a stop or a kill);
-// - `[atlas] refused <reason>`: when a command or a planner line ends with a refusal code
-//   (`blocked_denied_app`, `stale_target`, `use_spotlight` ...), the receipt's reason, never the hint
-//   the planner is told.
-// ---------------------------------------------------------------------------
+// A confirmation or a refusal left no trace in `atlas.log`, so it looked like a silent no-op afterwards. Codes only.
 
-/// A Mail with one button whose label carries a word that must never reach the log.
+/// The label carries a word that must never reach the log.
 fn secret_send_sim() -> Sim {
     let mut s = Sim::new();
     s.desk = FakeDesktop::with_items(&[("AXButton", "Send SECRETLABEL"), ("AXButton", "Reply")]);
     s
 }
 
-/// A fresh log dir for one test body (the caller holds `LOG_LOCK`).
+/// The caller holds `LOG_LOCK`.
 fn fresh_log_dir() -> tempfile::TempDir {
     let logdir = tempfile::tempdir().unwrap();
     crate::atlas::logfile::install(logdir.path());
@@ -12731,7 +12115,6 @@ fn an_approved_confirmation_is_logged_as_approved() {
 #[test]
 fn a_denied_confirmation_is_logged_as_denied_whether_the_button_or_the_voice_said_no() {
     let _lock = LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    // The sheet's Deny button.
     let dir = fresh_log_dir();
     let mut s = secret_send_sim();
     let req = s.run_to_ask("click send secretlabel");
@@ -12739,7 +12122,6 @@ fn a_denied_confirmation_is_logged_as_denied_whether_the_button_or_the_voice_sai
     assert_eq!(closed(&fx), vec![(req.id.clone(), ConfirmOutcome::Denied)]);
     assert_logged(dir.path(), "[atlas] confirm denied");
 
-    // The words "no" (typed or spoken).
     let dir = fresh_log_dir();
     let mut s = secret_send_sim();
     let req = s.run_to_ask("click send secretlabel");
@@ -12808,7 +12190,6 @@ fn a_refused_planner_line_leaves_a_line_with_the_reason_code() {
     let dir = fresh_log_dir();
     let mut s = Sim::new();
     planner_task(&mut s);
-    // A node that is not on the screen.
     s.do_action(ra(Action::Press, Some(NodeId(9_999))));
     let fx = s.snap();
     one_not_delivered(&fx, "stale_target");
@@ -12832,21 +12213,13 @@ fn a_refusal_with_a_hint_logs_the_code_not_the_hint() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// A game task was stopped at 25 turns while it was still playing.
-// 25 stays the cap of a task that is not progressing; a task may go on up to 80 turns while EACH of its
-// last 3 planner turns performed at least one DELIVERED action. The message keeps its shape, with the
-// number of turns that ran. (`a_task_ends_after_25_planner_turns` above: turns that
-// perform nothing, unchanged.)
-// ---------------------------------------------------------------------------
+// A game task was stopped at 25 turns while it was still playing: one that is progressing may go on to 80.
 
-/// The current turn presses Reply and gets the receipt `d`/`v`.
 fn turn_press(s: &mut Sim, pe: Epoch, d: Delivery, v: VerifyOutcome) {
     let id = planner_press(s, "Reply", pe);
     s.deliver(id, d, v);
 }
 
-/// The current turn ends; returns the effects of the replan and of the screen it asked for.
 fn turn_end(s: &mut Sim, pe: Epoch) -> Vec<Effect> {
     let mut fx = s.step(Input::PlannerReplan { epoch: pe });
     if !snapshot_requests(&fx).is_empty() {
@@ -12855,9 +12228,7 @@ fn turn_end(s: &mut Sim, pe: Epoch) -> Vec<Effect> {
     fx
 }
 
-/// Runs turns `from..` while `acts(turn)` says whether that turn performs a delivered press, until the
-/// task ends or turn `until` has been started. Returns the last turn started and the effects of the
-/// end, if it ended.
+/// `acts(turn)`: does that turn perform a delivered press. Runs until the task ends or turn `until` has started.
 fn play(
     s: &mut Sim,
     pe: Epoch,
@@ -12867,7 +12238,6 @@ fn play(
     let mut turn = s.planner.started.last().unwrap().turn.index;
     while turn < until {
         if acts(turn) {
-            // Both delivered dispositions, verified and not.
             let v = if turn.is_multiple_of(2) {
                 VerifyOutcome::Verified
             } else {
@@ -12925,15 +12295,13 @@ fn atlas_turns_a_task_that_acts_every_turn_passes_25_and_stops_at_80() {
 
 #[test]
 fn atlas_turns_one_looking_turn_among_the_last_3_does_not_stop_a_working_task() {
-    // Any delivered action in the last 3 turns is progress (it had to be all 3): a
-    // long task waits for a page or looks again now and then, and stopped at 25 for it.
+    // A long task waits for a page or looks again now and then: one delivered action in 3 turns is progress.
     for idle in [22, 23, 24] {
         let mut s = Sim::new();
         let pe = planner_task(&mut s);
         let end = play(&mut s, pe, 200, |t| t != idle);
         assert_stopped_after(&end, 80);
     }
-    // Acting for a long time, then three turns that do nothing.
     let mut s = Sim::new();
     let pe = planner_task(&mut s);
     let end = play(&mut s, pe, 200, |t| t < 22);
@@ -12952,7 +12320,6 @@ fn atlas_turns_an_idle_turn_older_than_the_last_3_does_not_cap_the_task() {
 
 #[test]
 fn atlas_turns_past_25_three_idle_turns_end_the_task_with_the_turns_that_ran() {
-    // Three idle turns in a row (was: the first one), see the test above.
     let mut s = Sim::new();
     let pe = planner_task(&mut s);
     let end = play(&mut s, pe, 200, |t| t < 40);
@@ -12961,8 +12328,7 @@ fn atlas_turns_past_25_three_idle_turns_end_the_task_with_the_turns_that_ran() {
 
 #[test]
 fn atlas_turns_an_action_that_was_not_delivered_is_not_progress() {
-    // Every turn performs a press that does not arrive, for changing reasons: the same one over and over ends
-    // the task sooner (`the_same_failure_again_and_again_is_pointed_out_and_then_ends_the_task`).
+    // Changing reasons: the same refusal over and over ends the task sooner.
     let refusals = [
         Delivery::Refused(RefuseReason::Covered),
         Delivery::NotPerformed(AxErr::ActionUnsupported),
@@ -13046,10 +12412,8 @@ fn a_menu_of_a_group_whose_middle_holds_a_delete_button_asks() {
     assert!(!has_perform(&fx));
 }
 
-// ---- A task goes on after an approval or an answer, or "write the mail
-// and send it, then archive it" would never archive.
+// A task goes on after an approval or an answer, or "send it, then archive it" would never archive.
 
-/// A planner task that did `Get Mail`, replanned, and now asks to press Send.
 fn task_asking_to_send(s: &mut Sim) -> (Epoch, String) {
     let pe = planner_task(s);
     press_and_replan(s, "Get Mail", pe, Delivery::Sent, VerifyOutcome::Verified);
@@ -13136,10 +12500,9 @@ fn a_local_command_that_was_approved_starts_no_planner() {
     assert!(planner_starts(&fx).is_empty(), "{fx:?}");
 }
 
-// ---- An approved action that could not be done: "yes" to a menu entry that was not there ended the
-// task with "The screen changed".
+// "yes" to a menu entry that was not there ended the task with "The screen changed".
 
-/// The newest planner wants the entry `title` of the File menu and the user says yes: the id of its `Perform`.
+/// Approves the entry `title` of the File menu; returns the id of its `Perform`.
 fn approve_menu(s: &mut Sim, title: &str) -> u64 {
     let pe = s.planner.started.last().unwrap().epoch;
     let view = s.desk.snapshot(s.now);
@@ -13190,7 +12553,6 @@ fn a_task_goes_on_after_an_approved_action_that_could_not_be_done() {
         for part in ["approved", "Delete Note", "not done", why, "another way"] {
             assert!(note.contains(part), "{part}: {note}");
         }
-        // The press itself may have come back with the error.
         assert!(note.contains("first whether it happened"), "{note}");
         assert!(!note.contains("Never do it again"), "{note}");
     }
@@ -13202,7 +12564,6 @@ fn a_yes_that_led_to_nothing_covers_nothing_else_and_a_second_one_ends_the_task(
     planner_task(&mut s);
     let id = approve_menu(&mut s, "Delete Note");
     deliver_and_look(&mut s, id, NOT_THERE);
-    // The same entry again is asked about again (`approve_menu` checks that).
     let id = approve_menu(&mut s, "Delete Note");
     let fx = deliver_and_look(&mut s, id, NOT_THERE);
     assert!(planner_starts(&fx).is_empty(), "{fx:?}");
@@ -13256,7 +12617,6 @@ fn an_approved_action_that_was_stopped_ends_the_task_and_an_uncertain_one_counts
     assert_eq!(starts.len(), 1, "{fx:?}");
     let note = starts[0].turn.last_turn.last().unwrap();
     assert!(note.contains("Never do it again"), "{note}");
-    // The user took over while it was being tried.
     let mut s = Sim::new();
     planner_task(&mut s);
     let id = approve_menu(&mut s, "Delete Note");
@@ -13305,7 +12665,6 @@ fn a_task_goes_on_when_the_approved_element_is_gone_before_it_is_pressed() {
     }
 }
 
-/// A planner task that ended by asking `which account?`.
 fn task_that_asked(s: &mut Sim) {
     let pe = planner_task(s);
     s.step(Input::PlannerEnded {
@@ -13334,20 +12693,17 @@ fn the_users_next_words_answer_the_planners_question() {
 
 #[test]
 fn a_command_a_stop_or_a_late_word_is_no_answer() {
-    // A command of its own.
     let mut s = Sim::new();
     task_that_asked(&mut s);
     let mut fx = s.text("click Reply");
     fx.extend(s.snap());
     assert!(planner_starts(&fx).is_empty() && has_perform(&fx), "{fx:?}");
-    // After a stop, "yes" means nothing again.
     let mut s = Sim::new();
     task_that_asked(&mut s);
     s.text("stop");
     let mut fx = s.text("yes");
     fx.extend(s.snap());
     assert!(planner_starts(&fx).is_empty(), "{fx:?}");
-    // Two minutes on it is a new conversation.
     let mut s = Sim::new();
     task_that_asked(&mut s);
     s.now += 2 * 60 * 1000 + 1;
@@ -13359,9 +12715,6 @@ fn a_command_a_stop_or_a_late_word_is_no_answer() {
     );
 }
 
-// ---- More of the above
-
-/// The approved Send of `task_asking_to_send`, up to its `Perform`; returns the action's id.
 fn approve_send(s: &mut Sim) -> u64 {
     let (_, ask) = task_asking_to_send(s);
     let mut fx = s.confirm(&ask, ConfirmAnswer::Once);
@@ -13371,7 +12724,6 @@ fn approve_send(s: &mut Sim) -> u64 {
     performed_id(&fx).expect("the approved press")
 }
 
-/// The task that goes on after the approved Send was delivered: its first request.
 fn resumed_after_send(s: &mut Sim) -> PlannerRequest {
     let id = approve_send(s);
     let mut fx = s.deliver(id, Delivery::Sent, VerifyOutcome::Verified);
@@ -13507,7 +12859,7 @@ fn a_command_queued_behind_a_risky_one_does_not_run_behind_the_open_question() {
     assert!(!has_perform(&fx), "{fx:?}");
 }
 
-/// Mail with `title` as a 100 x 40 button at (200, 300) that has an unlabelled image in its middle.
+/// A 100 x 40 button at (200, 300) with an unlabelled image in its middle.
 fn button_with_icon(s: &mut Sim, title: &str) -> NodeId {
     let id = s.desk.id_of(title);
     let at = |x: f64, y: f64, w: f64, h: f64| Some(crate::atlas::model::Rect { x, y, w, h });
@@ -13592,7 +12944,7 @@ fn a_drag_onto_a_trash_asks() {
     }
 }
 
-/// Mail with a sidebar row (an unlabelled row and cell, the word only in the text's value) at (0, 100).
+/// An unlabelled row and cell at (0, 100): the word is only in the text's value.
 fn sidebar_row(s: &mut Sim, word: &str) {
     let at = |x: f64, y: f64, w: f64, h: f64| Some(crate::atlas::model::Rect { x, y, w, h });
     s.desk.nodes[0].frame = at(0.0, 0.0, 1000.0, 800.0);
@@ -13629,7 +12981,6 @@ fn drag(from: (f64, f64), to: (f64, f64)) -> ResolvedAction {
 
 #[test]
 fn a_drop_on_a_row_whose_word_is_only_in_its_text_asks_and_says_what_and_where() {
-    // On the word itself, and on the empty end of the row.
     for to in [(60.0, 115.0), (180.0, 115.0)] {
         let mut s = Sim::new();
         let id = button_with_icon(&mut s, "Get Mail");
@@ -13685,7 +13036,7 @@ fn a_drop_in_finder_outside_everything_atlas_knows_asks() {
     assert_eq!(asks(&fx).len(), 1, "{fx:?}");
 }
 
-/// Ask for `a`, let the answer take longer than a snapshot stays good, change the desk with `moved`, say yes.
+/// The yes comes later than a snapshot stays good, after `moved` changed the desk.
 fn late_yes(s: &mut Sim, a: ResolvedAction, moved: impl Fn(&mut Sim)) -> Vec<Effect> {
     let pe = planner_task(s);
     let view = s.desk.snapshot(s.now);
@@ -13751,7 +13102,6 @@ fn the_approval_is_a_line_of_the_history_section() {
     );
 }
 
-/// The question a planner's `a` ends in.
 fn question(s: &mut Sim, a: ResolvedAction) -> String {
     let pe = planner_task(s);
     let view = s.desk.snapshot(s.now);
@@ -13787,7 +13137,7 @@ fn a_drop_on_blank_space_is_named_by_the_window_not_by_its_content() {
         question(&mut s, drag((60.0, 115.0), (700.0, 700.0))),
         "Drag \"b.txt\" to \"Trash\""
     );
-    // The other way round: a window that merely lists a Trash row does not ask for a drop beside it.
+    // A window that merely lists a Trash row does not ask for a drop beside it.
     let mut s = Sim::new();
     sidebar_row(&mut s, "Trash");
     let list = s.desk.nodes.iter().position(|n| n.role == "AXRow").unwrap();
@@ -13852,8 +13202,7 @@ fn a_late_yes_to_a_drop_needs_the_row_to_have_the_same_name() {
 
 #[test]
 fn text_typed_right_after_the_planner_selected_all_replaces_the_text() {
-    // `type` never types over a selection; after its own cmd+a the planner means just that (live eval
-    // A rename ended as "draft.txtfinal.txt").
+    // After its own cmd+a the planner means to type over (a rename ended as "draft.txtfinal.txt").
     let cmd_a = || {
         ra(
             Action::Key(KeyCombo {
@@ -13896,7 +13245,7 @@ fn cmd_a() -> ResolvedAction {
     )
 }
 
-/// One planner line through snapshot and perform, delivered as `d`: the kind of what was performed.
+/// Returns the kind of what was performed.
 fn planner_line(s: &mut Sim, a: ResolvedAction, pe: Epoch, d: Delivery) -> &'static str {
     let view = s.desk.snapshot(s.now);
     let mut fx = s.action_in(&view, a, pe);
@@ -13987,8 +13336,7 @@ fn a_press_that_asks_because_of_what_lies_at_its_middle_says_so() {
     assert!(q.ends_with("(on \"Delete\")"), "{q}");
 }
 
-/// What `type new` becomes in `bundle` when a text field holding `old` has the focus. `before` has it when the
-/// planner presses return (`None`: no return); `nested`: the field lies in a toolbar, not right under the app.
+/// `before`: what the field holds when the planner presses return (`None`: no return). `nested`: in a toolbar.
 fn typed_after_return(
     bundle: &str,
     before: Option<&str>,
@@ -14033,8 +13381,7 @@ fn typed_after_return(
 
 #[test]
 fn a_name_typed_into_finders_rename_box_replaces_the_whole_name() {
-    // Return selects only the stem: typed over nothing, "final.txt" ended as "draftfinal.txt.txt" (seen
-    // live). The ending stays when the new name has none; not every dot starts one.
+    // Return selects only the stem: "final.txt" typed over nothing ended as "draftfinal.txt.txt" (seen live).
     for (old, new, whole) in [
         ("draft.txt", "final.txt", "final.txt"),
         ("draft.txt", "final", "final.txt"),
@@ -14062,8 +13409,7 @@ fn a_name_typed_into_finders_rename_box_replaces_the_whole_name() {
     }
 }
 
-/// What `type Warranties` becomes in the app `bundle` when `act` of the planner put the cursor into a field of
-/// `role` that holds `old`.
+/// `act` of the planner put the cursor into a field of `role` that holds `old`.
 fn typed_after_act(bundle: &str, role: &str, old: &str, act: Action, on: Option<&str>) -> Action {
     let mut s = Sim::new();
     s.desk.app.bundle_id = bundle.into();
@@ -14107,7 +13453,6 @@ fn the_name_of_a_new_folder_and_of_an_event_is_typed_over() {
     let new = cmd("n", true);
     let folder = |act, on| typed_after_act(finder, field, "untitled folder", act, on);
     assert_eq!(folder(new.clone(), None), whole);
-    // The same by the menu.
     assert_eq!(folder(Action::Press, Some("Reply")), whole);
     // Calendar's title is selected when its info opens; the actuator looks whether it is.
     let over = Action::TypeOver {
@@ -14167,7 +13512,6 @@ fn the_question_names_the_risky_part_of_what_lies_at_the_middle() {
     assert!(q.ends_with("(on \"Delete message\")"), "{q}");
 }
 
-/// An action without a target for `app`.
 fn ra_in(app: &crate::atlas::model::AppRef, action: Action) -> ResolvedAction {
     ResolvedAction {
         action,
@@ -14199,7 +13543,7 @@ fn reply_window() -> (Sim, Epoch) {
     (s, pe)
 }
 
-/// The planner clicks at a point (the focus then is on `focus`) and types: the title of what is typed into.
+/// Returns the title of what is typed into after a click that leaves the focus on `focus`.
 fn typed_after_click(x: f64, y: f64, focus: &str) -> String {
     let (mut s, pe) = reply_window();
     planner_line(&mut s, click_action(x, y), pe, Delivery::Sent);
@@ -14224,7 +13568,6 @@ fn text_typed_after_a_click_that_just_missed_a_box_goes_into_that_box() {
 #[test]
 fn text_is_not_moved_to_a_box_the_click_was_not_about() {
     assert_eq!(typed_after_click(300.0, 600.0, "Page"), "Page");
-    // The click did reach a box: it stays the one typed into.
     assert_eq!(typed_after_click(300.0, 430.0, "Search"), "Search");
 }
 
@@ -14246,7 +13589,7 @@ fn a_small_group_that_was_clicked_may_itself_be_the_editor() {
     assert_eq!(performs(&fx)[0].action.target, Some(page));
 }
 
-/// `n` turns that each type into the page and are refused; what the last replan does.
+/// Returns what the last replan does.
 fn refused_types(n: usize) -> Vec<Effect> {
     let (mut s, pe) = reply_window();
     s.desk.focus_on("Page");
@@ -14304,12 +13647,11 @@ fn a_voice_that_goes_away_mid_utterance_ends_the_listening() {
     assert_no_actions(&fx);
 }
 
-/// A planner's plain click (`click @N`) on a text that shows `word` as its value only: what comes of it.
+/// The text shows `word` as its value only.
 fn click_on_a_text_that_says(word: &str) -> Vec<Effect> {
     click_on_a_text(word, |_| ())
 }
 
-/// `click_on_a_text_that_says`, on a screen that `change` was done to; the text is its last element.
 fn click_on_a_text(word: &str, change: impl Fn(&mut FakeDesktop)) -> Vec<Effect> {
     let mut s = Sim::new();
     sidebar_row(&mut s, word);
@@ -14332,7 +13674,6 @@ fn a_click_on_a_text_whose_risky_word_is_only_in_its_value_asks_first() {
         assert_eq!(asked[0].reason, "lexicon", "{word}");
         assert_eq!(asked[0].summary, format!("Press \"{word}\""));
     }
-    // A harmless word, and prose that only mentions one, go through.
     for word in [
         "Duplicate",
         "You can send this to a friend later, or delete it when you no longer need it at all.",
@@ -14343,7 +13684,6 @@ fn a_click_on_a_text_whose_risky_word_is_only_in_its_value_asks_first() {
     }
 }
 
-/// The text is in a plain list of a page, not in a row.
 fn no_row(d: &mut FakeDesktop) {
     for n in d.nodes.iter_mut().filter(|n| n.role == "AXRow") {
         n.role = "AXGroup".into();
@@ -14380,7 +13720,6 @@ fn a_secure_text_never_lends_its_value_to_the_question() {
 #[test]
 fn in_a_list_row_only_a_text_shaped_like_a_command_asks() {
     let row = |d: &mut FakeDesktop| {
-        // The row itself is clicked; what lies at its middle is the text.
         let n = d.nodes.len();
         d.nodes[n - 1].frame = d.nodes[n - 3].frame;
     };
@@ -14429,11 +13768,10 @@ fn a_text_with_a_title_and_a_value_asks_for_either() {
     }
 }
 
-// ---- a `done` in the turn of its commands: taken at once only when they prove themselves (seen live:
-// 12 of 25 failures were a "done" nobody had looked at, after clicks by pixel, keys and typed text)
+// A `done` is taken at once only when its commands prove themselves: 12 of 25 live failures were a "done" nobody
+// had looked at, after clicks by pixel, keys and typed text.
 
-/// Runs `acts` as one planner turn, each delivered and verified, then says `done`: the planner's next turn, if
-/// it got one, else `None` (the task is over).
+/// Returns the planner's next turn, `None` when the task is over.
 fn done_after(s: &mut Sim, acts: &[ResolvedAction]) -> Option<PlannerRequest> {
     let fx = done_effects(s, acts);
     let starts = planner_starts(&fx);
@@ -14443,7 +13781,6 @@ fn done_after(s: &mut Sim, acts: &[ResolvedAction]) -> Option<PlannerRequest> {
     starts.first().map(|r| (*r).clone())
 }
 
-/// The same, all that came of it.
 fn done_effects(s: &mut Sim, acts: &[ResolvedAction]) -> Vec<Effect> {
     let pe = s.planner.started.last().unwrap().epoch;
     for a in acts {
@@ -14467,7 +13804,7 @@ fn click_at(at: (f64, f64), count: u8) -> ResolvedAction {
     )
 }
 
-/// A planner task with a text that holds `text` in the focus; the middle of that text.
+/// Returns the middle of the focused text.
 fn in_a_text(text: &str) -> (Sim, (f64, f64)) {
     let mut s = Sim::new();
     s.desk.focus_on("Body");
@@ -14518,12 +13855,10 @@ fn a_done_after_commands_that_do_not_prove_themselves_is_looked_at_once() {
         assert!(!next.turn.unverified, "{why}: nothing went wrong");
         let note = next.turn.last_turn.last().unwrap();
         assert!(note.starts_with("done not taken yet"), "{why}: {note}");
-        // It looked, and says so again: that is the end, in its own words.
         assert!(done_after(&mut s, &[]).is_none(), "{why}");
     }
 }
 
-/// A turn that is one press on a named control, after which the desktop is `change`d.
 fn pressed_and_done(change: Change) -> (bool, u64) {
     let (mut s, _) = in_a_text("some text");
     let press = ra(Action::Press, Some(s.desk.id_of("Reply")));
@@ -14547,7 +13882,6 @@ fn a_done_after_a_click_that_brought_a_dialog_or_a_menu_is_the_planners() {
     for (why, change) in cases {
         assert!(pressed_and_done(change).0, "{why}");
     }
-    // A menu that was open before and still is.
     let (mut s, _) = in_a_text("some text");
     add(&mut s.desk, "AXMenu", "");
     let epoch = s.planner.started[0].epoch;
@@ -14570,7 +13904,6 @@ fn a_done_after_a_click_that_brought_no_dialog_takes_two_readings_and_no_turn() 
     let (mut s, _) = in_a_text("some text");
     let press = ra(Action::Press, Some(s.desk.id_of("Reply")));
     assert_eq!(end_of(&mut s, &[(press, |_| ())], late), (true, 100));
-    // A menu item too; what was typed into an empty field has been read back already.
     let (mut s, _) = in_a_text("");
     let save = ra(Action::MenuPath(vec!["File".into(), "Save".into()]), None);
     assert_eq!(end_of(&mut s, &[(save, |_| ())], STILL), (false, 100));
@@ -14585,7 +13918,6 @@ fn a_done_after_a_click_that_brought_no_dialog_takes_two_readings_and_no_turn() 
     assert_ne!(last_state(&fx), Some(UiState::Idle), "{fx:?}");
 }
 
-/// The reading that was asked for fails; then half a second passes without another one being asked for.
 fn a_reading_fails(s: &mut Sim) -> Vec<Effect> {
     let req = s.last_req;
     let mut fx = s.step(Input::Snapshot {
@@ -14601,7 +13933,7 @@ fn a_reading_fails(s: &mut Sim) -> Vec<Effect> {
     fx
 }
 
-/// An app that is quitting is in front for a moment: its done is read once more, and only then the planner's.
+/// An app that is quitting is in front for a moment.
 #[test]
 fn a_done_whose_reading_fails_twice_is_the_planners() {
     for again in [false, true] {
@@ -14658,7 +13990,6 @@ fn a_done_after_a_click_in_a_dialog_that_is_still_there_is_the_planners() {
     let mut s = begun();
     let retry = ra(Action::Press, Some(s.desk.id_of("Retry")));
     assert!(end_of(&mut s, &[(retry, |_| ())], STILL).0, "it stays");
-    // It closes, and what is pressed next brings it back: it was not there just before that.
     let mut s = begun();
     let retry = ra(Action::Press, Some(s.desk.id_of("Retry")));
     let reply = ra(Action::Press, Some(s.desk.id_of("Reply")));
@@ -14683,7 +14014,6 @@ fn a_done_after_a_click_in_a_dialog_that_is_still_there_is_the_planners() {
     );
 }
 
-/// The walker's limits and its time can run out on one reading: what was in view and not read is not known.
 #[test]
 fn a_cut_reading_with_something_in_view_missing_does_not_take_a_done() {
     let cut = |d: &mut Snapshot| {
@@ -14734,7 +14064,6 @@ fn a_cut_reading_with_something_in_view_missing_does_not_take_a_done() {
     }
 }
 
-/// Time cuts big screens off; a dialog would be in view.
 #[test]
 fn a_reading_that_ran_out_of_time_is_enough_only_when_all_in_view_was_read() {
     for (view_cut, taken) in [(false, true), (true, false)] {
@@ -14793,7 +14122,6 @@ fn a_done_after_commands_that_prove_themselves_costs_no_turn() {
     }
 }
 
-/// The task is over, in words that ask the user to check.
 fn ends_unsure(s: &mut Sim, acts: &[ResolvedAction]) {
     let fx = done_effects(s, acts);
     assert!(planner_starts(&fx).is_empty(), "{fx:?}");
@@ -14804,7 +14132,6 @@ fn ends_unsure(s: &mut Sim, acts: &[ResolvedAction]) {
 
 #[test]
 fn a_done_is_not_questioned_for_ever() {
-    // The planner does the very same again after the look: the task ends.
     let (mut s, _) = in_a_text("some text");
     assert!(done_after(&mut s, &[cmd_a()]).is_some());
     ends_unsure(&mut s, &[cmd_a()]);
@@ -14815,10 +14142,9 @@ fn a_done_is_not_questioned_for_ever() {
     ends_unsure(&mut s, &[press_key("b", true)]);
 }
 
-/// "Save", then the sheet's "Save", noted the same: what that one brought is no "Done".
+/// "Save", then the sheet's "Save": both are noted the same.
 #[test]
 fn a_done_that_brought_a_dialog_after_the_looks_were_used_is_not_done() {
-    // The same commands again, and a third dialog of a chain.
     for same in [true, false] {
         let (mut s, _) = in_a_text("some text");
         let press = |s: &Sim, name| ra(Action::Press, Some(s.desk.id_of(name)));
@@ -14851,13 +14177,12 @@ fn a_done_that_brought_a_dialog_after_the_looks_were_used_is_not_done() {
     }
 }
 
-// ---- The screen decides about such a `done` where it can (in none of the 22
-// looks seen live did the planner do anything that the result needed)
+// The screen decides about such a `done` where it can: in none of the 22 looks seen live did the planner do anything
+// the result needed.
 
 type Change = fn(&mut FakeDesktop);
 
-/// Runs `acts` as one planner turn, the desktop changing after each, and says `done`; `later` changes it before each
-/// further reading, which it is told the time of. Was the planner asked again, and how long did it take?
+/// `later` changes the desktop before each further reading. Returns whether the planner was asked again, and how long.
 fn end_of(s: &mut Sim, acts: &[(ResolvedAction, Change)], later: fn(&mut Sim, u64)) -> (bool, u64) {
     let pe = s.planner.started.last().unwrap().epoch;
     for (a, change) in acts {
@@ -14905,7 +14230,6 @@ fn named<'a>(d: &'a mut FakeDesktop, title: &str) -> &'a mut Node {
     &mut d.nodes[id]
 }
 
-/// One more element in the window.
 fn add(d: &mut FakeDesktop, role: &str, title: &str) {
     let mut n = d.nodes[1].clone();
     n.id = NodeId(d.nodes.len() as u32);
@@ -15042,7 +14366,7 @@ fn a_fact_on_the_screen_against_the_end_still_asks_the_planner() {
         let next = s.planner.started.last().unwrap();
         assert!(next.turn.asked_if_done, "{why}");
     }
-    // Another app came to the front: what it shows is no effect of the key.
+    // What another app shows is no effect of the key.
     let (mut s, _) = in_a_text("some text");
     let pe = s.planner.started[0].epoch;
     planner_line(&mut s, press_key("return", false), pe, Delivery::Sent);
@@ -15059,13 +14383,11 @@ fn a_screen_that_does_not_come_to_rest_asks_after_half_a_second() {
     let moves = |s: &mut Sim, at: u64| named(&mut s.desk, "Send").value = Some(at.to_string());
     let act = [(press_key("b", true), new)];
     assert_eq!(end_of(&mut s, &act, moves), (true, 500));
-    // One that comes to rest in time ends the task there.
     let (mut s, _) = in_a_text("some text");
     let moves = |s: &mut Sim, at: u64| {
         named(&mut s.desk, "Send").value = Some(at.min(200).to_string());
     };
     assert_eq!(end_of(&mut s, &act, moves), (false, 300));
-    // A question that comes up meanwhile is not missed.
     let (mut s, _) = in_a_text("some text");
     let asks = |s: &mut Sim, _: u64| add(&mut s.desk, "AXSheet", "Replace it?");
     assert_eq!(end_of(&mut s, &act, asks), (true, 100));
@@ -15139,7 +14461,7 @@ fn a_stop_ends_the_check_of_a_done() {
     assert_eq!(s.planner.started.len(), 1);
 }
 
-/// A window with a page in it, and a button beside the page that is Stop while it loads.
+/// The button beside the page is Stop while it loads.
 fn in_a_browser(focus: &str) -> Sim {
     let (mut s, _) = in_a_text("some text");
     let d = &mut s.desk;
@@ -15195,7 +14517,6 @@ fn a_page_that_still_loads_is_not_the_end() {
     }
     let loads: Change = |d| named(d, "Reply").desc = "Stop".into();
     let act = || [(press_key("return", false), loads)];
-    // On a link of the page, and in the address field.
     for focus in ["Next", "Body"] {
         let comes = |s: &mut Sim, at: u64| match at {
             200 => page_came(s),
@@ -15394,7 +14715,7 @@ fn text_in_a_document_waits_for_nothing_but_in_a_box_for_messages_it_does() {
     }
 }
 
-/// "click Anna, type see you, done": each command did what it says, and nothing was sent.
+/// Each command did what it says, and nothing was sent.
 #[test]
 fn text_that_waits_is_seen_although_every_command_proves_itself() {
     let typed: Change = |d| named(d, "Body").value = Some("a closing line".into());
@@ -15430,12 +14751,11 @@ fn text_that_waits_is_seen_although_every_command_proves_itself() {
         let (mut s, _) = in_a_text("");
         place(&mut s.desk);
         let acts: [(_, Change); 2] = [(click_at((20.0, 15.0), 1), |_| ()), (act, typed)];
-        // Where nothing waits it is taken at the first reading.
         assert_eq!(end_of(&mut s, &acts, STILL), (asked, 0), "{why}");
     }
 }
 
-/// What the limits left out was left out when the text was typed; what the time left out may be its field.
+/// What the limits left out was left out when the text was typed too; what the time left out may be its field.
 #[test]
 fn after_proven_text_a_tree_that_was_cut_off_costs_no_look() {
     for by_time in [false, true] {
@@ -15451,7 +14771,6 @@ fn after_proven_text_a_tree_that_was_cut_off_costs_no_look() {
             cut.nodes[0].children.push(n.id);
             cut.nodes.push(n);
         }
-        // A tree the limits cut off, all of it in view read; or the time ran out.
         (cut.cut, cut.view_cut) = (true, by_time);
         let req = s.last_req;
         let mut fx = s.step(Input::Snapshot {
@@ -15469,7 +14788,6 @@ fn after_proven_text_a_tree_that_was_cut_off_costs_no_look() {
     }
 }
 
-/// Time left something out of view out: that is no reason to look again, unless the field of the text is not there.
 #[test]
 fn after_proven_text_what_is_missing_out_of_view_costs_no_second_reading() {
     for (view_cut, gone, taken) in [
@@ -15497,7 +14815,6 @@ fn after_proven_text_what_is_missing_out_of_view_costs_no_second_reading() {
     }
 }
 
-/// A sheet without a title that says `text`.
 fn open_sheet(d: &mut FakeDesktop, text: &str) {
     add(d, "AXSheet", "");
     add(d, "AXStaticText", text);
@@ -15514,7 +14831,6 @@ fn close_sheet(d: &mut FakeDesktop) {
     d.nodes[0].title = "Letter".into();
 }
 
-/// A planner turn that began with such a sheet open.
 fn with_a_sheet(text: &str) -> Sim {
     let (mut s, _) = in_a_text("some text");
     open_sheet(&mut s.desk, text);
@@ -15534,7 +14850,6 @@ fn a_sheet_in_the_place_of_another_one_is_a_new_one() {
     let mut s = with_a_sheet("Save as");
     let act = [(press_key("return", false), fails)];
     assert_eq!(end_of(&mut s, &act, STILL), (true, 0));
-    // The same one, which counts something.
     let counts: Change = |d| {
         close_sheet(d);
         open_sheet(d, "2 files left");
@@ -15553,7 +14868,6 @@ fn after_a_sheet_has_closed_there_is_time_for_what_comes_of_it() {
         }
     };
     for (later, want) in [(STILL, (false, 500)), (fails, (true, 300))] {
-        // It was open when the planner looked, or its own command opened it.
         let mut s = with_a_sheet("Save as");
         assert_eq!(end_of(&mut s, &[(press(), close_sheet)], later), want);
         let (mut s, _) = in_a_text("some text");
@@ -15563,7 +14877,6 @@ fn after_a_sheet_has_closed_there_is_time_for_what_comes_of_it() {
         };
         let acts = [(press_key("s", true), opens), (press(), close_sheet)];
         assert_eq!(end_of(&mut s, &acts, later), want);
-        // Also where every command proves itself.
         let mut s = with_a_sheet("Save as");
         named(&mut s.desk, "Body").value = Some("".into());
         let save = ra(Action::Press, Some(s.desk.id_of("Reply")));
@@ -15594,7 +14907,7 @@ fn the_log_says_why_a_done_was_taken_without_a_look() {
         ("done not asked about again", "(cursor_only)"),
     ] {
         let said = |l: &&String| l.contains(what) && l.ends_with(why);
-        // Other tests may write into the same log.
+        // Other tests may write into this log.
         assert!(lines.iter().any(|l| said(&l)), "{why}: {lines:#?}");
     }
 }
@@ -15618,7 +14931,7 @@ fn a_new_command_a_pause_or_a_failed_reading_ends_the_check() {
     assert_eq!(next.msg, "write another line and then stop there");
     assert!(!format!("{fx:?}").contains("All set"), "{fx:?}");
 
-    // The user took over; at the resume the task is no longer Atlas's to end.
+    // After a takeover the task is no longer Atlas's to end.
     let mut s = checking();
     let mut fx = s.publish(Some(Signal::Pause));
     fx.extend(s.snap());
@@ -15631,7 +14944,6 @@ fn a_new_command_a_pause_or_a_failed_reading_ends_the_check() {
     assert!(!format!("{fx:?}").contains("All set"), "{fx:?}");
     assert_eq!(s.planner.started.len(), 1);
 
-    // A reading that fails twice says nothing: the planner looks for itself.
     let mut s = checking();
     let mut fx = a_reading_fails(&mut s);
     let req = s.last_req;
@@ -15643,8 +14955,6 @@ fn a_new_command_a_pause_or_a_failed_reading_ends_the_check() {
     assert!(!format!("{fx:?}").contains("All set"), "{fx:?}");
     assert!(planner_starts(&fx)[0].turn.asked_if_done, "{fx:?}");
 }
-
-// ---- typing over a selection the planner made itself
 
 #[test]
 fn text_typed_right_after_the_planner_selected_a_part_goes_over_it() {
@@ -15769,7 +15079,7 @@ fn text_goes_over_what_a_one_line_field_selects_when_the_planner_enters_it() {
         Some(key("tab", false)),
     ] {
         assert_eq!(typed(field, "Reply", act.clone()), over, "{act:?}");
-        // Several lines: what is selected there may be the user's.
+        // In a text area what is selected may be the user's.
         let area = typed("AXTextArea", "Reply", act.clone());
         assert_eq!(area.kind(), "TypeText", "{act:?}");
     }
@@ -15778,9 +15088,6 @@ fn text_goes_over_what_a_one_line_field_selects_when_the_planner_enters_it() {
     }
 }
 
-// ---- A control that only opens a menu (109, 118, 137)
-
-/// A planner task in a window whose "Reply" is a control of `role`.
 fn with_a_control(role: &str) -> (Sim, ResolvedAction) {
     let mut s = Sim::new();
     let id = s.desk.id_of("Reply");
@@ -15823,7 +15130,6 @@ fn a_task_does_not_end_with_the_menu_it_opened_still_open() {
     planner_line(&mut s, press.clone(), pe, Delivery::Sent);
     assert!(closed_menus(&said_done_with(&mut s, None)).is_empty());
     s.snap();
-    // A command that did not go out leaves the menu as it is.
     planner_line(
         &mut s,
         ra(Action::Press, press.target),
@@ -15832,7 +15138,6 @@ fn a_task_does_not_end_with_the_menu_it_opened_still_open() {
     );
     let fx = s.step(Input::PlannerDone { epoch: pe });
     assert_eq!(closed_menus(&fx), [Some(node)]);
-    // Once, and not one of an earlier task.
     s.text("write a closing line and then stop there");
     s.snap();
     let pe = s.planner.started.last().unwrap().epoch;
@@ -15883,7 +15188,6 @@ fn an_entry_of_the_menu_bar_alone_only_opens_its_menu_too() {
     assert!(done_after(&mut s, &[menu(&["View"])]).is_some());
     let fx = s.step(Input::PlannerDone { epoch: pe });
     assert_eq!(closed_menus(&fx), [None]);
-    // With the choice in it: made, and nothing is open.
     let mut s = Sim::new();
     let pe = planner_task(&mut s);
     planner_line(&mut s, menu(&["View"]), pe, Delivery::Sent);
@@ -15893,7 +15197,7 @@ fn an_entry_of_the_menu_bar_alone_only_opens_its_menu_too() {
 
 #[test]
 fn a_done_leaves_the_menu_open_that_was_asked_for_and_closes_one_that_was_only_used() {
-    /// The menus closed at the end of a task that did `before`, said done, and did `after` when it was asked.
+    /// Counts the menus closed at the end; `after` is done when the task is asked after its `done`.
     fn closed(before: &[&str], after: &[&str]) -> usize {
         let (mut s, press) = with_a_control("AXPopUpButton");
         let act = |what: &&str| match *what {
@@ -15909,18 +15213,15 @@ fn a_done_leaves_the_menu_open_that_was_asked_for_and_closes_one_that_was_only_u
         assert!(next.is_some(), "the end must be seen here");
         closed_menus(&said_done_with(&mut s, None)).len()
     }
-    // "Open the View menu": all it did, or all it did in an app it opened first.
+    // A menu that was asked for stays open.
     assert_eq!(closed(&["open"], &[]), 0);
     assert_eq!(closed(&["app", "open"], &[]), 0);
-    // A choice was made in it, and it was opened again (137).
     assert_eq!(closed(&["open", "choose", "open"], &[]), 1);
-    // Opened when it was asked whether the result is there.
     assert_eq!(closed(&["open"], &["choose", "open"]), 1);
 }
 
-// ---- In doubt nothing is typed over
+// In doubt nothing is typed over.
 
-/// What a `type` into the text "Body" of `role` becomes after `act`, with `focus` focused before it.
 fn typed_after(role: &str, focus: Option<&str>, act: ResolvedAction) -> &'static str {
     let (mut s, _) = in_a_text("some text");
     let i = s.desk.id_of("Body").0 as usize;
@@ -15950,7 +15251,7 @@ fn only_a_key_that_enters_a_field_lets_the_text_in_it_be_typed_over() {
         ra(Action::Key(k), None)
     };
     let field = "AXTextField";
-    // Whatever had the focus: the actuator looks whether the key selected all of the text.
+    // The actuator looks whether the key selected all of the text.
     for enters in ["tab", "shift+tab", "cmd+l"] {
         for focus in [Some("Reply"), Some("Body"), None] {
             let typed = |role| typed_after(role, focus, key(enters));
@@ -16006,7 +15307,6 @@ fn a_select_that_was_not_seen_to_work_is_forgotten_and_stops_the_turn() {
         let id = performs(&fx)[0].id;
         s.deliver(id, d, v);
         if d == Delivery::SentUncertain {
-            // The rest of the turn does not run.
             let view = s.desk.snapshot(s.now);
             let mut fx = s.action_in(&view, type_text(), pe);
             fx.extend(s.snap());
@@ -16022,7 +15322,7 @@ fn a_select_that_was_not_seen_to_work_is_forgotten_and_stops_the_turn() {
     }
 }
 
-/// Read a checkout page's button was pressed for "click Place Order" without a question.
+/// "click Place Order" pressed a checkout page's button without a question.
 #[test]
 fn a_click_that_orders_asks_first_and_one_on_a_list_of_orders_does_not() {
     for (label, asked) in [
@@ -16042,7 +15342,6 @@ fn a_click_that_orders_asks_first_and_one_on_a_list_of_orders_does_not() {
     }
 }
 
-/// The last line of a task's trace: how it ended, and by whom.
 #[test]
 fn a_traced_task_ends_with_a_line_that_says_how_and_by_whom() {
     use crate::atlas::trace::Trace;
@@ -16081,9 +15380,7 @@ fn a_traced_task_ends_with_a_line_that_says_how_and_by_whom() {
     }
 }
 
-// ---- A done that was not taken, and a planner that then only waits
-
-/// The planner presses Reply, which shows nothing, and says done: it is not taken, and the planner looks again.
+/// The press shows nothing, so the done is not taken and the planner looks again.
 fn done_not_taken(s: &mut Sim) -> Epoch {
     let pe = planner_task(s);
     let (sent, unseen) = (Delivery::Sent, VerifyOutcome::NoEvidence);
@@ -16093,7 +15390,6 @@ fn done_not_taken(s: &mut Sim) -> Epoch {
     pe
 }
 
-/// The planner's turn was only a wait of so many ms.
 fn only_waits(s: &mut Sim, pe: Epoch, ms: u64) -> Vec<Effect> {
     let waited = Input::PlannerIdle {
         epoch: pe,
@@ -16103,7 +15399,6 @@ fn only_waits(s: &mut Sim, pe: Epoch, ms: u64) -> Vec<Effect> {
     looks_again(s, pe, ms)
 }
 
-/// The next turn after so many ms, and nothing is said about the one before.
 fn looks_again(s: &mut Sim, pe: Epoch, ms: u64) -> Vec<Effect> {
     s.advance(ms);
     let mut fx = s.step(Input::PlannerReplan { epoch: pe });
@@ -16123,7 +15418,6 @@ fn a_done_that_was_not_taken_counts_when_the_screen_stands_still() {
     let mut s = Sim::new();
     let pe = done_not_taken(&mut s);
     assert!(!told(&s));
-    // The first time the planner hears it, the second time that is the end.
     let fx = only_waits(&mut s, pe, 3_000);
     assert!(says(&fx).is_empty() && s.planner.started.len() == 3);
     assert!(told(&s));
@@ -16139,14 +15433,12 @@ fn a_screen_that_changes_or_a_new_command_begins_the_count_again() {
     let mut s = Sim::new();
     let pe = done_not_taken(&mut s);
     only_waits(&mut s, pe, 3_000);
-    // Something came: the planner looks at that first.
     s.desk
         .replace_items(&[("AXButton", "Reply"), ("AXButton", "Sent")]);
     only_waits(&mut s, pe, 3_000);
     assert!(!told(&s));
     only_waits(&mut s, pe, 3_000);
     assert!(told(&s));
-    // It does something else: what it said before no longer counts.
     let id = planner_press(&mut s, "Sent", pe);
     s.deliver(id, Delivery::Sent, VerifyOutcome::Verified);
     for _ in 0..4 {
@@ -16155,7 +15447,7 @@ fn a_screen_that_changes_or_a_new_command_begins_the_count_again() {
     }
 }
 
-/// Without a done nobody has said that the work is finished, and one behind a command that did not go out was wrong.
+/// A done behind a command that did not go out was wrong, so it counts as none.
 #[test]
 fn a_planner_that_waits_without_having_said_done_is_not_ended() {
     let mut s = Sim::new();
@@ -16174,7 +15466,7 @@ fn a_planner_that_waits_without_having_said_done_is_not_ended() {
     }
 }
 
-/// The small model looks at a page that loads again and again: no wait of the planner, however long it takes.
+/// The small model's looks at a loading page are no wait of the planner.
 #[test]
 fn a_second_look_does_not_count_as_a_wait() {
     let mut s = Sim::new();
@@ -16183,12 +15475,11 @@ fn a_second_look_does_not_count_as_a_wait() {
         let fx = looks_again(&mut s, pe, ms);
         assert!(says(&fx).is_empty() && !told(&s), "{fx:?}");
     }
-    // It takes nothing back either.
     only_waits(&mut s, pe, 3_000);
     assert!(told(&s));
 }
 
-/// Lines that the port refuses never reach the runtime: the planner was still trying.
+/// Lines the port refuses never reach the runtime: the planner was still trying.
 #[test]
 fn a_planner_whose_lines_were_refused_has_not_waited() {
     let tried = |epoch| Input::PlannerIdle {
@@ -16200,7 +15491,6 @@ fn a_planner_whose_lines_were_refused_has_not_waited() {
         lines: vec!["no such entry".into()],
     };
     for turn in [&tried as &dyn Fn(Epoch) -> Input, &refused_done] {
-        // Before the planner has heard that the screen stands still, and after it.
         for waits in [0, 1] {
             let mut s = Sim::new();
             let pe = done_not_taken(&mut s);
@@ -16223,7 +15513,6 @@ fn a_planner_whose_lines_were_refused_has_not_waited() {
     }
 }
 
-/// What a walk had no time for, or left out in view, may have changed.
 #[test]
 fn a_screen_that_was_not_read_whole_is_not_known_to_stand_still() {
     let mut s = Sim::new();
@@ -16246,21 +15535,17 @@ fn a_screen_that_was_not_read_whole_is_not_known_to_stand_still() {
     }
 }
 
-// ---- Another app comes to the front under a running task
-
-/// Another app is in front, with a Reply button of its own, without Atlas having done anything for it.
+/// Another app comes to the front by itself.
 fn comes_to_the_front(s: &mut Sim, app: AppRef) {
     s.desk.app = app.clone();
     s.step(Input::Frontmost(app));
 }
 
-/// One planner line through its snapshot.
 fn line_of_task(s: &mut Sim, action: Action, title: Option<&str>, pe: Epoch) -> Vec<Effect> {
     let view = s.desk.snapshot(s.now);
     line_on(s, &view, action, title, pe)
 }
 
-/// The same, written for the screen `view`.
 fn line_on(
     s: &mut Sim,
     view: &Snapshot,
@@ -16286,7 +15571,6 @@ fn hears_of(s: &Sim, app: &str) -> bool {
     (turn.last_turn.iter()).any(|l| l.contains("came to the front") && l.contains(app))
 }
 
-/// A task in Mail that pressed something a while ago.
 fn task_in_mail(s: &mut Sim) -> Epoch {
     let pe = planner_task_that_pressed(s);
     s.step(Input::PlannerReplan { epoch: pe });
@@ -16301,7 +15585,6 @@ fn a_task_does_not_follow_into_an_app_that_came_to_the_front_by_itself() {
     let pe = task_in_mail(&mut s);
     let mail = s.desk.snapshot(s.now);
     comes_to_the_front(&mut s, calc_app());
-    // The rest of the turn that was written for Mail.
     let fx = line_on(&mut s, &mail, Action::Press, Some("Reply"), pe);
     assert!(!has_perform(&fx), "{fx:?}");
     one_not_delivered(&fx, "other_app");
@@ -16309,12 +15592,11 @@ fn a_task_does_not_follow_into_an_app_that_came_to_the_front_by_itself() {
         s.step(Input::PlannerReplan { epoch: pe });
         s.snap();
         assert!(hears_of(&s, "Calculator"));
-        // It may not press there although it sees that screen.
+        // Seeing that screen does not let it press there.
         let fx = line_of_task(&mut s, Action::Press, Some("Reply"), pe);
         assert!(!has_perform(&fx), "{fx:?}");
         one_not_delivered(&fx, "other_app");
     }
-    // It names the app: then it may.
     s.step(Input::PlannerReplan { epoch: pe });
     s.snap();
     let fx = line_of_task(&mut s, Action::OpenApp("Calculator".into()), None, pe);
@@ -16353,14 +15635,12 @@ fn a_task_follows_into_the_app_that_its_own_command_brought() {
         s.step(Input::PlannerReplan { epoch: pe });
         s.snap();
         assert!(!hears_of(&s, "Calculator"));
-        // From then on it works there, however long that takes.
         s.advance(60_000);
         let fx = line_of_task(&mut s, Action::Press, Some("Reply"), pe);
         assert!(has_perform(&fx), "{fx:?}");
     }
 }
 
-/// A big app needs its time to start; a command that did not go out brings nothing.
 #[test]
 fn an_app_that_a_task_opened_may_come_late_and_one_that_it_could_not_open_is_not_its_own() {
     let failed = Delivery::Refused(RefuseReason::Covered);
@@ -16382,8 +15662,7 @@ fn an_app_that_a_task_opened_may_come_late_and_one_that_it_could_not_open_is_not
     }
 }
 
-/// The planner does what it was told, and the app that it opens is not in front yet: the other one was there before, if
-/// only by a moment (the loop handles what has gathered with one time).
+/// The other app was in front first, if only by a moment: the loop handles what has gathered with one time.
 #[test]
 fn opening_its_own_app_does_not_make_the_one_in_front_the_tasks() {
     for before in [0, 1_000] {
@@ -16399,7 +15678,6 @@ fn opening_its_own_app_does_not_make_the_one_in_front_the_tasks() {
         assert!(hears_of(&s, "Calculator"), "{before}");
         let fx = line_of_task(&mut s, Action::Press, Some("Reply"), pe);
         one_not_delivered(&fx, "other_app");
-        // It comes after all, and the other one comes over it much later.
         comes_to_the_front(&mut s, mail_app());
         looks_again(&mut s, pe, 500);
         assert!(!hears_of(&s, "Calculator"));
@@ -16410,7 +15688,7 @@ fn opening_its_own_app_does_not_make_the_one_in_front_the_tasks() {
     }
 }
 
-/// When it came is what counts, not when the planner looks: its turn and a wait may take longer than that.
+/// When the app came counts, not when the planner looks.
 #[test]
 fn an_app_that_a_click_brought_is_the_tasks_however_late_the_next_look_is() {
     let mut s = Sim::new();
@@ -16426,7 +15704,6 @@ fn an_app_that_a_click_brought_is_the_tasks_however_late_the_next_look_is() {
     looks_again(&mut s, pe, 14_000);
     assert!(!hears_of(&s, "Calculator"));
     press(&mut s);
-    // With the next command an open: what came before it is the task's too.
     s.advance(3_000);
     comes_to_the_front(&mut s, mail_app());
     s.advance(14_000);
@@ -16437,7 +15714,6 @@ fn an_app_that_a_click_brought_is_the_tasks_however_late_the_next_look_is() {
     assert!(!hears_of(&s, "Mail"));
 }
 
-/// Two apps in one request: the first is there at once, the second needs its time, also with a click in between.
 #[test]
 fn an_app_that_came_does_not_end_the_time_of_the_one_opened_after_it() {
     let mut s = Sim::new();
@@ -16458,8 +15734,6 @@ fn an_app_that_came_does_not_end_the_time_of_the_one_opened_after_it() {
     looks_again(&mut s, pe, 500);
     assert!(!hears_of(&s, &other_app().name));
 }
-
-// ---- What a menu held that did not have the name (Font Book)
 
 fn menu_held(s: &mut Sim, epoch: Epoch, what: &str, holds: &str) {
     let (what, holds) = (what.to_string(), holds.to_string());
@@ -16486,12 +15760,10 @@ fn what_a_menu_holds_stays_in_the_history_of_the_task() {
     for _ in 0..3 {
         assert_eq!(turn(&mut s), [first]);
     }
-    // The same menu again is one line; another is one of its own.
     menu_held(&mut s, pe, "\"Edit Name\"", "\"New\", \"Delete\"");
     menu_held(&mut s, pe, "\"Rename\"", "\"Delete\"");
     let lines = turn(&mut s);
     assert!(lines.len() == 2 && lines[0].contains("Edit Name") && lines[1].contains("Rename"));
-    // Another task has never seen them.
     menu_held(&mut s, Epoch(pe.0 + 7), "\"Rename\"", "\"Paste\"");
     s.step(Input::Stop);
     s.text("open Notes and then type ho");
@@ -16503,7 +15775,6 @@ fn what_a_menu_holds_stays_in_the_history_of_the_task() {
     );
 }
 
-/// "Open Excel and Calculator": the second is there first, and the task works in it until the first has started.
 #[test]
 fn an_app_that_was_opened_first_may_come_after_the_one_opened_second() {
     let mut s = Sim::new();
@@ -16524,15 +15795,12 @@ fn an_app_that_was_opened_first_may_come_after_the_one_opened_second() {
     comes_to_the_front(&mut s, other_app());
     looks_again(&mut s, pe, 500);
     assert!(!hears_of(&s, &other_app().name));
-    // Both are there: a third one came by itself.
     s.advance(15_000);
     comes_to_the_front(&mut s, mail_app());
     looks_again(&mut s, pe, 500);
     assert!(hears_of(&s, "Mail"));
 }
 
-/// Once all that a task opened is there, a third app came by itself: whether there was a look between them or not, and
-/// however often the same one was opened.
 #[test]
 fn no_app_is_waited_for_that_is_there_already() {
     let app = |name: &str| Action::OpenApp(name.into());
@@ -16549,7 +15817,6 @@ fn no_app_is_waited_for_that_is_there_already() {
         ("a page in it", vec![app("Calculator"), url()], calc()),
         ("its own", vec![app("Mail")], vec![]),
     ] {
-        // The apps come while the last command still runs, or after it.
         for early in [false, true] {
             let mut s = Sim::new();
             let pe = task_in_mail(&mut s);
@@ -16581,7 +15848,7 @@ fn no_app_is_waited_for_that_is_there_already() {
     }
 }
 
-/// Atlas does `action`, which takes 100 ms; `come` come to the front in that time.
+/// `action` takes 100 ms, and `come` come to the front in that time.
 fn does(s: &mut Sim, pe: Epoch, action: Action, come: &[AppRef], sent: Delivery) {
     let title = (action == Action::Press).then_some("Reply");
     let id = performs(&line_of_task(s, action, title, pe))[0].id;
@@ -16590,7 +15857,6 @@ fn does(s: &mut Sim, pe: Epoch, action: Action, come: &[AppRef], sent: Delivery)
     s.deliver(id, sent, VerifyOutcome::NoEvidence);
 }
 
-/// Whether an app that nobody knows, in front after so many ms, counts as one that came by itself.
 fn strange_after(s: &mut Sim, pe: Epoch, ms: u64) -> bool {
     looks_again(s, pe, 500);
     s.advance(ms - 500);
@@ -16604,7 +15870,7 @@ fn strange_after(s: &mut Sim, pe: Epoch, ms: u64) -> bool {
     hears_of(s, "Updater")
 }
 
-/// Spotlight may show a pane of the app in front: nothing comes, and what the task does next keeps nothing open.
+/// Spotlight may show a pane of the app in front: then no app ever comes.
 #[test]
 fn a_name_that_never_comes_is_waited_for_no_longer_than_its_own_time() {
     for (acts, late) in [(12, 11_000), (6, 35_000)] {
@@ -16626,7 +15892,6 @@ fn a_name_that_never_comes_is_waited_for_no_longer_than_its_own_time() {
         comes_to_the_front(&mut s, calc_app());
         assert!(strange_after(&mut s, pe, late), "{acts}");
     }
-    // Within that time it may still come, and what it brings with it comes soon after.
     let mut s = Sim::new();
     let pe = task_in_mail(&mut s);
     does(
@@ -16641,7 +15906,6 @@ fn a_name_that_never_comes_is_waited_for_no_longer_than_its_own_time() {
     assert!(!strange_after(&mut s, pe, 9_000));
 }
 
-/// An open that did not go out is not waited for, whatever came while it was tried; the one before it still is.
 #[test]
 fn an_open_that_failed_is_taken_back_and_no_other() {
     let failed = Delivery::Refused(RefuseReason::Covered);
@@ -16661,7 +15925,6 @@ fn an_open_that_failed_is_taken_back_and_no_other() {
     looks_again(&mut s, pe, 500);
     assert!(!hears_of(&s, "Calculator"));
 
-    // An app that comes while a command fails was not brought by it.
     let mut s = Sim::new();
     let pe = task_in_mail(&mut s);
     does(&mut s, pe, open("Numbers"), &[calc_app()], failed);

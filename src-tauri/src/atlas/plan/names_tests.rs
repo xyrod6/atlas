@@ -1,5 +1,4 @@
-//! What a planner's click on a bare point is called (`resolver::AtPoint`), and `then click "name"` for a name that
-//! only the picture has. The looks at the screen are a fake; `mac::names` tests the real reader.
+//! The looks at the screen are a fake; `mac::names` tests the real reader.
 
 use crate::atlas::plan::backend::PlannerChoice;
 use crate::atlas::plan::model_process::Engine;
@@ -153,7 +152,6 @@ fn mail() -> Snapshot {
 }
 
 impl Rig {
-    /// The clicks of turn `index` on `snapshot`.
     fn turn(&mut self, index: u32, mut snapshot: Snapshot) -> Vec<Clicked> {
         snapshot.id = SnapshotId(70 + index);
         self.port.start(PlannerRequest {

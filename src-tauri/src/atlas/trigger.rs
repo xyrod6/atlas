@@ -1,5 +1,4 @@
-//! What a `when` line of the planner waits for: what a control shows, or whether it is there at all. Pure; the runtime
-//! keeps the triggers (`runtime/trigger.rs`) and the executor reads the controls.
+//! What a `when` line of the planner waits for: what a control shows, or whether it is there at all.
 
 use super::action::ResolvedAction;
 use super::actuate::Anchor;
@@ -24,7 +23,6 @@ pub enum Test {
     Gone,
 }
 
-/// A control as it was just read.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Seen {
     pub title: String,
@@ -40,17 +38,16 @@ impl Seen {
         all.into_iter().map(str::trim).filter(|t| !t.is_empty())
     }
 
-    /// What a person sees on it.
     pub fn shows(&self) -> &str {
         self.texts().next().unwrap_or("")
     }
 
-    /// The number on it. `None`: there is none, or more than one.
+    /// `None`: there is none, or more than one.
     pub fn number(&self) -> Option<f64> {
         self.texts().find_map(number_in)
     }
 
-    /// Whether it is as `test` wants it, for what can be told from the control alone.
+    /// For what can be told from the control alone.
     pub fn is(&self, test: &Test) -> bool {
         let same = |a: &str, b: &str| a.trim().to_lowercase() == b.trim().to_lowercase();
         match test {
@@ -84,8 +81,7 @@ fn number_alone(text: &str) -> Option<f64> {
     (plain && only).then(|| number_in(text)).flatten()
 }
 
-/// The one number in `text`: "Time left: 5 s", "1,250", "0:05" (a clock, in seconds). `None` where there is more than
-/// one, because nothing says which is meant.
+/// A clock ("0:05") counts in seconds. `None` with more than one number: nothing says which is meant.
 pub fn number_in(text: &str) -> Option<f64> {
     let chars: Vec<char> = text.chars().collect();
     let digit = |i: usize| chars.get(i).is_some_and(char::is_ascii_digit);
@@ -104,7 +100,7 @@ pub fn number_in(text: &str) -> Option<f64> {
             i += 1;
         }
         let word: String = chars[from..i].iter().collect();
-        // A dash between two words is none.
+        // A dash between two words is no minus.
         let minus = from > 0
             && matches!(chars[from - 1], '-' | '\u{2212}')
             && !(from > 1 && chars[from - 2].is_alphanumeric());
@@ -131,23 +127,23 @@ fn value_of(word: &str) -> Option<f64> {
     plain.parse().ok()
 }
 
-/// A trigger as the planner's port hands it over, made on the screen that the planner saw.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trigger {
     /// The line without its steps, for the receipt.
     pub what: String,
     pub on: On,
     pub test: Test,
+    /// Stands until its time is over and fires each time it gets true anew.
+    pub each: bool,
     pub within_ms: u64,
     pub steps: Vec<Step>,
-    /// What is done when the time is over.
+    /// Done when the time is over.
     pub otherwise: Vec<Step>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum On {
     Control(Anchor),
-    /// What is called so, wherever it comes up.
     Named(String),
 }
 
@@ -161,10 +157,9 @@ pub enum Step {
     },
 }
 
-/// What the executor is to read now for the triggers that stand.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Looks {
-    /// One for each trigger that stands, in their order; `None`: nothing to read for that one.
+    /// One for each standing trigger, in their order; `None`: nothing to read for that one.
     pub controls: Vec<Option<(SnapshotId, NodeId)>>,
     /// The whole window is needed: something is to appear, or a control is not where it was.
     pub tree: Option<AppRef>,

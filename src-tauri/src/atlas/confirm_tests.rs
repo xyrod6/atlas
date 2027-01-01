@@ -1,6 +1,3 @@
-// The pending-confirmation book. API and exact rules: contract at the top of `confirm.rs`. The clock
-// is a parameter; nothing sleeps.
-
 use std::collections::HashSet;
 
 use proptest::prelude::*;
@@ -59,8 +56,7 @@ fn an_unknown_id_is_none() {
 }
 
 // The counter alone restarts at 1 with every runtime, so a sheet left over from an earlier run (or
-// another runtime) would answer to a new runtime's first confirmation. Every book (one per runtime
-// instance) carries its own random prefix.
+// another runtime) would answer to a new runtime's first confirmation.
 #[test]
 fn two_books_never_hand_out_the_same_id() {
     let books: Vec<ConfirmBook<&'static str>> = (0..5).map(|_| book()).collect();
@@ -73,7 +69,6 @@ fn two_books_never_hand_out_the_same_id() {
             p.id
         );
     }
-    // The same holds for the other constructor.
     let (mut a, mut b) = (
         ConfirmBook::<&str>::with_ttl(1_000),
         ConfirmBook::<&str>::with_ttl(1_000),
@@ -181,7 +176,6 @@ fn at_most_four_pending_and_the_fifth_is_refused_without_storing() {
         .collect();
     assert_eq!(b.park("fifth", 0), Err(BookFull));
     assert_eq!(b.len(), MAX_PENDING);
-    // Answering one frees a slot.
     assert_eq!(b.take(&ids[1], 1), Some("x"));
     assert!(b.park("fifth", 1).is_ok());
 }
@@ -334,8 +328,6 @@ fn op() -> impl Strategy<Value = Op> {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 128, failure_persistence: None, ..ProptestConfig::default() })]
 
-    // Over any interleaving: ids never repeat, at most four entries are live at any clock value, an
-    // answer after the deadline is never returned, and every payload comes out at most once.
     #[test]
     fn book_invariants_hold_over_random_interleavings(ops in proptest::collection::vec(op(), 1..60)) {
         let mut b: ConfirmBook<u64> = ConfirmBook::with_ttl(5_000);

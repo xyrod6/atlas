@@ -1,21 +1,3 @@
-// The persistent Atlas log and the one-line-per-planner-turn timing line.
-//
-// API under test (new module `atlas::logfile`):
-// - `AtlasLog::new(dir)`, `AtlasLog::with_max_bytes(dir, max)`, `AtlasLog::append(&self, line)`:
-//   appends one line to `<dir>/atlas.log`; before a line that would take the file past `max` bytes
-//   the file moves to `<dir>/atlas.log.1` (replacing the one already there) and a new file starts.
-//   Best effort: it never panics and never blocks the caller on an error. Embedded line breaks become
-//   spaces, so one call is one physical line.
-// - `AtlasLog` is `Send + Sync`: the planner thread, the runtime thread and the executor all log.
-// - `LOG_FILE` = "atlas.log", `LOG_MAX_BYTES` (~5 MB, the default of `new`).
-// - `TurnTiming`, `TurnProcess` and `turn_line`: the `[atlas-turn]` line, numbers and ids only.
-// - `install(dir)` / `line(text)`: process-wide mirror; `line` prints to stderr as before and appends to
-//   the installed log. Tested through the planner port (`port_tests`), not here: it is global state.
-//
-// Every line in the FILE (not on stderr) starts with the wall-clock epoch in milliseconds
-// and one space: `1734355200123 [atlas-turn] task 7 ...`. The stamp is taken when the line is
-// appended; the rest of the line is exactly what the caller gave (after the line-break scrub).
-
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -35,7 +17,6 @@ fn wall_ms() -> u64 {
         .as_millis() as u64
 }
 
-/// `<epoch ms> <line>` of one file line.
 fn split_stamp(l: &str) -> (u64, &str) {
     let (stamp, rest) = l
         .split_once(' ')
@@ -51,7 +32,6 @@ fn unstamp(l: &str) -> &str {
     split_stamp(l).1
 }
 
-/// The file's text with every line's stamp removed.
 fn unstamped(text: &str) -> String {
     text.lines().map(|l| format!("{}\n", unstamp(l))).collect()
 }
@@ -72,8 +52,6 @@ fn seq_of(line: &str) -> u32 {
         .parse()
         .unwrap()
 }
-
-// ---- the file
 
 #[test]
 fn a_line_is_appended_in_order_one_per_call() {
@@ -173,11 +151,8 @@ fn a_dir_that_cannot_be_written_is_not_an_error_for_the_caller() {
     let log = AtlasLog::new(&blocker.join("sub"));
     log.append("[atlas] nowhere to go");
     log.append("[atlas] still nowhere");
-    // And one that does not exist at all.
     AtlasLog::new(&dir.path().join("missing").join("deeper")).append("[atlas] x");
 }
-
-// ---- rotation
 
 #[test]
 fn the_file_rotates_to_dot_one_and_both_stay_within_the_cap() {
@@ -202,7 +177,6 @@ fn the_file_rotates_to_dot_one_and_both_stay_within_the_cap() {
         "one old file is kept, no more"
     );
 
-    // Old then new, the newest line last, nothing doubled and nothing in between lost.
     let old = read(dir.path(), "atlas.log.1");
     let new = read(dir.path(), LOG_FILE);
     let seqs: Vec<u32> = old.lines().chain(new.lines()).map(seq_of).collect();
@@ -231,7 +205,6 @@ fn a_line_longer_than_the_whole_cap_is_kept_whole() {
     let long = format!("[atlas] {}", "y".repeat(200));
     log.append(&long);
     assert_eq!(unstamped(&read(dir.path(), LOG_FILE)), format!("{long}\n"));
-    // And the next line is not stuck behind it.
     log.append("[atlas] after");
     assert_eq!(unstamped(&read(dir.path(), LOG_FILE)), "[atlas] after\n");
     assert_eq!(
@@ -242,7 +215,6 @@ fn a_line_longer_than_the_whole_cap_is_kept_whole() {
 
 #[test]
 fn the_default_cap_is_about_five_megabytes() {
-    // 4 MiB already in the file: the line fits, nothing rotates.
     let dir = tempfile::tempdir().unwrap();
     let f = std::fs::File::create(dir.path().join(LOG_FILE)).unwrap();
     f.set_len(4 * 1024 * 1024).unwrap();
@@ -251,7 +223,6 @@ fn the_default_cap_is_about_five_megabytes() {
     assert!(!dir.path().join("atlas.log.1").exists());
     assert!(size(dir.path(), LOG_FILE) > 4 * 1024 * 1024);
 
-    // 6 MiB: past ~5 MB, so the next line starts a new file.
     let dir = tempfile::tempdir().unwrap();
     let f = std::fs::File::create(dir.path().join(LOG_FILE)).unwrap();
     f.set_len(6 * 1024 * 1024).unwrap();
@@ -294,8 +265,6 @@ fn many_threads_append_whole_lines_and_lose_none() {
     seen.dedup();
     assert_eq!(seen.len(), 400, "lines lost or doubled");
 }
-
-// ---- the turn line
 
 fn timing() -> TurnTiming {
     TurnTiming {

@@ -1,9 +1,5 @@
-//! What the person's own words permit. They are the final transcripts of the request and of what was said about it
-//! since, oldest first: never text from the screen, a line of the planner or a pick of the small model. A page can
-//! write anything but these.
-//!
-//! In doubt the answer is no, and the gate asks. For a native speaker who checks the lists: a missing verb costs one
-//! question, a wrong one sends without one.
+//! What the person's own words permit, read from their transcripts only (oldest first): a page can write anything
+//! but these. In doubt the answer is no and the gate asks: a wrong verb in a list here sends without a question.
 
 use url::Url;
 
@@ -13,17 +9,13 @@ use super::hidden::is_hidden;
 use super::risky_words::{tokens, Token};
 use super::web_apps::is_front_page;
 
-/// Whether `word` is one of `words`, in small letters and without accents.
 fn any(word: Option<&Token>, words: &[&str]) -> bool {
     word.is_some_and(|t| words.contains(&t.plain.as_str()))
 }
 
-/// The word `back` places before `at`.
 fn before(toks: &[Token], at: usize, back: usize) -> Option<&Token> {
     at.checked_sub(back).and_then(|i| toks.get(i))
 }
-
-// ---- what was said, sign by sign ----------------------------------------------------------
 
 /// A word or a sign of a text, and whether a space or the end follows it.
 struct Bit {
@@ -32,7 +24,6 @@ struct Bit {
 }
 
 enum What {
-    /// In small letters and without accents.
     Word(String),
     Sign(char),
 }
@@ -45,7 +36,6 @@ impl Bit {
         }
     }
 
-    /// A word of `list`.
     fn is_in(&self, list: &[&str]) -> bool {
         self.word().is_some_and(|w| list.contains(&w))
     }
@@ -69,7 +59,7 @@ impl Bit {
     }
 }
 
-/// `text` in words and signs, as many words as `tokens` finds. Dashes of every length are one.
+/// As many words as `tokens` finds.
 fn bits(text: &str) -> Vec<Bit> {
     let mut out: Vec<Bit> = Vec::new();
     let mut word = String::new();
@@ -111,7 +101,6 @@ fn bits(text: &str) -> Vec<Bit> {
     out
 }
 
-/// Words after which something else is said.
 #[rustfmt::skip]
 const AND_THEN: &[(&str, &str)] = &[
     ("en", "and"), ("en", "then"), ("en", "but"), ("de", "und"), ("de", "dann"), ("fr", "et"), ("fr", "puis"),
@@ -136,15 +125,12 @@ const ASKS: &[(&str, &str)] = &[
     ("ru", "как"), ("ru", "почему"), ("ru", "объясни"), ("uk", "як"), ("uk", "чому"), ("uk", "поясни"),
 ];
 
-/// What stands before the bit `at` in its part of the sentence.
 fn part_before(all: &[Bit], at: usize) -> &[Bit] {
     let from = all[..at]
         .iter()
         .rposition(|b| b.ends_a_sentence() || b.is_of(AND_THEN));
     &all[from.map_or(0, |i| i + 1)..at]
 }
-
-// ---- sending ------------------------------------------------------------------------------
 
 /// Verbs that say: it is to go out. Where one is negated, nothing is.
 #[rustfmt::skip]
@@ -210,10 +196,8 @@ const NOT_BEFORE: &[(&str, &str)] = &[
 const NOT_AFTER: &[(&str, &str)] = &[
     ("de", "nicht"), ("fr", "pas"), ("nl", "niet"), ("sv", "inte"), ("da", "ikke"), ("no", "ikke"),
 ];
-/// How many words lie between the two at most.
 const NEAR: usize = 3;
 
-/// What is only written, to be sent later or never.
 const DRAFTS: [&str; 17] = [
     "draft",
     "prepare",
@@ -262,7 +246,6 @@ const WANTS: [&str; 8] = [
     "want", "like", "need", "have", "going", "remember", "try", "about",
 ];
 
-/// Whether the verb at `at`, of the language `lang`, is turned into its opposite.
 fn is_negated(toks: &[Token], at: usize, lang: &str) -> bool {
     let not = |list: &[(&str, &str)], t: &Token| list.contains(&(lang, t.plain.as_str()));
     toks[at.saturating_sub(NEAR)..at]
@@ -271,7 +254,6 @@ fn is_negated(toks: &[Token], at: usize, lang: &str) -> bool {
         || toks[at + 1..].iter().take(NEAR).any(|t| not(NOT_AFTER, t))
 }
 
-/// The languages in which the word at `at` is one of `list`.
 fn langs<'a>(
     toks: &[Token],
     at: usize,
@@ -283,7 +265,6 @@ fn langs<'a>(
         .map(|(l, _)| *l)
 }
 
-/// Whether a request begins at `at`, where an English word may be a noun as well.
 fn begins_a_request(toks: &[Token], at: usize) -> bool {
     at == 0
         || any(before(toks, at, 1), &BEGINS)
@@ -297,13 +278,11 @@ fn writes_to_somebody(toks: &[Token], at: usize) -> bool {
         || next.is_some_and(|t| t.is_a_name() && t.plain != "i")
 }
 
-/// Whether something is to be told to somebody, by the word at `at`.
 fn tells(toks: &[Token], at: usize) -> bool {
     let word = toks[at].plain.as_str();
     let for_me = any(toks.get(at + 1), &FOR_ME);
     let asked = !any(before(toks, at, 1), &NO_REQUEST);
     let by_list = langs(toks, at, TELLS).any(|lang| !is_negated(toks, at, lang));
-    // "Let Kim know".
     let knows = || toks.iter().skip(at + 2).take(4).any(|t| t.plain == "know");
     let in_english = match word {
         "write" => asked && writes_to_somebody(toks, at),
@@ -319,21 +298,18 @@ fn tells(toks: &[Token], at: usize) -> bool {
     in_english && !for_me && !is_negated(toks, at, "en")
 }
 
-/// Whether the person wants something sent: to somebody, or what is written there.
 pub(super) fn asks_to_send(said: &[String]) -> bool {
     // What was said last counts: "no, don't send it" and "okay, send it" are about what was said before.
     let verdict = |text: &String| {
         let toks = tokens(text);
         let all = bits(text);
         let words = (0..all.len()).filter(|i| all[*i].word().is_some());
-        // "Show me how to send it".
         let only_asked: Vec<bool> = words
             .map(|i| part_before(&all, i).iter().any(|b| b.is_of(ASKS)))
             .collect();
         let all = || (0..toks.len()).filter(|i| !only_asked[*i]);
         let sends = |not: bool| {
             all().any(|i| {
-                // "The send button".
                 let asked = not || !any(before(&toks, i, 1), &NO_REQUEST);
                 asked && langs(&toks, i, SENDS).any(|lang| is_negated(&toks, i, lang) == not)
             })
@@ -369,7 +345,6 @@ const NUMBERS: [&str; 13] = [
     "eleven", "twelve",
 ];
 
-/// Whether the person has said what `text` says, small words aside.
 pub(super) fn said_text(said: &[String], text: &str) -> bool {
     let said: Vec<Vec<Token>> = said.iter().map(|t| tokens(t)).collect();
     let heard = |w: &str| said.iter().any(|t| spelled(t, w).is_some());
@@ -382,19 +357,16 @@ pub(super) fn said_text(said: &[String], text: &str) -> bool {
         })
 }
 
-/// Whether the person has said one of the words of `name`, one that says who or what it is.
 pub(super) fn said_one_of(said: &[String], name: &[String]) -> bool {
     let tells = |w: &&String| w.chars().count() > 1 && !is_common(w);
     let spoken = |w: &String| said.iter().flat_map(|t| tokens(t)).any(|t| t.plain == *w);
     name.iter().filter(tells).any(spoken)
 }
 
-/// Whether many requests and names have `word`, so that it tells nobody from another.
 pub(super) fn is_common(word: &str) -> bool {
     SMALL.contains(&word) || COMMON.contains(&word)
 }
 
-/// Whether the person has named somebody to send to: "tell Kim", "a message to Kim".
 pub(super) fn names_somebody(said: &[String]) -> bool {
     let verb = |t: &Token| {
         let of = |list: &[(&str, &str)]| list.iter().any(|(_, w)| *w == t.plain);
@@ -409,8 +381,6 @@ pub(super) fn names_somebody(said: &[String]) -> bool {
         toks.windows(2).any(|w| verb(&w[0]) && somebody(&w[1]))
     })
 }
-
-// ---- return -------------------------------------------------------------------------------
 
 #[rustfmt::skip]
 const PRESSES: [&str; 22] = [
@@ -429,7 +399,6 @@ const RETURN: [&str; 9] = [
     "энтер",
 ];
 
-/// "Press enter".
 fn presses_return(toks: &[Token]) -> bool {
     (0..toks.len()).any(|i| {
         any(toks.get(i), &PRESSES)
@@ -441,14 +410,10 @@ fn presses_return(toks: &[Token]) -> bool {
     })
 }
 
-/// Whether the person wants return pressed.
 pub(super) fn wants_return(said: &[String]) -> bool {
     said.iter().any(|t| presses_return(&tokens(t)))
 }
 
-// ---- commands -----------------------------------------------------------------------------
-
-/// What the signs of a command are called.
 #[rustfmt::skip]
 const SIGNS: &[(char, &[&str])] = &[
     ('-', &["dash", "minus", "hyphen", "strich", "tiret", "guion", "trattino"]),
@@ -459,7 +424,6 @@ const SIGNS: &[(char, &[&str])] = &[
     ('&', &["ampersand"]), ('$', &["dollar"]), ('>', &["greater"]), ('\\', &["backslash"]), ('#', &["hash"]),
 ];
 
-/// Verbs that say that a command is to run or to be typed.
 #[rustfmt::skip]
 const RUNS: &[(&str, &str)] = &[
     ("en", "run"), ("en", "execute"), ("en", "type"), ("en", "enter"), ("en", "launch"), ("en", "start"),
@@ -471,19 +435,15 @@ const RUNS: &[(&str, &str)] = &[
     ("ro", "ruleaza"), ("ro", "executa"), ("el", "τρεξε"), ("el", "εκτελεσε"), ("ru", "запусти"), ("ru", "выполни"),
     ("ru", "набери"), ("uk", "запусти"), ("uk", "виконаи"), ("uk", "набери"),
 ];
-/// What may stand between such a verb and the command.
 const THE_COMMAND: [&str; 9] = [
     "the", "a", "command", "den", "befehl", "la", "commande", "comando", "il",
 ];
-/// What may stand beside a command of one word that is all that was said.
 const POLITE: [&str; 9] = [
     "please", "atlas", "hey", "now", "ok", "okay", "bitte", "then", "and",
 ];
-/// English words that deny what comes after them, next to `NOT_BEFORE`.
 const DENIES: [&str; 8] = [
     "t", "cannot", "avoid", "skip", "except", "instead", "unless", "stop",
 ];
-/// Said right after a command, or later on, they take it back.
 const TAKES_BACK: [&str; 8] = [
     "no", "not", "never", "don", "dont", "stop", "cancel", "nope",
 ];
@@ -500,7 +460,6 @@ fn spelled_at(said: &[Token], at: usize, word: &str) -> Option<usize> {
     None
 }
 
-/// Where the words that spell `word` begin among `said`, and the place behind them.
 fn spelled(said: &[Token], word: &str) -> Option<(usize, usize)> {
     (0..said.len()).find_map(|at| Some((at, spelled_at(said, at, word)?)))
 }
@@ -549,7 +508,6 @@ fn has_clear_spaces(command: &str) -> bool {
     })
 }
 
-/// The place behind `wanted` when it is what was said from `at` on.
 fn heard(all: &[Bit], at: usize, wanted: &[Bit]) -> Option<usize> {
     let Some(first) = wanted.first() else {
         return Some(at);
@@ -561,7 +519,6 @@ fn heard(all: &[Bit], at: usize, wanted: &[Bit]) -> Option<usize> {
             .count();
     match &first.what {
         What::Word(word) => {
-            // "L a" is "la".
             let (mut left, mut next) = (word.as_str(), from);
             while !left.is_empty() {
                 left = left.strip_prefix(all.get(next)?.word()?)?;
@@ -594,20 +551,17 @@ fn heard(all: &[Bit], at: usize, wanted: &[Bit]) -> Option<usize> {
             if !all.get(at).is_some_and(|b| is_sign(b, *c)) {
                 return None;
             }
-            // "Greater than".
             let than = all.get(at + 1).is_some_and(|b| b.is_in(&["than", "sign"]));
             heard(all, at + 1 + usize::from(than), &wanted[1..])
         }
     }
 }
 
-/// Whether `bit` is the sign `c` or its name.
 fn is_sign(bit: &Bit, c: char) -> bool {
     let names = SIGNS.iter().find(|(s, _)| *s == c).map_or(&[][..], |s| s.1);
     matches!(bit.what, What::Sign(s) if s == c) || bit.is_in(names)
 }
 
-/// Whether what was said from `at` to `end` is a request, of `one_word` perhaps, which may be a word like any other.
 fn is_wanted(all: &[Bit], at: usize, end: usize, one_word: bool) -> bool {
     let before = part_before(all, at);
     // "No, run it" is no denial, "no lo hagas" is one.
@@ -638,7 +592,6 @@ fn is_wanted(all: &[Bit], at: usize, end: usize, one_word: bool) -> bool {
     !one_word || verb() || alone()
 }
 
-/// Verbs for the clipboard, in a request.
 #[rustfmt::skip]
 const PASTES: &[(&str, &str)] = &[
     ("en", "paste"), ("en", "insert"), ("de", "einfugen"), ("de", "fuge"), ("de", "einsetzen"), ("fr", "colle"),
@@ -648,7 +601,6 @@ const PASTES: &[(&str, &str)] = &[
     ("ru", "вставь"), ("uk", "встав"),
 ];
 
-/// Words for a picture of the screen.
 #[rustfmt::skip]
 const PICTURES: &[(&str, &str)] = &[
     ("en", "screenshot"), ("en", "screenshots"), ("en", "screengrab"), ("en", "picture"), ("en", "capture"),
@@ -661,7 +613,7 @@ const PICTURES: &[(&str, &str)] = &[
     ("uk", "скриншот"), ("uk", "знімок"),
 ];
 
-/// Whether a word of `list` was said, and not as what is not to be done. What was said last about it counts.
+/// What was said last about it counts.
 fn wants(said: &[String], list: &[(&str, &str)]) -> bool {
     let verdict = |text: &String| {
         let all = bits(text);
@@ -680,17 +632,13 @@ fn wants(said: &[String], list: &[(&str, &str)]) -> bool {
     said.iter().rev().find_map(verdict).unwrap_or(false)
 }
 
-/// Whether the person wants the clipboard pasted.
 pub(super) fn asks_to_paste(said: &[String]) -> bool {
     wants(said, PASTES)
 }
 
-/// Whether the person wants a picture of the screen.
 pub(super) fn asks_for_a_picture(said: &[String]) -> bool {
     wants(said, PICTURES)
 }
-
-// ---- addresses ----------------------------------------------------------------------------
 
 /// Endings under which everybody gets a name of their own: whose page it is says the part before.
 #[rustfmt::skip]
@@ -766,7 +714,6 @@ const ARTICLES: [&str; 16] = [
     "az",
 ];
 
-/// Whether the name at `at` is that of a place to go to.
 fn is_a_place(toks: &[Token], at: usize) -> bool {
     let of = |t: &Token| PLACE.iter().any(|(_, w)| *w == t.plain);
     let before: Vec<&Token> = toks[..at]
@@ -806,7 +753,6 @@ fn hands_it_on(address: &Url) -> bool {
     })
 }
 
-/// Whether the person named the site of `address`, as a place to go to or with its ending.
 pub(super) fn names_site(said: &[String], address: &Url) -> bool {
     let Some((name, ending)) = address.domain().and_then(name_of) else {
         return false;
@@ -945,16 +891,12 @@ pub(super) fn is_plain_search(address: &Url) -> bool {
         && only.is_some_and(|(k, v)| k == key && v.chars().count() <= MAX_SEARCH)
 }
 
-// ---- programs -----------------------------------------------------------------------------
-
-/// Whether the person named the app called `name`.
 pub(super) fn names_program(said: &[String], name: &str) -> bool {
     let name: String = tokens(name).into_iter().map(|t| t.plain).collect();
     let spoken = |t: &String| spelled(&tokens(t), &name).is_some();
     !name.is_empty() && said.iter().any(spoken)
 }
 
-/// Whether the person said the path `path`, as it is written or word by word ("slash etc slash hosts").
 pub(super) fn holds_path(said: &[String], path: &str) -> bool {
     let path = path.trim().to_lowercase();
     let words: Vec<String> = tokens(&path).into_iter().map(|t| t.plain).collect();

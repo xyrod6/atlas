@@ -18,11 +18,9 @@ const APP: i32 = 42;
 const OTHER_APP: i32 = 43;
 const NEVER: u32 = u32::MAX;
 
-/// The Mac as the events reach it, and what goes wrong in it.
 struct World {
     wire: Mutex<Vec<(i32, RawEvent, Instant)>>,
     clock: AtomicU64,
-    /// The gate refuses from now on.
     stopped: AtomicBool,
     /// The gate refuses from its n-th question or from the n-th event on; the n-th wait panics; the n-th event of a
     /// held thing cannot be sent.
@@ -124,7 +122,7 @@ impl HoldPost for Wire {
     }
 }
 
-/// The handle of one action. Like the real one it lifts on `Drop` a button that it pressed itself.
+/// Like the real one it lifts on `Drop` a button that it pressed itself.
 struct Hand {
     world: Arc<World>,
     holds: Arc<Holds>,
@@ -323,8 +321,6 @@ fn click(button: MouseButton, count: u8, hold: Hold) -> Action {
     }
 }
 
-// ---- what holding does
-
 #[test]
 fn a_key_is_held_for_its_time_and_only_once_pressed() {
     let d = Desk::new(World::new());
@@ -426,8 +422,6 @@ fn a_hold_cut_short_says_so() {
     assert!(d.world.clock.load(SeqCst) < 2_000);
 }
 
-// ---- the watcher, with its real thread
-
 fn until(what: &str, done: impl Fn() -> bool) {
     let end = Instant::now() + Duration::from_secs(5);
     while !done() {
@@ -471,7 +465,6 @@ fn what_hangs_is_let_go_when_its_longest_time_is_over() {
     until("it is still down", || world.down().is_empty());
 }
 
-/// Prints how exact a hold is with `--nocapture`.
 #[test]
 fn a_hold_lasts_as_long_as_it_was_asked_to() {
     for ms in [50u16, 120, 300] {
@@ -488,15 +481,12 @@ fn a_hold_lasts_as_long_as_it_was_asked_to() {
     }
 }
 
-// ---- whatever happens
-
 #[derive(Clone, Copy, Debug)]
 enum Ending {
     /// The turn is over: the executor lets go.
     Turn,
     /// Nobody does anything any more: the watcher looks when the longest time is over.
     Hang,
-    /// The desk is gone.
     Gone,
 }
 
@@ -533,8 +523,6 @@ fn at_most(n: u32) -> impl Strategy<Value = u32> {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 2_000, ..ProptestConfig::default() })]
 
-    /// A stop at any question or event, a fault in any wait, an event that cannot be sent, and any end: nothing stays
-    /// down, and nothing comes up that Atlas did not press (`World::down`).
     #[test]
     fn nothing_is_ever_left_down(
         commands in prop::collection::vec(command(), 1..10),

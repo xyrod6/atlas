@@ -74,7 +74,6 @@ fn where_there_is_no_room_the_oldest_go_and_the_planner_is_told() {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
-    /// What is kept is what the planner sees.
     #[test]
     fn every_fact_that_is_kept_is_shown_as_it_is(said in prop::collection::vec("(\\PC|[\n\t\u{1}\u{2028}]){0,900}", 0..50)) {
         let said: Vec<&str> = said.iter().map(String::as_str).collect();

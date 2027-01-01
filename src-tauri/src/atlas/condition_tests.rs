@@ -111,7 +111,6 @@ fn a_plain_request_waits_for_nothing() {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
 
-    /// It is the beginning of the request, and no step of it waits by itself.
     #[test]
     fn what_is_done_at_once_is_a_beginning_that_waits_for_nothing(
         words in prop::collection::vec(

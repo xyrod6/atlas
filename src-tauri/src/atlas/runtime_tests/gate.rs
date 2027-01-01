@@ -1,5 +1,4 @@
-// The gate as the user meets it: what is asked about, what is refused and what just runs, from the words of the
-// person to the effect. `a_day_of_ordinary_requests` is the guard against questions that only slow people down.
+// `a_day_of_ordinary_requests` is the guard against questions that only slow people down.
 
 use super::*;
 use crate::atlas::confirm::BUBBLE_CHARS;
@@ -41,7 +40,6 @@ fn window_of(app: &str, items: &[(&str, &str)], focus: &str) -> Sim {
     s
 }
 
-/// The person says `said`, and the planner gets it: the epoch of its task.
 fn planner_has(s: &mut Sim, said: &str) -> Epoch {
     reaches_planner(s, said).unwrap_or_else(|| panic!("{said:?} does not reach the planner"))
 }
@@ -50,7 +48,6 @@ fn reaches_planner(s: &mut Sim, said: &str) -> Option<Epoch> {
     told(s, said).1
 }
 
-/// What the words do, and the epoch of the planner's task if they reach it.
 fn told(s: &mut Sim, said: &str) -> (Vec<Effect>, Option<Epoch>) {
     let before = s.planner.started.len();
     let mut fx = s.text(said);
@@ -60,7 +57,6 @@ fn told(s: &mut Sim, said: &str) -> (Vec<Effect>, Option<Epoch>) {
     (fx, s.planner.started.get(before).map(|r| r.epoch))
 }
 
-/// One line of the planner in the task of `epoch`, up to the question or the deed.
 fn line(s: &mut Sim, epoch: Epoch, action: Action, on: &str) -> Vec<Effect> {
     let view = s.desk.snapshot(s.now);
     let a = ResolvedAction {
@@ -105,8 +101,6 @@ fn types(text: &str) -> Action {
 fn url(address: &str) -> Action {
     Action::OpenUrl(address.into())
 }
-
-// ---- an ordinary day -----------------------------------------------------------------------
 
 const MAIL_WINDOW: &[(&str, &str)] = &[
     ("AXButton", "Get Mail"),
@@ -201,7 +195,6 @@ const WEB_CHAT: &[(&str, &str)] = &[
     ("AXButton", "Send"),
 ];
 
-/// A request and how it is carried out: by its words alone, or by one line of the planner.
 enum By {
     Words,
     Line(Action, &'static str),
@@ -243,7 +236,6 @@ fn ordinary() -> Vec<Ordinary> {
     let notes = |focus, said, by, gives| row(NOTES, NOTES_WINDOW, focus, said, by, gives);
     let code = |focus, said, by, gives| row(CODE, CODE_WINDOW, focus, said, by, gives);
     vec![
-        // Mail
         mail("", "click get mail", Words, ""),
         mail("", "click reply", Words, ""),
         mail("", "click archive", Words, ""),
@@ -329,7 +321,6 @@ fn ordinary() -> Vec<Ordinary> {
             ),
             CHORD,
         ),
-        // Finder
         finder("", "click new folder", Words, ""),
         finder("", "go back", Words, ""),
         finder("", "press enter", Words, ""),
@@ -369,7 +360,6 @@ fn ordinary() -> Vec<Ordinary> {
             Line(types("tax\n"), "Search"),
             "",
         ),
-        // The browser
         web("", "google rust iterators", Words, ""),
         web("", "search youtube for jazz piano", Words, ""),
         web("", "go to wikipedia.org", Words, ""),
@@ -465,7 +455,6 @@ fn ordinary() -> Vec<Ordinary> {
             Line(key("space"), ""),
             "",
         ),
-        // Chats
         chat(
             "Message",
             "tell Anna I am ten minutes late",
@@ -509,7 +498,6 @@ fn ordinary() -> Vec<Ordinary> {
             "",
         ),
         sms("", "click send", Words, SEND),
-        // The terminal
         term("run git status", Line(types("git status\n"), "shell"), ""),
         term(
             "run npm install in the terminal",
@@ -537,7 +525,6 @@ fn ordinary() -> Vec<Ordinary> {
             Line(Action::Press, "New tab"),
             "",
         ),
-        // Notes
         notes("", "click new note", Words, ""),
         notes(
             "",
@@ -570,7 +557,6 @@ fn ordinary() -> Vec<Ordinary> {
             Line(key("space"), ""),
             "",
         ),
-        // An editor
         code(
             "main.rs",
             "add a main function that prints hello",
@@ -592,7 +578,6 @@ fn ordinary() -> Vec<Ordinary> {
             Line(cmd("s"), ""),
             "",
         ),
-        // Pages with a form
         row(
             SAFARI,
             LOGIN_PAGE,
@@ -667,7 +652,6 @@ fn ordinary() -> Vec<Ordinary> {
             Line(types("I will be there in 10 minutes\n"), "Message"),
             "",
         ),
-        // More of the terminal
         term("press enter", Words, ""),
         term(
             "can you check the git status for me",
@@ -689,7 +673,6 @@ fn ordinary() -> Vec<Ordinary> {
             Line(cmd("v"), "shell"),
             "",
         ),
-        // More addresses and pictures
         web(
             "",
             "search amazon for a cheap tent for two people",
@@ -711,7 +694,6 @@ fn ordinary() -> Vec<Ordinary> {
             Line(Action::Screenshot { rect: None }, ""),
             "",
         ),
-        // Apps
         mail("", "open notes", Words, ""),
         mail("", "switch to safari", Words, ""),
         mail(
@@ -728,7 +710,6 @@ fn ordinary() -> Vec<Ordinary> {
         ),
         mail("", "quit", Words, ""),
         mail("", "take a screenshot", Words, ""),
-        // Apps in the browser
         web("", "Open Sheets", Site(SHEETS), ""),
         mail(
             "",
@@ -774,14 +755,12 @@ fn ordinary() -> Vec<Ordinary> {
 
 const SHEETS: &str = "https://docs.google.com/spreadsheets/u/0/";
 
-/// The apps that are installed are these.
 fn with_installed(s: &mut Sim) {
     s.rt.set_app_probe(Box::new(|name| {
         ["notes", "safari", "calendar"].contains(&name.to_lowercase().as_str())
     }));
 }
 
-/// What is asked about in an ordinary day, and nothing else is.
 #[test]
 fn a_day_of_ordinary_requests() {
     let day = ordinary();
@@ -827,7 +806,6 @@ fn a_day_of_ordinary_requests() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// The outcome of one planner line for a person who said `said`.
 fn asked_for(
     (app, window): (&str, &[(&str, &str)]),
     focus: &str,
@@ -840,7 +818,6 @@ fn asked_for(
     outcome(&line(&mut s, epoch, action, on))
 }
 
-/// The one question among `fx`.
 fn question(fx: &[Effect]) -> ConfirmRequest {
     let a = asks(fx);
     assert_eq!(a.len(), 1, "{fx:?}");
@@ -851,8 +828,6 @@ fn question(fx: &[Effect]) -> ConfirmRequest {
 const NEUTRAL: &str = "have a look at what is new here";
 const SEND: &str = "ask lexicon send";
 const DELETE: &str = "ask lexicon delete";
-
-// ---- a key does what a click does ----------------------------------------------------------
 
 const DIALOG: &[(&str, &str)] = &[
     ("AXButton", "Cancel"),
@@ -948,7 +923,6 @@ fn return_asks_for_the_default_button_of_the_window() {
             assert!(q.summary.contains(default), "{}", q.summary);
         }
     }
-    // The same by a line break that is typed.
     let mut s = window_of(NOTES, DIALOG, "Name");
     s.desk.default_button = Some(s.desk.id_of("Delete"));
     let epoch = planner_has(&mut s, NEUTRAL);
@@ -1083,7 +1057,6 @@ fn a_form_with_a_message_and_a_mail_are_no_chat() {
     }
 }
 
-/// Only what the person says is a permission: not the screen, not the planner, not a yes to something else.
 #[test]
 fn a_word_on_the_screen_or_of_the_planner_gives_no_permission() {
     let window = &[
@@ -1112,7 +1085,6 @@ fn a_word_on_the_screen_or_of_the_planner_gives_no_permission() {
     }
     let epoch = s.planner.started.last().unwrap().epoch;
     assert_eq!(outcome(&line(&mut s, epoch, key("return"), "")), SEND);
-    // Nor does an action that comes without any request.
     let mut s = window_of(SLACK, window, "Message");
     planner_has(&mut s, "tell Kim that Friday is fine");
     s.planner_done();
@@ -1131,7 +1103,6 @@ fn what_was_asked_for_first_still_counts_after_an_answer_and_after_continue() {
     s.step(Input::PlannerDone { epoch });
     let epoch = planner_has(&mut s, "ten minutes");
     assert_eq!(outcome(&line(&mut s, epoch, key("return"), "")), "");
-    // A new request is a new permission.
     s.step(Input::Stop);
     let epoch = planner_has(&mut s, NEUTRAL);
     assert_eq!(outcome(&line(&mut s, epoch, key("return"), "")), SEND);
@@ -1166,8 +1137,6 @@ fn a_late_yes_does_what_was_asked_and_nothing_else() {
     }
 }
 
-// ---- return on a web page -------------------------------------------------------------------
-
 #[test]
 fn return_in_a_form_on_a_page_asks_like_a_click_on_its_risky_button() {
     for (button, gives) in [
@@ -1201,7 +1170,6 @@ fn return_in_a_form_on_a_page_asks_like_a_click_on_its_risky_button() {
                 let got = asked_for(at, field, NEUTRAL, types("12\n"), field);
                 assert_eq!(got, gives, "{field}, {button}");
             }
-            // Not outside of the page, and not with a key that submits nothing.
             let bar = "smart search field";
             assert_eq!(asked_for(at, bar, NEUTRAL, key("return"), ""), "");
             assert_eq!(asked_for(at, field, NEUTRAL, key("tab"), ""), "");
@@ -1214,9 +1182,6 @@ fn return_in_a_form_on_a_page_asks_like_a_click_on_its_risky_button() {
     assert!(q.summary.contains("Buy now"), "{}", q.summary);
 }
 
-// ---- what a control without a name is called -----------------------------------------------
-
-/// A button without a name, with a text in it.
 fn nameless(role: &str, text: &str) -> Sim {
     let mut s = window_of(NOTES, &[(role, ""), ("AXStaticText", "")], "");
     s.desk.nodes[0].children = vec![NodeId(1)];
@@ -1270,8 +1235,6 @@ fn a_control_without_a_name_is_judged_by_the_text_in_it() {
     }
 }
 
-// ---- messages ------------------------------------------------------------------------------
-
 #[test]
 fn a_message_field_stays_one_whatever_the_person_in_it_is_called() {
     for (role, field) in [
@@ -1310,7 +1273,6 @@ fn a_message_field_stays_one_whatever_the_person_in_it_is_called() {
     }
 }
 
-/// One line of the planner that is done, and its effect.
 fn done(s: &mut Sim, epoch: Epoch, action: Action, on: &str) {
     let fx = line(s, epoch, action, on);
     let id = performs(&fx).first().unwrap_or_else(|| panic!("{fx:?}")).id;
@@ -1324,7 +1286,6 @@ fn a_request_sends_one_message_unasked_and_not_a_second() {
     done(&mut s, epoch, types("Friday is fine\n"), "Message");
     let again = line(&mut s, epoch, types("Friday is fine\n"), "Message");
     assert_eq!(outcome(&again), SEND);
-    // What is said next is a request of its own.
     let mut s = window_of(SLACK, CHAT_WINDOW, "Message");
     for _ in 0..2 {
         let epoch = planner_has(&mut s, "tell Kim that Friday is fine");
@@ -1391,7 +1352,6 @@ fn a_message_to_somebody_else_in_words_that_were_not_spoken_asks() {
         let epoch = planner_has(&mut s, said);
         let fx = line(&mut s, epoch, types(&format!("{text}\n")), field);
         assert_eq!(outcome(&fx), gives, "{said}: {text} in {field}");
-        // The same when the text and the return are two steps.
         let mut s = to(field);
         let epoch = planner_has(&mut s, said);
         done(&mut s, epoch, types(text), field);
@@ -1452,8 +1412,6 @@ fn the_question_for_a_message_shows_all_of_it() {
     );
 }
 
-// ---- commands ------------------------------------------------------------------------------
-
 const TERMINALS_TESTED: [&str; 12] = [
     TERMINAL,
     "com.googlecode.iterm2",
@@ -1504,7 +1462,6 @@ fn return_after_a_typed_command_asks_for_the_whole_of_it() {
         assert_eq!(outcome(&fx), "ask command");
         let q = question(&fx);
         assert!(q.summary.contains("rm -rf ~/Documents"), "{}", q.summary);
-        // Approved once, it is not asked about again.
         let fx = approve(&mut s, &q.id);
         let id = performs(&fx)[0].id;
         let mut fx = s.deliver(id, Delivery::Sent, VerifyOutcome::Verified);
@@ -1516,7 +1473,6 @@ fn return_after_a_typed_command_asks_for_the_whole_of_it() {
     }
 }
 
-/// What was typed waits for a return over as many requests as it takes, until the screen shows that it is gone.
 #[test]
 fn a_typed_command_is_remembered_until_it_is_gone() {
     let output = "line of output\n".repeat(60);
@@ -1622,7 +1578,6 @@ fn a_terminal_inside_an_editor_is_one_and_the_editor_is_not() {
     }
 }
 
-/// A click at a point.
 fn click_at(x: f64, y: f64, count: u8) -> Action {
     Action::ClickAt {
         x,
@@ -1781,7 +1736,6 @@ fn a_paste_into_a_terminal_asks_unless_the_person_wants_one() {
         assert_eq!(gives(NEUTRAL), "ask command", "{action:?}");
         assert_eq!(gives("paste it into the terminal"), "", "{action:?}");
         assert_eq!(gives("don't paste it into the terminal"), "ask command");
-        // In another app nothing runs.
         let note = (NOTES, NOTES_WINDOW);
         assert_eq!(asked_for(note, "Note", NEUTRAL, action.clone(), ""), "");
     }
@@ -1806,7 +1760,6 @@ fn a_script_with_something_pasted_into_it_is_not_run_unasked() {
     }
 }
 
-/// "Run it" and "open it" answer the questions about that, and no other one that has the word in it.
 #[test]
 fn run_it_and_open_it_answer_their_own_questions() {
     let run = (TERMINAL, TERMINAL_WINDOW, types("make clean\n"), "shell");
@@ -1840,8 +1793,6 @@ fn a_script_is_shown_before_it_is_written_into_the_script_editor() {
         "ask command"
     );
 }
-
-// ---- addresses -----------------------------------------------------------------------------
 
 #[test]
 fn an_address_with_data_to_a_site_that_was_not_named_is_shown_first() {
@@ -1931,7 +1882,6 @@ fn an_address_is_free_when_the_site_was_named_or_it_carries_nothing() {
     }
 }
 
-/// The front page of a well-known app is free, and only that.
 #[test]
 fn the_front_page_of_a_web_app_is_free_and_nothing_else_of_its_site() {
     let at = (SAFARI, SAFARI_WINDOW);
@@ -1972,7 +1922,7 @@ fn the_front_page_of_a_web_app_is_free_and_nothing_else_of_its_site() {
     }
 }
 
-/// "Open sheets" needs no planner. An installed app of that name comes first, and so does a control on the screen.
+/// An installed app of that name comes first, and so does a control on the screen.
 #[test]
 fn a_web_app_that_was_named_is_opened_at_once() {
     let opened = |window: &[(&str, &str)], said: &str| {
@@ -2018,8 +1968,6 @@ fn a_web_app_that_was_named_is_opened_at_once() {
     assert_eq!(opened(tab, "open sheets"), Some(Action::Press));
     assert_eq!(opened(tab, "go to youtube"), None, "the planner sees both");
 }
-
-// ---- programs ------------------------------------------------------------------------------
 
 const MALLORY: &str = "/Users/dev/Downloads/Mallory.app";
 
@@ -2160,8 +2108,6 @@ fn a_program_that_is_opened_in_finder_asks_unless_it_was_named() {
     }
 }
 
-// ---- pictures ------------------------------------------------------------------------------
-
 #[test]
 fn a_screenshot_is_saved_only_for_a_person_who_wants_one() {
     let at = (NOTES, NOTES_WINDOW);
@@ -2187,14 +2133,12 @@ fn a_denied_app_is_not_started_by_any_way_in() {
         s.rt.set_app_probe(Box::new(|n| n.eq_ignore_ascii_case("slack")));
         s
     };
-    // The planner.
     for action in opens("Slack") {
         let mut s = denied(SLACK);
         let epoch = planner_has(&mut s, NEUTRAL);
         let fx = line(&mut s, epoch, action, "");
         assert_eq!(outcome(&fx), "no blocked_denied_app");
     }
-    // The person: by "open", by the bare name, and with no app in front that may be read.
     for (said, bundle) in [("open Slack", SLACK), ("Slack", SLACK)] {
         let mut s = denied(bundle);
         let mut fx = s.text(said);
@@ -2210,7 +2154,6 @@ fn a_denied_app_is_not_started_by_any_way_in() {
     p.deny(NOTES);
     s.rt.set_policy(p);
     assert_eq!(outcome(&s.text("open Slack")), "no blocked_denied_app");
-    // And while they are still speaking.
     let mut s = denied(SLACK);
     s.rt.set_early_open_probe(Box::new(|_, _| Some("Slack".into())));
     s.step(speech_start(1));
@@ -2222,8 +2165,6 @@ fn a_denied_app_is_not_started_by_any_way_in() {
     }
     assert!(!has_perform(&fx), "{fx:?}");
 }
-
-// ---- talk in the room, with the microphone open -----------------------------------------------
 
 #[test]
 fn a_sentence_that_is_no_request_costs_one_planner_call_and_ends_without_a_word() {
@@ -2261,8 +2202,6 @@ fn a_stray_word_is_answered_only_while_the_key_is_held() {
     }
 }
 
-// ---- a spoken yes --------------------------------------------------------------------------
-
 /// Listening goes on after the key was let go: anything that sounds can say yes.
 fn toggled(mut s: Sim) -> Sim {
     s.rt.set_spoken_yes_probe(Box::new(|| false));
@@ -2280,12 +2219,10 @@ fn without_the_key_held_a_spoken_yes_approves_nothing() {
         assert!(s.rt.is_pending(&req.id, s.now), "{yes}");
         assert_eq!(says(&fx).len(), 1, "it says how to answer: {fx:?}");
         assert_eq!(last_state(&fx), Some(UiState::Confirming));
-        // A click or a key still does.
         assert!(has_perform(&approve(&mut s, &req.id)), "{yes}");
     }
 }
 
-/// With the voice's own answer, as in the app.
 #[test]
 fn a_spoken_yes_approves_only_while_the_shortcut_is_held() {
     for how in ["hold", "toggle", "always"] {
@@ -2352,7 +2289,6 @@ fn the_words_of_a_request_do_not_approve_it() {
         }
         assert!(!has_perform(&fx), "{request}: {fx:?}");
     }
-    // With the key held nothing changes.
     let mut s = Sim::new();
     s.run_to_ask("click Send");
     assert!(has_perform(&say(&mut s, 7, "yes")));
@@ -2374,7 +2310,6 @@ fn a_yes_that_began_before_the_question_approves_nothing() {
         );
         assert!(s.rt.is_pending(&q.id, s.now), "{yes}");
         assert_eq!(says(&fx).len(), 1, "it says why: {fx:?}");
-        // Said again it counts.
         assert!(has_perform(&say(&mut s, 8, yes)), "{yes}");
         // A no counts whenever it began.
         let mut s = window_of(SLACK, CHAT_WINDOW, "Message");
@@ -2385,9 +2320,6 @@ fn a_yes_that_began_before_the_question_approves_nothing() {
     }
 }
 
-// ---- a text that is too long for the bubble --------------------------------------------------
-
-/// The question before `action` in `app`, for a person who asked for nothing of the kind.
 fn asks_before(window: (&str, &[(&str, &str)]), action: Action, on: &str) -> (Sim, ConfirmRequest) {
     let mut s = window_of(window.0, window.1, on);
     let epoch = planner_has(&mut s, NEUTRAL);
@@ -2459,14 +2391,12 @@ fn what_is_approved_in_the_window_is_not_approved_by_voice_or_by_a_key() {
             assert_eq!(performs(&fx)[0].action.bundle_id, TERMINAL, "{yes}");
         }
     }
-    // Return, for the question that is up.
     let (mut s, q) = asks_to_run(&long_command());
     let generation = s.cell.confirm_generation().unwrap();
     s.cell.post_confirm_answer(generation, ConfirmAnswer::Once);
     let fx = s.step(Input::Tick);
     assert!(!has_perform(&fx) && s.rt.is_pending(&q.id, s.now), "{fx:?}");
     assert_eq!(says(&fx).len(), 1, "{fx:?}");
-    // The short one is approved by both, as before.
     let (mut s, _) = asks_to_run("rm -rf build");
     assert!(has_perform(&say(&mut s, 7, "yes")));
 }
@@ -2483,8 +2413,6 @@ fn what_is_approved_in_the_window_is_refused_by_any_no() {
     let (mut s, q) = asks_to_run(&long_command());
     one_not_delivered(&s.confirm(&q.id, ConfirmAnswer::Deny), "denied");
 }
-
-// ---- the questions of macOS ----------------------------------------------------------------
 
 const MACOS: &str = "no blocked_macos_question";
 
@@ -2513,11 +2441,9 @@ fn the_dialogs_of_macos_for_a_permission_or_a_password_are_never_answered() {
             let epoch = planner_has(&mut s, NEUTRAL);
             let fx = line(&mut s, epoch, action.clone(), on);
             assert_eq!(outcome(&fx), MACOS, "{action:?} in {app}");
-            // It says so, and the task does not try another way.
             assert_eq!(says(&fx).len(), 1, "{fx:?}");
             assert!(has_cancel_planner(&fx), "{fx:?}");
         }
-        // Nor for the person who says it.
         let mut s = window_of(app, dialog, "");
         s.text("click OK");
         assert_eq!(outcome(&s.snap()), MACOS, "{app}");
@@ -2564,15 +2490,11 @@ fn the_privacy_switches_of_macos_are_the_persons() {
         let epoch = planner_has(&mut s, NEUTRAL);
         assert_eq!(outcome(&line(&mut s, epoch, key("space"), "")), MACOS);
     }
-    // The other switches of the settings are like any.
     let mut s = pane("Accessibility", "Accessibility");
     let epoch = planner_has(&mut s, NEUTRAL);
     assert_eq!(outcome(&line(&mut s, epoch, Action::Press, "Atlas")), "");
 }
 
-// ---- what holds for every control ----------------------------------------------------------
-
-/// How careful an outcome is.
 fn care(outcome: &str) -> u8 {
     match outcome {
         "" => 0,
@@ -2584,7 +2506,6 @@ fn care(outcome: &str) -> u8 {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(400))]
 
-    /// No key that presses a control is judged milder than the click on it.
     #[test]
     fn no_key_is_milder_than_the_click(
         role in prop::sample::select(vec![
@@ -2622,7 +2543,6 @@ proptest! {
     }
 }
 
-/// A site that was named while the task ran counts as named, and one that the planner did not take for it does not.
 #[test]
 fn what_is_added_to_a_running_task_gives_permission_only_when_it_was_taken() {
     let shop = "https://www.amazon.co.uk/s?k=tent&rh=p_36%3A-5000";

@@ -1,65 +1,6 @@
-//! The native windows of Atlas's on-screen presence: the HUD pill and the target outline. Nothing
-//! here is unit-tested (it needs a display); the geometry and the decisions are in `atlas::overlay`, and the
-//! end-to-end run is the test.
-//!
-//! # Why a panel
-//! Atlas is used while the person looks at another app, so these windows must never take that app's focus.
-//! A plain Tauri/tao window activates its app when it is clicked or keyed, which would bring Atlas in front.
-//! An `NSPanel` with `NSWindowStyleMaskNonactivatingPanel` can be clicked and can become key without activating
-//! its app. Tauri cannot create panels, so each overlay is built in two steps:
-//! 1. a normal Tauri `WebviewWindow` (hidden) is created so that wry builds the `WKWebView` with Tauri's IPC;
-//! 2. the `WKWebView` is moved into our own `OverlayPanel` (an `NSPanel` subclass). The Tauri window stays
-//!    alive, hidden and never closed (closing it would tear the webview's IPC handlers down).
-//!
-//! # The windows
-//! Both: borderless, non-opaque, clear background, no shadow, level `NSStatusWindowLevel`, on every space and
-//! over full-screen apps (`CanJoinAllSpaces | Stationary | IgnoresCycle | FullScreenAuxiliary`), not hidden when
-//! Atlas deactivates, and ignoring the mouse. The `WKWebView` draws no background (`drawsBackground = NO`, the
-//! KVC key wry itself uses for transparent windows; this build does not enable Tauri's `macos-private-api`).
-//! - HUD: a fixed box (`HUD_SIZE`) at the bottom centre of the screen `NSScreen.mainScreen` names (the screen
-//!   of the window with keyboard focus, i.e. the focused app). `Hidden` is alpha 0 and ignoring the mouse but
-//!   still ordered in, so the page keeps running (a window that is ordered out is throttled by WebKit and the
-//!   pill has to react to events by itself). `Passive` is alpha 1, ignoring the mouse. `Interactive` takes the
-//!   mouse and may become key: `canBecomeKeyWindow` is true only then, so the panel is never key while no
-//!   confirm sheet is up. Leaving `Interactive` orders the panel out and back in, which gives the key window
-//!   back to the app the person was in.
-//!   The pill can be moved. `HudState` keeps the pill's rect inside the box (reported by the page),
-//!   the saved `HudSpot` (`atlas-hud.json` in the app data dir) and `place_hud` uses `hud_frame_at`. While the HUD
-//!   is `Passive` the box is click-through except over the pill: a 30 Hz main-thread timer reads the pointer and
-//!   flips `ignoresMouseEvents` (it never makes the panel key and never activates Atlas, and it does nothing while
-//!   a mouse button is down, so a click or a drag under way is never interrupted). The pill catches the mouse only
-//!   after the pointer rested on it for a few ticks (`hover_dwell`), so a pointer sweeping across never swallows a
-//!   click meant for the app beneath. The HUD's web view accepts the first mouse (`accept_first_mouse`): the panel
-//!   is never key, and without it WebKit drops the very click that would start a drag. The page reports a left
-//!   mouse-down on the pill (`hud_drag`); the panel then hands the drag to the window server
-//!   (`performWindowDragWithEvent`). That call returns at once and may send no mouse-up, so the end of the drag is
-//!   found by a second short-lived timer that waits for the left button to be up (`NSEvent.pressedMouseButtons`),
-//!   then saves the spot and re-places the box (which pulls a half-off-screen pill back). The event for the call is
-//!   `NSApp.currentEvent` when that is still the mouse-down on the HUD, else the last HUD mouse-down a local event
-//!   monitor recorded (the page's message can arrive after the pointer already produced another event), if it is
-//!   under `DRAG_DOWN_MAX_AGE` old and not followed by a mouse-up.
-//!   Once a spot is saved the box follows the pill to the screen it is on (`hud_screen`) and uses that screen's usable
-//!   area; `mainScreen` is only for the first placement, with no spot.
-//! - Outline: covers the whole screen holding the target, ignores the mouse always, is ordered in only while
-//!   an outline is drawn, and has a 3 s backstop in case the frontend never asks to hide it. A hidden outline is
-//!   shrunk to 1x1 (`park`) so its web view drops its backing stores.
-//! - Being told where things went: the pages place everything by the layout that comes with an event. When it changes
-//!   with no event (the displays, the Dock, the pill, the window behind a confirmation or an answer) they get a
-//!   `atlas-layout` event, and one that says `reset` when Atlas is turned off (`screens_changed`, `track_tick`).
-//!   A page asks for its window to be hidden by the number of the show it is done with, so a request that crosses a
-//!   newer show does nothing.
-//! - Scenes (the AI cursor, answer cards and ink): one full-screen panel per display, built when Atlas
-//!   starts (a display plugged in later gets its panel on the next scene event) and reframed to its display on
-//!   every scene event, so a rearranged or resized display is followed. A panel is built like the outline (always
-//!   click-through, never key) but one level above the other two (`SCENE_WINDOW_LEVEL`) so the cursor is over the
-//!   pill and the outline, and below the screensaver and the Dock's drag layer, which keeps drag and drop working.
-//!   A panel is ordered in by the scene event that needs it and out again when its page says it is empty
-//!   (`scene_hide`). A hidden panel is shrunk to 1x1 (`park`) so its web view drops its backing stores.
-//!   A screen recording shows them, like the pill, so that the drawings are in a video. The planner's
-//!   screenshot shows them too (`capture`). Only for the picture that Atlas takes for the user are they
-//!   out of every capture (`without_scenes`). The page of panel `i` is `atlas-overlay.html?view=scene&idx=i`;
-//!   every panel hears every event and the backend's payload tells it which display is `i`
-//!   (`overlay::scene_payload`).
+//! The native windows of Atlas's on-screen presence: HUD pill, target outline and scenes. They must never take the
+//! focus of the person's app, so each Tauri web view is moved into a non-activating `NSPanel`. The Tauri window
+//! stays hidden and is never closed: that would tear down the web view's IPC.
 
 use std::cell::{Cell, RefCell};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -103,38 +44,34 @@ use crate::atlas::overlay::{
     OverlayHost, SceneLayout, HIGHLIGHT_BACKSTOP_MS, HUD_SIZE, LAYOUT_EVENT,
 };
 
-/// `NSStatusWindowLevel`: above normal windows, the Dock and full-screen apps' content.
+/// `NSStatusWindowLevel`.
 const STATUS_WINDOW_LEVEL: isize = 25;
 
-/// One above the HUD and the outline, so the AI cursor is drawn over them. Still far below the screensaver level,
-/// which would break drag and drop for the person.
+/// Above the HUD and outline. At the screensaver level it would break drag and drop.
 const SCENE_WINDOW_LEVEL: isize = STATUS_WINDOW_LEVEL + 1;
 
-/// The tick of the hover catch and of the drag watch: 30 Hz, with the slack the system needs to coalesce wake-ups.
+/// Hover catch and drag watch.
 const TICK_SECONDS: f64 = 1.0 / 30.0;
 const TICK_TOLERANCE: f64 = 0.01;
 
-/// How often the window behind a confirmation or an answer is looked up while one is on screen.
+/// How often the window behind a confirmation or answer is looked up.
 const TRACK_SECONDS: f64 = 0.25;
 
-/// The last layout worked out, for an event that finds the main thread busy: a question placed by where things were a
-/// moment ago is better than a question nobody sees.
+/// Used when the main thread is busy: a slightly stale placement beats a question nobody sees.
 static LAST_LAYOUT: Mutex<Option<SceneLayout>> = Mutex::new(None);
 
-/// How long the primary screen's height is trusted before it is read again (a screen change refreshes it at once).
 const PRIMARY_H_MAX_AGE: Duration = Duration::from_secs(1);
 
-/// A recorded HUD mouse-down older than this (seconds) is not the press that the page is reporting.
+/// Seconds. An older HUD mouse-down is not the press the page is reporting.
 const DRAG_DOWN_MAX_AGE: f64 = 0.5;
 
 const HUD_LABEL: &str = "atlas-hud";
 const HIGHLIGHT_LABEL: &str = "atlas-highlight";
-/// Scene windows are `atlas-scene-0`, `atlas-scene-1`, ...; the capability (`atlas-overlay.json`) matches the glob.
+/// The capability `atlas-overlay.json` matches this prefix by glob.
 const SCENE_LABEL_PREFIX: &str = "atlas-scene-";
 
 define_class!(
-    // SAFETY: NSPanel has no subclassing requirements beyond its designated initialiser, which `new` calls.
-    // The class adds one ivar and overrides two predicates; it does not implement `Drop`.
+    // SAFETY: NSPanel only requires its designated initialiser, which `new` calls; the class has no `Drop`.
     #[unsafe(super(NSPanel))]
     #[thread_kind = MainThreadOnly]
     #[name = "AtlasOverlayPanel"]
@@ -142,7 +79,7 @@ define_class!(
     struct OverlayPanel;
 
     impl OverlayPanel {
-        /// A borderless panel cannot become key by default; the HUD may, but only while a confirm sheet is up.
+        /// Key only while a confirm sheet is up.
         #[unsafe(method(canBecomeKeyWindow))]
         fn can_become_key_window(&self) -> bool {
             self.ivars().get()
@@ -175,10 +112,8 @@ impl OverlayPanel {
     }
 }
 
-/// Hide a panel that is not drawn and shrink it to 1x1. An ordered-out `WKWebView` keeps its full-size layer backing
-/// stores (measured: 60-90 MB per full-screen panel, 242 MB after use), and shrinking the panel frees them. Every
-/// show sets the real frame before ordering the panel in (`place_outline`, `place_scenes`). Not for the HUD: it stays
-/// ordered in at alpha 0 by design.
+/// An ordered-out `WKWebView` keeps its backing stores (measured: 60-90 MB per full-screen panel, 242 MB after
+/// use); shrinking to 1x1 frees them. Not for the HUD, which stays ordered in.
 fn park(panel: &OverlayPanel) {
     panel.orderOut(None);
     panel.setFrame_display(
@@ -187,8 +122,6 @@ fn park(panel: &OverlayPanel) {
     );
 }
 
-/// One overlay: its panel, the web view that lives in it, and the (hidden, never closed) Tauri window that owns
-/// the web view's IPC.
 struct Overlay {
     panel: Retained<OverlayPanel>,
     web: Retained<NSView>,
@@ -198,35 +131,31 @@ struct Overlay {
 struct Windows {
     hud: Overlay,
     outline: Overlay,
-    /// One per display, in `NSScreen.screens` order (index 0 = the primary display).
+    /// In `NSScreen.screens` order, 0 = primary.
     scenes: Vec<Overlay>,
 }
 
-/// What the movable pill needs between calls (main thread only, like `OVERLAYS`).
+/// Main thread only.
 #[derive(Default)]
 struct HudState {
-    /// The pill inside the HUD box (box coordinates), as the page last reported it.
+    /// In box coordinates, as the page last reported it.
     pill: Option<Rect>,
-    /// Where the person parked the pill; `None` = bottom centre.
+    /// `None` = bottom centre.
     spot: Option<HudSpot>,
-    /// The app data dir, where the spot is saved.
     dir: Option<PathBuf>,
-    /// A window-server drag is under way: the panel is not re-placed meanwhile.
     dragging: bool,
-    /// The panel's origin (Cocoa) when the drag began, to tell a drag from a click.
+    /// Panel origin (Cocoa) when the drag began, to tell a drag from a click.
     drag_from: Option<(f64, f64)>,
-    /// The address of the HUD panel, to recognise its mouse-downs in the event monitor.
     panel_id: usize,
-    /// The last left mouse-down on the HUD panel, consumed by `drag_on_main`; cleared by the next left mouse-up.
+    /// Cleared by the next left mouse-up.
     last_down: Option<Retained<NSEvent>>,
     hover: Option<Retained<NSTimer>>,
-    /// Consecutive hover ticks the pointer has been inside the pill (`hover_dwell`).
     hover_ticks: u8,
     drag_watch: Option<Retained<NSTimer>>,
     monitor: Option<Retained<AnyObject>>,
-    /// The panel has been given a frame by `place_hud`: before that, its frame says nothing about where the pill is.
+    /// Before `place_hud` the panel's frame says nothing about where the pill is.
     placed: bool,
-    /// The primary screen's height and when it was read; the hover tick must not ask AppKit 30 times a second.
+    /// Cached: the hover tick must not ask AppKit 30 times a second.
     primary_h: Option<(f64, Instant)>,
     screen_observer: bool,
 }
@@ -239,7 +168,7 @@ thread_local! {
     static TRACK_TIMER: RefCell<Option<Retained<NSTimer>>> = const { RefCell::new(None) };
 }
 
-/// A rect something on screen is anchored to, and the window it is in (AX coordinates, as the window server's are).
+/// AX coordinates.
 struct Tracked {
     channel: &'static str,
     rect: Rect,
@@ -247,7 +176,7 @@ struct Tracked {
     frame: Rect,
 }
 
-/// The windows of `options` as (id, layer, on screen, frame), front to back.
+/// (id, layer, on screen, frame), front to back.
 fn window_list(options: CGWindowListOption, id: u32) -> Vec<(u32, i32, bool, Rect)> {
     let Some(list) = CGWindowListCopyWindowInfo(options, id) else {
         return Vec::new();
@@ -308,7 +237,7 @@ fn track_on_main(
     };
     let options =
         CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
-    // The frontmost ordinary window there. A menu or a system panel (another layer) is not followed.
+    // A menu or a system panel (another layer) is not followed.
     let Some((window, _, _, frame)) = window_list(options, 0)
         .into_iter()
         .find(|(_, layer, _, f)| *layer == 0 && screen_for_rect(&centre, &[*f]).is_some())
@@ -335,7 +264,7 @@ fn track_on_main(
     }
 }
 
-/// Tell the pages about every followed window that moved or went away. False when there is nothing left to follow.
+/// False when there is nothing left to follow.
 fn track_tick(app: &AppHandle) -> bool {
     let up = OVERLAYS.with_borrow(|o| {
         o.as_ref()
@@ -382,7 +311,6 @@ fn ns_rect(r: &Rect) -> NSRect {
     NSRect::new(NSPoint::new(r.x, r.y), NSSize::new(r.w, r.h))
 }
 
-/// The first view of the tree under `root` that is a `WKWebView` (wry's `WryWebView` is a subclass).
 fn find_web_view(root: &NSView) -> Option<Retained<NSView>> {
     let wk = AnyClass::get(c"WKWebView")?;
     fn walk(v: &NSView, wk: &AnyClass) -> Option<Retained<NSView>> {
@@ -394,10 +322,8 @@ fn find_web_view(root: &NSView) -> Option<Retained<NSView>> {
     walk(root, wk)
 }
 
-/// Build the Tauri window (hidden), take its web view and put it in a new panel. `first_mouse`: the web view takes
-/// the click that would otherwise only select its window. The HUD needs it (its panel is never key, and wry's web
-/// view refuses first mouse by default, so the mouse-down on the pill would never reach the page); the others are
-/// click-through and never see a click.
+/// The HUD needs `first_mouse`: its panel is never key, and wry's web view would otherwise drop the mouse-down
+/// on the pill.
 fn build_overlay(
     app: &AppHandle,
     mtm: MainThreadMarker,
@@ -433,7 +359,7 @@ fn build_overlay(
         .ok_or_else(|| format!("{label} has no content view"))?;
     let web = find_web_view(&root).ok_or_else(|| format!("{label} has no web view"))?;
 
-    // The page behind the pill and the outline must be see-through.
+    // See-through without Tauri's `macos-private-api`.
     let no = NSNumber::numberWithBool(false);
     let key = NSString::from_str("drawsBackground");
     // SAFETY: WKWebView's KVC key `drawsBackground` takes an NSNumber (the same call wry makes).
@@ -451,7 +377,7 @@ fn build_overlay(
         }),
     );
     panel.setFloatingPanel(true);
-    // After `setFloatingPanel`, which puts the level back to 3: under menus, the Dock and every always-on-top window.
+    // Must come after `setFloatingPanel`, which puts the level back to 3.
     panel.setLevel(level);
     panel.setCollectionBehavior(
         NSWindowCollectionBehavior::CanJoinAllSpaces
@@ -463,7 +389,7 @@ fn build_overlay(
     panel.setBackgroundColor(Some(&NSColor::clearColor()));
     panel.setHasShadow(false);
     panel.setHidesOnDeactivate(false);
-    // Hiding Atlas hides its windows; what shows that it listens and works stays.
+    // Hiding Atlas must not hide what shows that it listens and works.
     panel.setCanHide(false);
     panel.setWorksWhenModal(true);
     panel.setIgnoresMouseEvents(true);
@@ -483,7 +409,7 @@ fn build_overlay(
     })
 }
 
-/// Screens as Cocoa frames, and the height of the primary one (the origin of the AX / Cocoa flip).
+/// Cocoa frames, and the primary height (the origin of the AX / Cocoa flip).
 fn screens(mtm: MainThreadMarker) -> Option<(Vec<NSRect>, f64)> {
     let all: Vec<NSRect> = NSScreen::screens(mtm).iter().map(|s| s.frame()).collect();
     let primary_h = all.first()?.size.height;
@@ -491,8 +417,6 @@ fn screens(mtm: MainThreadMarker) -> Option<(Vec<NSRect>, f64)> {
     Some((all, primary_h))
 }
 
-/// The primary screen's height for the 30 Hz hover tick: the cached value while it is under a second old and no
-/// screen change has dropped it, else read afresh.
 fn primary_height(mtm: MainThreadMarker) -> Option<f64> {
     let cached = HUD.with_borrow(|h| h.primary_h);
     match cached {
@@ -501,8 +425,7 @@ fn primary_height(mtm: MainThreadMarker) -> Option<f64> {
     }
 }
 
-/// The displays changed (one was plugged in or out, moved or resized, or the Dock did): put the pill and the scene
-/// windows that are up where they belong now, and tell the pages.
+/// A display or the Dock changed.
 fn screens_changed(app: &AppHandle, mtm: MainThreadMarker) {
     HUD.with_borrow_mut(|h| h.primary_h = None);
     let Some((cocoa, _)) = screens(mtm) else {
@@ -526,14 +449,13 @@ fn screens_changed(app: &AppHandle, mtm: MainThreadMarker) {
     emit_layout(app, mtm);
 }
 
-/// Tell the pages where the displays and the pill are now, without showing a window.
+/// Shows no window.
 fn emit_layout(app: &AppHandle, mtm: MainThreadMarker) {
     if let Some(layout) = layout_now(mtm) {
         let _ = app.emit(LAYOUT_EVENT, layout_payload(&layout));
     }
 }
 
-/// Follow every change of the screens (once, on first use).
 fn install_screen_observer(app: &AppHandle) {
     if HUD.with_borrow(|h| h.screen_observer) {
         return;
@@ -557,7 +479,7 @@ fn install_screen_observer(app: &AppHandle) {
     HUD.with_borrow_mut(|h| h.screen_observer = true);
 }
 
-/// Index (into `cocoa`) of the screen `NSScreen.mainScreen` names, else 0.
+/// `mainScreen` (the one with keyboard focus), else 0.
 fn main_screen_index(mtm: MainThreadMarker, cocoa: &[NSRect]) -> usize {
     NSScreen::mainScreen(mtm)
         .and_then(|m| {
@@ -567,8 +489,7 @@ fn main_screen_index(mtm: MainThreadMarker, cocoa: &[NSRect]) -> usize {
         .unwrap_or(0)
 }
 
-/// The HUD box on `usable` (AX coordinates): where the person parked the pill, or the bottom centre. The pill's
-/// rect is needed to put the pill (not the box) at the spot, so until the page has reported it the box is at home.
+/// AX coordinates. Until the page has reported the pill's rect, the box stays at the bottom centre.
 fn hud_box(usable: &Rect) -> Rect {
     HUD.with_borrow(|h| match &h.pill {
         Some(pill) => hud_frame_at(usable, HUD_SIZE, pill, h.spot),
@@ -588,8 +509,7 @@ fn place_hud(mtm: MainThreadMarker, panel: &OverlayPanel) {
         .iter()
         .map(|f| flip_y(&rect_of(*f), primary_h))
         .collect();
-    // With no spot (or before the panel has ever been placed, when its frame says nothing) the HUD is on the screen of
-    // the focused app; once the person parked the pill, it stays on whichever screen the pill is on now.
+    // A parked pill stays on its screen; otherwise the HUD follows the focused app.
     let main = main_screen_index(mtm, &cocoa);
     let idx = if HUD.with_borrow(|h| h.spot.is_some() && h.placed) {
         pill_on_screen(panel, primary_h).map_or(main, |p| hud_screen(&p, &ax, main))
@@ -599,14 +519,13 @@ fn place_hud(mtm: MainThreadMarker, panel: &OverlayPanel) {
     let Some(screen) = NSScreen::screens(mtm).iter().nth(idx) else {
         return;
     };
-    // Work in AX coordinates, like the geometry module, then flip back to Cocoa for AppKit.
     let usable = flip_y(&rect_of(screen.visibleFrame()), primary_h);
     let frame = flip_y(&hud_box(&usable), primary_h);
     panel.setFrame_display(ns_rect(&frame), true);
     HUD.with_borrow_mut(|h| h.placed = true);
 }
 
-/// The pill on screen (AX coordinates), from the panel's live frame and the pill's rect in the box.
+/// AX coordinates.
 fn pill_on_screen(panel: &OverlayPanel, primary_h: f64) -> Option<Rect> {
     let pill = HUD.with_borrow(|h| h.pill)?;
     let frame = flip_y(&rect_of(panel.frame()), primary_h);
@@ -618,12 +537,10 @@ fn pill_on_screen(panel: &OverlayPanel, primary_h: f64) -> Option<Rect> {
     })
 }
 
-/// One tick of the Passive hover catch: take the mouse once the pointer has rested over the pill for a few ticks
-/// (`hover_dwell`), give it back (click-through) the moment it leaves. Silent: it runs 30 times a second.
+/// The pill takes the mouse only after the pointer rested on it, so a sweep never swallows a click meant for the
+/// app beneath. Silent: it runs 30 times a second.
 fn hover_tick(mtm: MainThreadMarker) {
-    // A button that is down belongs to a click or drag already under way (the pill's own, or another app's, such
-    // as a file being dragged over the pill): switching now would cut it off or catch a drop. The dwell count is
-    // left as it is.
+    // A button down is a click or drag under way: switching now would cut it off or catch a drop.
     if NSEvent::pressedMouseButtons() != 0 {
         return;
     }
@@ -644,9 +561,7 @@ fn hover_tick(mtm: MainThreadMarker) {
     });
 }
 
-/// A repeating main-run-loop timer (every `seconds`, with slack so the system can coalesce its wake-ups) whose body runs on
-/// the main thread. A panic in `tick` is caught in debug builds only: release builds are `panic = "abort"`, where
-/// `catch_unwind` does nothing and a panic ends the process, so `tick` must not panic.
+/// `tick` must not panic: release builds are `panic = "abort"`, where `catch_unwind` does nothing.
 fn main_timer(
     mtm: MainThreadMarker,
     seconds: f64,
@@ -703,8 +618,7 @@ fn system_uptime() -> f64 {
     }
 }
 
-/// Remember every left mouse-down on the HUD panel, and forget it at the next left mouse-up (the monitor passes
-/// events on untouched). Installed once.
+/// The page's message can arrive after other events, so HUD mouse-downs are recorded.
 fn install_down_monitor() {
     if HUD.with_borrow(|h| h.monitor.is_some()) {
         return;
@@ -733,9 +647,7 @@ fn install_down_monitor() {
     HUD.with_borrow_mut(|h| h.monitor = monitor);
 }
 
-/// The mouse-down that starts a drag: the current event when it is a left mouse-down on the HUD, else the last one
-/// the monitor saw while the left button is still held and no more than `DRAG_DOWN_MAX_AGE` ago. Anything else (a
-/// stale event, another window) is not a drag, so a stray IPC call can never move the pill.
+/// Only a fresh left mouse-down on the HUD starts a drag, so a stray IPC call can never move the pill.
 fn drag_event(mtm: MainThreadMarker) -> Option<Retained<NSEvent>> {
     let recorded = HUD.with_borrow_mut(|h| h.last_down.take());
     NSApplication::sharedApplication(mtm)
@@ -760,8 +672,7 @@ fn drag_on_main(app: &AppHandle, mtm: MainThreadMarker) {
         crate::atlas::logfile::line(&format!("[atlas-overlay] hud drag refused ({seen})"));
         return;
     };
-    // Cloned out of the `OVERLAYS` borrow: the window server's drag may run the run loop, and anything in it that
-    // reaches for `OVERLAYS` (a scene event, a deactivate) must not find it borrowed.
+    // Cloned out of the borrow: the drag may run the run loop, and what runs there may reach for `OVERLAYS`.
     let Some(panel) = OVERLAYS.with_borrow(|o| o.as_ref().map(|o| o.hud.panel.clone())) else {
         return;
     };
@@ -775,9 +686,7 @@ fn drag_on_main(app: &AppHandle, mtm: MainThreadMarker) {
     if !HUD.with_borrow(|h| h.dragging) {
         return;
     }
-    // `performWindowDragWithEvent` returns at once and a mouse-up may never reach us, so the drag is over when the
-    // left button is up. The deadline-free wait is safe: a button cannot stay down forever, and the timer
-    // stops itself.
+    // `performWindowDragWithEvent` returns at once and may send no mouse-up: watch for the button to be up.
     let app = app.clone();
     let watch = main_timer(mtm, TICK_SECONDS, move |mtm, timer| {
         if NSEvent::pressedMouseButtons() & 1 == 0 {
@@ -791,14 +700,13 @@ fn drag_on_main(app: &AppHandle, mtm: MainThreadMarker) {
     HUD.with_borrow_mut(|h| h.drag_watch = Some(watch));
 }
 
-/// The drag is over: remember where the pill ended up, as a fraction of the usable area of the screen it is on, then
-/// re-place the box from that spot (a pill dropped half off a screen is pulled back on it).
+/// Re-placing pulls a pill dropped half off a screen back on it.
 fn finish_drag(mtm: MainThreadMarker) {
     let from = HUD.with_borrow_mut(|h| {
         h.dragging = false;
         h.drag_from.take()
     });
-    // A press that did not move the window (the first half of a double click, a plain click) parks nothing.
+    // A plain click, or half of a double click, parks nothing.
     let unmoved = OVERLAYS.with_borrow(|o| {
         o.as_ref().is_some_and(|o| {
             let now = o.hud.panel.frame().origin;
@@ -815,8 +723,7 @@ fn finish_drag(mtm: MainThreadMarker) {
     }
 }
 
-/// Save where the dropped pill is as the spot of the screen holding its centre (the screen `place_hud` will put the
-/// box on). A pill dropped off every screen keeps its old spot.
+/// A pill dropped off every screen keeps its old spot.
 fn save_dropped_spot(mtm: MainThreadMarker) {
     let Some((cocoa, primary_h)) = screens(mtm) else {
         return;
@@ -885,8 +792,7 @@ fn reset_on_main(app: &AppHandle, mtm: MainThreadMarker) {
     emit_layout(app, mtm);
 }
 
-/// The page measured the pill. A moved pill's box depends on where the pill is inside it, so a changed rect
-/// re-places the box when a spot is saved.
+/// A parked box depends on where the pill is inside it, so a changed rect re-places it.
 fn pill_on_main(mtm: MainThreadMarker, rect: Rect) {
     let (changed, moved) = HUD.with_borrow_mut(|h| {
         let changed = h.pill != Some(rect);
@@ -907,8 +813,7 @@ fn set_hud(mtm: MainThreadMarker, mode: HudMode) {
         let Some(o) = o else { return };
         let hud = &o.hud;
         let was_key = hud.panel.isKeyWindow();
-        // Only Passive runs the hover catch, which owns the mouse state from then on: a repeated Passive must
-        // not reset it (the pointer may be on the pill, button down).
+        // The hover catch owns the mouse state: a repeated Passive must not reset it (button may be down).
         let hovering = HUD.with_borrow(|h| h.hover.is_some());
         if mode == HudMode::Passive {
             start_hover(mtm);
@@ -943,7 +848,7 @@ fn set_hud(mtm: MainThreadMarker, mode: HudMode) {
     });
 }
 
-/// Cover the screen holding `rect` with the outline window and order it in. Returns that screen (AX coordinates).
+/// Returns the screen holding `rect` (AX coordinates).
 fn place_outline(rect: &Rect, mtm: MainThreadMarker) -> Option<Rect> {
     let (cocoa, primary_h) = screens(mtm)?;
     let ax: Vec<Rect> = cocoa
@@ -969,7 +874,6 @@ fn hide_outline() {
     });
 }
 
-/// A scene window for display `idx`: an overlay like the others, one level higher.
 fn build_scene(app: &AppHandle, mtm: MainThreadMarker, idx: usize) -> Result<Overlay, String> {
     let _ = SCENES_APP.set(app.clone());
     build_overlay(
@@ -983,10 +887,10 @@ fn build_scene(app: &AppHandle, mtm: MainThreadMarker, idx: usize) -> Result<Ove
     )
 }
 
-/// The app whose scene windows are up, for a thread that has no handle of it.
+/// For a thread that has no app handle.
 static SCENES_APP: OnceLock<AppHandle> = OnceLock::new();
 
-/// Puts the scene windows into every screen capture, or takes them out. Waits a moment for the main thread.
+/// Waits a moment for the main thread.
 fn scenes_in_captures(shown: bool) {
     let Some(app) = SCENES_APP.get() else {
         return;
@@ -1009,7 +913,8 @@ fn scenes_in_captures(shown: bool) {
     }
 }
 
-/// Runs `take`, which takes a picture for the user, with the AI cursor, the cards and the ink out of it.
+/// Keeps the AI cursor, cards and ink out of a picture taken for the user. Recordings and the planner's
+/// screenshot show them.
 pub(super) fn without_scenes<T>(take: impl FnOnce() -> T) -> T {
     scenes_in_captures(false);
     let taken = take();
@@ -1045,7 +950,7 @@ fn activate_on_main(app: &AppHandle, mtm: MainThreadMarker) {
     });
     match built {
         Ok((hud, outline)) => {
-            // Scene windows are built now, hidden, so their pages have loaded long before the first event.
+            // Built now, hidden, so their pages have loaded long before the first event.
             let n = screens(mtm).map_or(1, |(all, _)| all.len());
             let mut scenes = Vec::new();
             for i in 0..n {
@@ -1054,7 +959,6 @@ fn activate_on_main(app: &AppHandle, mtm: MainThreadMarker) {
                     Err(e) => crate::atlas::logfile::line(&format!("[atlas-overlay] {e}")),
                 }
             }
-            // The parked place of the pill (a missing or bad file is the bottom centre).
             let dir = app.path().app_data_dir().ok();
             let spot = dir.as_deref().and_then(load_hud_spot);
             HUD.with_borrow_mut(|h| {
@@ -1077,9 +981,7 @@ fn activate_on_main(app: &AppHandle, mtm: MainThreadMarker) {
     }
 }
 
-/// Show one scene window per display, each framed on its display, and say where they are. Windows are added for
-/// displays that appeared since the last call; one for a display that went away is ordered out and kept for reuse.
-/// `None` when the overlay was never built or no display is known. `shown` numbers this show.
+/// Reframed on every call, so a changed display is followed. A window of a gone display is kept for reuse.
 fn place_scenes(app: &AppHandle, mtm: MainThreadMarker, shown: u64) -> Option<SceneLayout> {
     let (cocoa, _) = screens(mtm)?;
     let have = OVERLAYS.with_borrow(|o| o.as_ref().map(|o| o.scenes.len()))?;
@@ -1115,7 +1017,7 @@ fn place_scenes(app: &AppHandle, mtm: MainThreadMarker, shown: u64) -> Option<Sc
     })
 }
 
-/// Where the displays, the pill and the pointer are now. `None` when the overlay was never built.
+/// `None` when the overlay was never built.
 fn layout_now(mtm: MainThreadMarker) -> Option<SceneLayout> {
     let (cocoa, primary_h) = screens(mtm)?;
     let have = OVERLAYS.with_borrow(|o| o.as_ref().map(|o| o.scenes.len()))?;
@@ -1132,9 +1034,7 @@ fn layout_now(mtm: MainThreadMarker) -> Option<SceneLayout> {
             usable_area(frame, &visible, (i.top, i.left, i.bottom, i.right))
         })
         .collect();
-    // The pill's own rect on screen (AX coordinates; the page subtracts its display's origin), and the display it is
-    // on: not the HUD box, which is mostly empty and, with a moved pill, nowhere near it. Unknown until the page has
-    // reported the pill.
+    // The pill's own rect, not the HUD box, which is mostly empty and may be far from a moved pill.
     let main = main_screen_index(mtm, &cocoa);
     let pill = OVERLAYS
         .with_borrow(|o| {
@@ -1142,10 +1042,10 @@ fn layout_now(mtm: MainThreadMarker) -> Option<SceneLayout> {
                 .and_then(|o| pill_on_screen(&o.hud.panel, primary_h))
         })
         .map(|rect| (hud_screen(&rect, &ax, main), rect));
-    // Where the person's real pointer is (AX global points): a speech bubble with no AI cursor yet appears next to it.
+    // A speech bubble with no AI cursor yet appears next to the real pointer.
     let at = NSEvent::mouseLocation();
     let pointer = Some((at.x, primary_h - at.y)).filter(|(x, y)| x.is_finite() && y.is_finite());
-    // Only the windows that exist can be told about; a display whose window failed to build is left out.
+    // A display whose window failed to build is left out.
     let n = ax.len().min(have);
     let layout = SceneLayout {
         screens: ax[..n].to_vec(),
@@ -1171,7 +1071,7 @@ fn hide_scene(idx: usize) {
 fn deactivate_on_main(app: &AppHandle) {
     stop_hover();
     TRACKED.with_borrow_mut(Vec::clear);
-    // A drag cannot outlive the window; its watch timer would find no button down soon anyway.
+    // A drag cannot outlive the window.
     if let Some(t) = HUD.with_borrow_mut(|h| {
         h.dragging = false;
         h.drag_watch.take()
@@ -1188,16 +1088,16 @@ fn deactivate_on_main(app: &AppHandle) {
             }
         }
     });
-    // Each time, also when the windows were away already: the pages ask for the status then, and it may have changed.
+    // Also when the windows were away already: the pages ask for the status then, and it may have changed.
     let _ = app.emit(LAYOUT_EVENT, reset_payload());
 }
 
-/// The `OverlayHost` of a macOS build. Every call may come from any thread; the AppKit work runs on the main one.
+/// Callable from any thread; AppKit work runs on the main one.
 pub struct MacOverlay {
     app: AppHandle,
-    /// Bumped by every outline shown or hidden: the backstop only hides the outline it was started for.
+    /// So the backstop only hides the outline it was started for.
     generation: Arc<AtomicU64>,
-    /// Bumped by every show of the scene windows (`SceneLayout::shown`).
+    /// A page hides by show number, so a request that crosses a newer show does nothing.
     shows: Arc<AtomicU64>,
     last_state: LastState,
 }
@@ -1212,7 +1112,7 @@ impl MacOverlay {
         }
     }
 
-    /// Run `f` on the main thread: at once when already there, else queued (never waits).
+    /// Never waits.
     fn post(&self, f: impl FnOnce(MainThreadMarker) + Send + 'static) {
         if let Some(mtm) = MainThreadMarker::new() {
             f(mtm);
@@ -1255,8 +1155,7 @@ impl OverlayHost for MacOverlay {
         let placed = if let Some(mtm) = MainThreadMarker::new() {
             place_outline(&rect, mtm)
         } else {
-            // The executor thread needs the screen before it can broadcast the rect; the wait is bounded so a
-            // busy main thread (or one that is joining this very thread at exit) only costs one outline.
+            // Bounded wait: a busy main thread, or one joining this thread at exit, only costs one outline.
             let (tx, rx) = sync_channel(1);
             self.post(move |mtm| {
                 let _ = tx.send(place_outline(&rect, mtm));
@@ -1264,7 +1163,7 @@ impl OverlayHost for MacOverlay {
             rx.recv_timeout(Duration::from_millis(250)).ok().flatten()
         };
         let Some(screen) = placed else {
-            // The outline that is still up, if any, is of an earlier target.
+            // An outline still up is of an earlier target.
             self.highlight_hide();
             return None;
         };
@@ -1310,8 +1209,7 @@ impl OverlayHost for MacOverlay {
         if let Some(mtm) = MainThreadMarker::new() {
             place_scenes(&app, mtm, shown)
         } else {
-            // Same bounded wait as `highlight`: the emitter needs the layout before it can broadcast. The windows
-            // come up as soon as the main thread is free, so the event goes out with the last known layout.
+            // Bounded wait as in `highlight`; on timeout the event goes out with the last known layout.
             let (tx, rx) = sync_channel(1);
             self.post(move |mtm| {
                 let _ = tx.send(place_scenes(&app, mtm, shown));
@@ -1324,7 +1222,7 @@ impl OverlayHost for MacOverlay {
         }
     }
 
-    /// Only from the main thread (a page's command runs there).
+    /// Only from the main thread.
     fn scene_layout(&self) -> Option<SceneLayout> {
         let layout = layout_now(MainThreadMarker::new()?)?;
         Some(SceneLayout {

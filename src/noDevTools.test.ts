@@ -1,6 +1,5 @@
 // @vitest-environment node
-// Atlas is used by voice. The typed request box and the made-up backend are for developers, so nothing of them may be
-// in the files that people install. This builds them for real and looks.
+// Nothing made for developers may be in the files that people install. This builds them for real and looks.
 import { build } from "vite";
 import { describe, expect, it } from "vitest";
 

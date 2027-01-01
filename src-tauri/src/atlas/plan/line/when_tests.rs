@@ -21,6 +21,7 @@ fn a_when_line_says_what_to_wait_for_what_to_do_and_how_long() {
     assert_eq!(
         w,
         When {
+            each: false,
             who: Who::At(Ref(7)),
             test: Test::Number(Compare::AtMost, 5.0),
             within_s: 60,
@@ -32,6 +33,16 @@ fn a_when_line_says_what_to_wait_for_what_to_do_and_how_long() {
     assert_eq!(w.test, Test::Is("Go: now; go".to_string()));
     assert_eq!((w.within_s, w.steps), (DEFAULT_WITHIN, vec![Do::It]));
     assert!(w.otherwise.is_empty());
+}
+
+#[test]
+fn each_is_for_every_time() {
+    let w = when("when each @7 is 5: click @9");
+    assert!(w.each && w.who == Who::At(Ref(7)));
+    let w = when("when Each \"OK\" appears: click it");
+    assert!(w.each && w.who == Who::Named("OK".to_string()));
+    assert!(!when("when \"each\" appears: click it").each);
+    assert!(parse_line("when each: click @9").is_err());
 }
 
 #[test]
@@ -127,7 +138,6 @@ proptest! {
         let _ = parse_line(&format!("when @1 gone: {rest}"));
     }
 
-    /// Any text in a condition and in a step comes out as it was written.
     #[test]
     fn a_text_is_never_taken_for_grammar(shown in "\\PC{1,20}", typed in "\\PC{0,20}") {
         prop_assume!(!shown.trim().is_empty());

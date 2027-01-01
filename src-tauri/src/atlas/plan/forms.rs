@@ -1,7 +1,5 @@
-//! The forms in which a request sets a switch or a box: "turn on Night Shift", "I want auto scroll switched on". A closed
-//! list, and all of the request has to be of it: with one word that is not known ("glorp garden notes", "garden
-//! notes sharing") nothing is said here, and the strict rules of `steps` hold. So a new way to refuse something is never
-//! taken for a wish. `turns_tests.rs` is the spec.
+//! The forms in which a request sets a switch or a box. A closed list that all of the request has to match, so a new
+//! way to refuse something is never taken for a wish.
 
 use std::sync::LazyLock;
 
@@ -12,10 +10,10 @@ fn re(pattern: &str) -> Regex {
 }
 
 static TOKEN: LazyLock<Regex> = LazyLock::new(|| re(r"[\p{L}\p{N}']+|[^\s\p{L}\p{N}']"));
-/// What parts a request; "or" does not: it leaves the choice open.
+/// "or" does not part a request: it leaves the choice open.
 static ENDS: LazyLock<Regex> = LazyLock::new(|| re(r"[.,;!?]|\b(?:and|then|but|while)\b"));
 
-/// `NAME` stands for the control.
+/// `NAME` is the control.
 fn form(forms: &str) -> Regex {
     const LEAD: &str = "(?:(?:please|also|just|now|first|after that|can you|could you|would you|let's|(?:i want|i need|i would like|i'd like) (?:you )?to) )*";
     const NAME: &str = "(?:(?:the|a|an|my|this|that) )?(?:(?:level|option) )?\u{1}(?: (?:box|checkbox|switch|toggle|option|level|levels|emails|cookies))?";
@@ -30,31 +28,28 @@ static ON: LazyLock<Regex> = LazyLock::new(|| {
 static OFF: LazyLock<Regex> = LazyLock::new(|| {
     form("(?:turn|switch) off NAME|(?:turn|switch) NAME off|(?:disable|deactivate) NAME|set NAME to off|make sure (?:that )?NAME (?:is|are) (?:(?:turned|switched) )?off|(?:i|we) (?:want|would like) NAME (?:turned|switched) off")
 });
-/// Only for a box: "check Wi-Fi" is a look at it. Not "add", "get" or "I want" alone: in a list of things to do the box
-/// "Milk" says that it is done.
+/// Boxes only. Not "add", "get" or "I want" alone: in a to-do list a ticked "Milk" means done.
 static TICKED: LazyLock<Regex> = LazyLock::new(|| {
     form("(?:tick|check|include|accept|allow) NAME|filter the (?:list|results) (?:to|by) NAME|(?:i|we) (?:want|would like) NAME ticked")
 });
 static UNTICKED: LazyLock<Regex> = LazyLock::new(|| form("(?:untick|uncheck) NAME"));
-/// The only other parts that a request may have. Any other may be a text, a condition or another place, whatever it begins
-/// with: "add a note that says close the windows and turn off the heating".
+/// The only other parts allowed: anything else may be a text, as in "add a note that says close the windows and
+/// turn off the heating".
 static CLOSES: LazyLock<Regex> = LazyLock::new(|| {
     re("^(?:please )?save(?: (?:it|this|(?:my|the|that) (?:choices?|settings|changes|preferences)))?(?: afterwards)?$")
 });
-/// A sign of a text that is quoted or announced, which may say anything.
+/// Quoted or announced text may say anything.
 static OF_A_TEXT: LazyLock<Regex> = LazyLock::new(|| {
     re(r"[^\p{L}\p{N}\s.,;!?'\u{2019}@&+/()%_\u{2010}-\u{2014}-]|(?:^|[^\p{L}\p{N}])['\u{2019}]")
 });
 
-/// In small letters, with one blank around each word and each sign.
 fn spaced(text: &str) -> String {
     let text = text.to_lowercase().replace('\u{2019}', "'");
     let all: Vec<&str> = TOKEN.find_iter(&text).map(|m| m.as_str()).collect();
     format!(" {} ", all.join(" "))
 }
 
-/// How the request wants the switch, or the box (`box_`), that is called `name`. None: it does not say so in a form that
-/// is known, or not in each part that has the name, or says both; or another part is more than saving it, or a text.
+/// On or off as the request wants the switch or box `name`; `None` when in any doubt.
 pub(super) fn wanted(ask: &str, name: &str, box_: bool) -> Option<bool> {
     let name = spaced(name);
     if OF_A_TEXT.is_match(ask) || !name.contains(char::is_alphabetic) {

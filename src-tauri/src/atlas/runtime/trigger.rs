@@ -1,15 +1,5 @@
-//! The triggers of a planner's turn (`when`): steps that Atlas does by itself at the moment when a control shows what
-//! they wait for. The executor reads the controls many times a second (`looks`, `Input::Looked`); nothing here waits.
-//!
-//! - The gate judges every step when the trigger is set (one that would need the person's yes is not set: nobody could
-//!   ask in time) and again when it is done.
-//! - The first step is done on the screen that the trigger was set on, with what the control shows now: a new reading
-//!   of the window would come too late. The actuator looks at the live element before it acts, as always. That is only
-//!   for a step on an element or with a known focus, and only while the same windows are there. Any other step is an
-//!   ordinary command: it gets a new reading of the window first.
-//! - A turn with triggers is over when none of them stands any more. Its `done` or its next turn waits for that.
-//! - They belong to the task: whatever ends it or takes the controls away (a stop, a new request, the person's hands,
-//!   a locked screen, a question) clears them, at the end of the very step that heard of it (`go_on_watching`).
+//! The triggers of a planner's turn (`when`): steps done the moment a control shows what they wait for.
+//! The gate judges every step when the trigger is set (none may need a yes then) and again when it is done.
 
 use std::collections::VecDeque;
 
@@ -18,11 +8,12 @@ use super::*;
 use crate::atlas::resolver::normalize;
 use crate::atlas::trigger::{Looks, On, Seen, Step, Test, Trigger};
 
-/// How many may stand at once.
 const MAX_TRIGGERS: usize = 8;
-/// What a control shows, in a receipt.
+/// How often one with `each` comes at most.
+const MAX_TIMES: u32 = 50;
 const SHOWN_MAX: usize = 60;
 
+#[derive(Clone)]
 pub(super) struct Standing {
     trigger: Trigger,
     /// The screen that its elements belong to.
@@ -32,15 +23,15 @@ pub(super) struct Standing {
     /// An element of its steps is not on `snap`: they are found again when it is time.
     missing: bool,
     set_ms: u64,
-    /// What the control showed last.
     last: String,
+    times: u32,
+    /// It came, and is still true: what comes next is that it is not.
+    still: bool,
 }
 
-/// The triggers of the turn.
 pub(super) struct Watch {
     epoch: Epoch,
     standing: Vec<Standing>,
-    /// The steps of the one that came true, as far as they are not done yet.
     steps: VecDeque<Step>,
     /// The turn is written to its end: the next one begins when nothing stands any more.
     replan: bool,
@@ -52,7 +43,6 @@ impl Watch {
     }
 }
 
-/// Press the element `id` of `snap`.
 fn press(snap: &Snapshot, id: NodeId) -> ResolvedAction {
     ResolvedAction {
         action: Action::Press,
@@ -62,7 +52,7 @@ fn press(snap: &Snapshot, id: NodeId) -> ResolvedAction {
     }
 }
 
-/// What is called `name` on the screen. `Err`: more than one that could be pressed.
+/// `Err`: more than one of that name could be pressed.
 fn named(snap: &Snapshot, name: &str) -> Option<Result<NodeId, ()>> {
     let asked = normalize(name);
     let node = |id: NodeId| snap.nodes.get(id.0 as usize);
@@ -111,8 +101,7 @@ fn shown(seen: &Seen) -> String {
     text
 }
 
-/// The control of `anchor`. What it shows may be all that it is known by, and that changes: then it is the one of its
-/// kind in its place.
+/// What a control shows may be all it is known by, and that changes: then the one of its kind in its place.
 fn control(snap: &Snapshot, anchor: &Anchor) -> Option<NodeId> {
     const NEAR: f64 = 4.0;
     let in_place = |n: &&Node| {
@@ -128,7 +117,7 @@ fn control(snap: &Snapshot, anchor: &Anchor) -> Option<NodeId> {
 }
 
 impl Standing {
-    /// Its elements on the screen `snap`, where the control is `node`. `Err`: one of its steps has none there.
+    /// `Err`: one of its steps has no element on `snap`.
     fn moves_to(&mut self, snap: &Snapshot, node: Option<NodeId>) -> Result<(), &'static str> {
         self.snap = snap.clone();
         self.node = node;
@@ -148,7 +137,7 @@ impl Standing {
         Ok(())
     }
 
-    /// Whether it is true now, by a newer reading of the whole window. `answers`: the control itself still does.
+    /// `answers`: the control itself still does.
     fn is_true_in(&mut self, snap: &Snapshot, answers: bool) -> bool {
         let found = match &self.trigger.on {
             On::Control(anchor) => control(snap, anchor),
@@ -183,7 +172,6 @@ impl Standing {
 }
 
 impl Runtime {
-    /// A `when` line: judged on a screen of now, then it stands.
     pub(super) fn set_trigger(
         &mut self,
         trigger: Trigger,
@@ -203,6 +191,8 @@ impl Runtime {
             missing: false,
             set_ms: now,
             last: String::new(),
+            times: 0,
+            still: false,
             snap,
             trigger,
         };
@@ -227,7 +217,6 @@ impl Runtime {
         self.settle(fx);
     }
 
-    /// Whether it can be watched and every step of it may be done without asking: else the code and what helps.
     fn may_stand(&self, s: &mut Standing) -> Result<(), (&'static str, &'static str)> {
         if (self.watch.as_ref()).is_some_and(|w| w.standing.len() >= MAX_TRIGGERS) {
             return Err(("too_many_triggers", "at most 8 when lines stand at once"));
@@ -290,7 +279,7 @@ impl Runtime {
         }
     }
 
-    /// What is to be read for the triggers now. `None`: none stands, or something else is being done.
+    /// `None`: none stands, or something else is being done.
     pub fn looks(&self) -> Option<Looks> {
         let w = self.watch.as_ref().filter(|w| !w.standing.is_empty())?;
         let busy = !w.steps.is_empty() || self.turn.is_some() || self.inflight.is_some();
@@ -300,7 +289,7 @@ impl Runtime {
         let controls = (w.standing.iter())
             .map(|s| Some((s.snap.id, s.node?)))
             .collect();
-        // After a window came or went the screen of a trigger is an old one: a new one now leaves time for its step.
+        // After a window came or went the trigger's screen is old: reading now leaves time for its step.
         let lost = w.standing.iter().find(|s| {
             s.node.is_none()
                 || matches!(s.trigger.test, Test::Gone | Test::Appears)
@@ -312,12 +301,10 @@ impl Runtime {
         })
     }
 
-    /// Whether a trigger stands or its steps are being done.
     pub fn watches(&self) -> bool {
         self.watch.is_some()
     }
 
-    /// The controls were read: the first trigger that has come true is carried out, or one whose time is over ends.
     pub(super) fn on_looked(
         &mut self,
         controls: Vec<Option<Seen>>,
@@ -350,6 +337,11 @@ impl Runtime {
             let by_tree =
                 !by_control && (tree.as_ref()).is_some_and(|t| s.is_true_in(t, seen.is_some()));
             let in_time = now.saturating_sub(s.set_ms) <= s.trigger.within_ms;
+            if s.still {
+                let known = seen.is_some() || tree.is_some();
+                s.still = by_control || by_tree || !known;
+                continue;
+            }
             if (by_control || by_tree) && in_time {
                 came = Some((i, seen.filter(|_| by_control)));
                 break;
@@ -361,6 +353,16 @@ impl Runtime {
         let late = |s: &Standing| now.saturating_sub(s.set_ms) > s.trigger.within_ms;
         if let Some(i) = w.standing.iter().position(late) {
             let s = w.standing.remove(i);
+            self.latest_used = true;
+            if s.times > 0 {
+                crate::atlas::logfile::line("[atlas-watch] the time is over");
+                let note = format!(
+                    "{}: that came {} times, its time is over",
+                    clip(&s.trigger.what),
+                    s.times
+                );
+                return self.note(note);
+            }
             w.steps = s.trigger.otherwise.into();
             let then = if w.steps.is_empty() {
                 ""
@@ -374,7 +376,6 @@ impl Runtime {
                 s.last
             );
             crate::atlas::logfile::line("[atlas-watch] the time is over");
-            self.latest_used = true;
             self.planner_clean = false;
             self.note(note);
         }
@@ -385,6 +386,13 @@ impl Runtime {
             return;
         };
         let mut s = w.standing.remove(i);
+        (s.times, s.still) = (s.times + 1, true);
+        let (stay, over): (Vec<_>, Vec<_>) =
+            (w.standing.drain(..)).partition(|other| other.trigger.each);
+        w.standing = stay;
+        if s.trigger.each && s.times < MAX_TIMES {
+            w.standing.push(s.clone());
+        }
         w.steps = s.trigger.steps.into();
         // Time went by: what was read when it was set says nothing about the screen of now.
         self.latest_used = true;
@@ -398,6 +406,12 @@ impl Runtime {
             after % 1000 / 100,
             s.last
         ));
+        for other in over {
+            self.note(format!(
+                "{}: not needed any more",
+                clip(&other.trigger.what)
+            ));
+        }
         // The control as it is now: its name decides what pressing it means.
         if let (Some(seen), Some(n)) = (
             seen,
@@ -436,7 +450,12 @@ impl Runtime {
         }
     }
 
-    /// The turn is written to its end. `true`: what follows waits for the triggers.
+    pub(super) fn waits(&self) -> bool {
+        let written = |w: &Watch| w.replan || self.planner_done_pending;
+        (self.watch.as_ref()).is_some_and(|w| written(w) && !w.is_over() && w.steps.is_empty())
+    }
+
+    /// `true`: what follows the turn waits for the triggers.
     pub(super) fn replan_waits(&mut self) -> bool {
         match self.watch.as_mut() {
             Some(w) => {
@@ -447,7 +466,7 @@ impl Runtime {
         }
     }
 
-    /// At the end of every step of the runtime: the next step of a trigger, the end of all, or the next turn.
+    /// Called at the end of every step, so a stop or a new request clears the triggers at once.
     pub(super) fn go_on_watching(&mut self, now: u64, fx: &mut Vec<Effect>) {
         let Some(w) = self.watch.as_mut() else {
             return;
@@ -481,6 +500,13 @@ impl Runtime {
             };
             return self.begin(Work::Do { action, anchor }, now, fx);
         }
+        let shown = matches!(self.ui_state, UiState::Thinking | UiState::Acting);
+        if shown && self.waits() {
+            return self.emit_state(fx, UiState::Waiting);
+        }
+        let Some(w) = self.watch.as_mut() else {
+            return;
+        };
         if w.is_over() {
             let replan = w.replan;
             self.watch = None;

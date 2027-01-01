@@ -1,4 +1,4 @@
-// Every web page Atlas can open, in one list. They open in the person's browser; no window of Atlas loads a web page.
+// Every web page Atlas can open. They open in the person's browser: no window of Atlas loads a web page.
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 export const LINKS = {
@@ -23,7 +23,6 @@ export const LINKS = {
 
 export type LinkName = keyof typeof LINKS;
 
-/** Opens one of `LINKS` in the browser. False when the name is not on the list or macOS refuses. */
 export async function openLink(name: LinkName): Promise<boolean> {
   if (!Object.hasOwn(LINKS, name)) return false;
   try {

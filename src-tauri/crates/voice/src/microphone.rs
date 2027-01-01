@@ -13,11 +13,10 @@ use crate::resample::Resampler;
 pub enum Permission {
     Granted,
     Denied,
-    /// The person has not been asked yet.
     Undetermined,
 }
 
-/// Whether Atlas may use the microphone. Asks nobody and opens nothing.
+/// Asks nobody and opens nothing.
 pub fn permission() -> Permission {
     // SAFETY: a constant of the system, and a call that only reads.
     let status = unsafe {
@@ -42,11 +41,9 @@ pub fn request_permission(answer: impl Fn(Permission) + Send + 'static) {
     }
 }
 
-/// What an open microphone hands over.
 pub enum Sound {
     /// 16 kHz, one channel.
     Samples(Vec<f32>),
-    /// The device is gone; nothing more comes.
     Lost,
 }
 
@@ -56,7 +53,6 @@ pub enum Refusal {
     Device(String),
 }
 
-/// Where the sound comes from: the microphone, or a made-up one in the tests.
 pub trait Source {
     /// Opens it. It is open for as long as what comes back is kept. `hand_over` is called on a thread for sound and must
     /// not block.
@@ -116,7 +112,6 @@ impl Source for Microphone {
     }
 }
 
-/// The mean of the channels.
 fn one_channel(data: &[f32], channels: usize) -> Vec<f32> {
     data.chunks_exact(channels)
         .map(|frame| frame.iter().sum::<f32>() / channels as f32)

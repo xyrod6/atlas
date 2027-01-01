@@ -1,17 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import { atlasConfirmRespond, onAtlasConfirm, type AtlasConfirmEvent, type AtlasDecision } from "../../lib/atlasIpc";
 import { confirmHint, type HowToTalk } from "./atlasStatus";
-// The list of the Rust side (src-tauri/src/atlas/hidden.rs).
+// The Rust side's list (src-tauri/src/atlas/hidden.rs).
 import hidden from "../../../src-tauri/src/atlas/hidden_chars.json";
 
-// setTimeout stores its delay as a 32-bit int; a longer one fires at once. The effect re-arms after an early wake.
+// setTimeout stores its delay as a 32-bit int; a longer one fires at once.
 const MAX_TIMEOUT_MS = 2_147_483_647;
 
 // Characters that nobody sees or that reorder the words around them: left raw, they could hide a part of the question.
 const HIDDEN_CHARS = new RegExp(`[${hidden.ranges.map(([a, b]) => `\\u{${a}}-\\u{${b}}`).join("")}]`, "gu");
 
-/** Plain text with the hidden characters written as their code, in lower case: `\uXXXX`, or `\u{XXXXX}` for a longer one.
- *  A literal backslash text is left alone: the Rust side already escapes, so nothing is escaped twice. */
+/** A literal backslash is left alone: the Rust side already escapes, so nothing is escaped twice. */
 export function visible(text: string): string {
   return text.replace(HIDDEN_CHARS, (c) => {
     const code = c.codePointAt(0)!.toString(16);
@@ -19,12 +18,10 @@ export function visible(text: string): string {
   });
 }
 
-/** Return allows something only after this long without any key: the window comes to the front by itself, perhaps while the
- *  person types, and then the key was meant for something else. */
+/** Return allows only after this long without any key: the window comes to the front by itself, perhaps while the
+ *  person types. */
 const PAUSE_MS = 1000;
 
-/** What a question is about when that is a message, a command, an address or a path: the person decides about every part of
- *  it. */
 const NAMES: Record<string, RegExp> = {
   lexicon: /^(Send in "[^"]*": )(.+)$/s,
   command: /^([^:]+: )(.+)$/s,
@@ -32,7 +29,6 @@ const NAMES: Record<string, RegExp> = {
   outside_apps: /^(Open the program )(.+)$/s,
 };
 
-/** The question, whole, with what it is about set apart as code. */
 function Question({ reason, summary }: { reason: string; summary: string }) {
   const parts = NAMES[reason]?.exec(visible(summary));
   return (
@@ -50,11 +46,8 @@ function Question({ reason, summary }: { reason: string; summary: string }) {
   );
 }
 
-/** Atlas' question before a step that is hard to undo, in the main window: what it is about to do, and the answer. The
- *  person can also answer with a key or by voice (`confirmHint`; the bubble on the screen asks the same). One request at a time, oldest first.
- *  It goes when the backend closes it (answered, cancelled, expired) or at its own expiry, which never approves
- *  anything. It takes no focus and no key of its own, so nothing typed elsewhere can answer it by accident. Only a
- *  question that no other place shows whole (`in_window`) is answered by Return and Esc here. Atlas cannot press the buttons: its own windows are refused as targets. Everything shown is untrusted text (an app's own labels). */
+/** Takes no focus, and expiry never approves. Atlas cannot press the buttons: its own windows are refused as targets.
+ *  Everything shown is untrusted text (an app's own labels). */
 export default function ConfirmSheet({ voice = null }: { voice?: HowToTalk | null }) {
   const [queue, setQueue] = useState<AtlasConfirmEvent[]>([]);
   const [now, setNow] = useState(() => Date.now());
@@ -71,7 +64,6 @@ export default function ConfirmSheet({ voice = null }: { voice?: HowToTalk | nul
         remove(e.id);
         return;
       }
-      // Already expired on arrival: never shown (it could not be approved in time anyway).
       if (e.expires_at_ms <= Date.now()) return;
       setQueue((q) => (q.some((r) => r.id === e.id) ? q : [...q, e]));
     }).then((off) => {
@@ -84,8 +76,6 @@ export default function ConfirmSheet({ voice = null }: { voice?: HowToTalk | nul
     };
   }, [remove]);
 
-  // Dismiss locally at the earliest expiry. The backend sends its own `confirm_closed (expired)` later; an
-  // unknown id is ignored then.
   useEffect(() => {
     if (queue.length === 0) return;
     setNow(Date.now());

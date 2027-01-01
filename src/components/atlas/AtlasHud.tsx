@@ -19,9 +19,7 @@ import { atlasStatus, type AtlasActivity } from "./atlasStatus";
 import { usePulse } from "./usePulse";
 import "./atlas.css";
 
-// An error turns the dot red for this long, or until the next utterance starts.
 const ERROR_MS = 10_000;
-// Calm beat while waiting for speech or while Atlas thinks, quicker beat while the person is speaking.
 const PULSE_CALM_MS = 900;
 const PULSE_HEARING_MS = 350;
 /** The shape of each state, so that none of them is told by its colour alone. */
@@ -38,7 +36,7 @@ const GLYPH: Record<AtlasActivity, Glyph> = {
   error: "alert",
 };
 
-/** Subscribe while mounted; a subscription that resolves after cleanup is unsubscribed at once. */
+/** A subscription that resolves after cleanup is unsubscribed at once. */
 function useSubscriptions(subscribe: () => Promise<(() => void) | null>[]) {
   const make = useRef(subscribe);
   make.current = subscribe;
@@ -58,17 +56,8 @@ function useSubscriptions(subscribe: () => Promise<(() => void) | null>[]) {
   }, []);
 }
 
-/** The floating HUD, rendered by the always-on-top overlay window: a tiny mic and the switch of Atlas (cursor-first UI:
- *  what Atlas says, hears and asks is drawn in a speech bubble at its cursor by the scene windows, see AtlasScene).
- *  Its shape and colour are its state (`data-activity`, worked out by `atlasStatus`): listening (the microphone is open),
- *  hearing (speech started), waiting (for a yes or no), thinking, acting, paused, stopped, ready (the microphone is
- *  closed), blocked, or error (a failure was reported). While the microphone is open and the shape is not a mic itself, a
- *  small mic in its corner says so. It has no text and no tooltip; its aria-label says the same for screen readers. Switched
- *  off by the person, it stays, dimmed, with "Off" in place of the mic, so that it can be switched on again here. The
- *  window is told what to be (`atlasHudSetMode`): passive
- *  (click-through) for as long as Atlas runs or is switched off, so the person always sees whether it hears them, hidden
- *  when Atlas cannot run; it is never interactive, a confirmation is answered by voice. The mouse is caught only over the
- *  pill: on the switch to click it, on the rest to drag it (a press) or put it back (a double click). */
+/** The mic and the switch of Atlas. It has no text: its shape and colour are its state. It stays while Atlas is off,
+ *  so that it can be switched on again here. */
 export default function AtlasHud({ macos }: { macos?: string }) {
   const [uiState, setUiState] = useState("idle");
   const [reason, setReason] = useState<string | null>(null);
@@ -76,9 +65,8 @@ export default function AtlasHud({ macos }: { macos?: string }) {
   const newer = useRef(false);
   // null until the first status or state event answers.
   const [voice, setVoice] = useState<AtlasVoice | null>(null);
-  // The backend tells every opening and closing of the microphone at once.
   const [mic, setMic] = useState(false);
-  // The text of the last failure Atlas reported (a say of kind error): the dot is red while it stands.
+  // The last failure Atlas reported: the dot is red while it stands.
   const [error, setError] = useState<string | null>(null);
   const [target, setTarget] = useState<string | null>(null);
   const [availability, setAvailability] = useState<AtlasAvailability | null>(null);
@@ -104,7 +92,6 @@ export default function AtlasHud({ macos }: { macos?: string }) {
       setReason(e.reason);
       setVoice(e.voice);
       if (e.target_app !== undefined) setTarget(e.target_app);
-      // A new utterance starts, or a command is being worked on: the failure before it is over.
       if (e.state === "listening" || e.state === "thinking" || e.state === "acting") setError(null);
       setAvailability("running");
     }),
@@ -113,7 +100,6 @@ export default function AtlasHud({ macos }: { macos?: string }) {
       if (e.kind === "error") setError(e.text);
     }),
     onAtlasLayout((e) => {
-      // Atlas was turned off: the next run starts with nothing of this one.
       if (!e.reset) return;
       newer.current = false;
       setUiState("idle");
@@ -140,7 +126,6 @@ export default function AtlasHud({ macos }: { macos?: string }) {
     setReason(st.reason);
   };
 
-  // An error is shown for a while, not for good (a new say of kind error restarts the time).
   useEffect(() => {
     if (error === null) return;
     const t = setTimeout(() => setError(null), ERROR_MS);
@@ -150,9 +135,9 @@ export default function AtlasHud({ macos }: { macos?: string }) {
   const { activity, label } = atlasStatus({ state: running ? uiState : "idle", reason, voice, mic, target, error, macos });
   // An open microphone is never hidden behind what else Atlas does.
   const live = mic && activity !== "listening" && activity !== "hearing";
-  const beating = activity === "hearing" || activity === "thinking" || activity === "listening";
+  // Waiting for a moment on the screen can take long: no beat then.
+  const beating = activity === "hearing" || (activity === "thinking" && uiState !== "waiting") || activity === "listening";
   const pulse = usePulse(running && beating, activity === "hearing" ? PULSE_HEARING_MS : PULSE_CALM_MS);
-  // Always shown while Atlas runs, and while it is off.
   const visible = running || off;
   // Never interactive: a confirmation is answered by voice, so the window never takes the mouse or the keyboard.
   const mode: AtlasHudMode = !visible ? "hidden" : "passive";
@@ -171,8 +156,7 @@ export default function AtlasHud({ macos }: { macos?: string }) {
     [],
   );
 
-  // Tell the backend where the pill is inside the box: it puts the pill, not the box, where the person parked it,
-  // and takes the mouse only over the pill. Reported when the pill shows and whenever it changes size.
+  // The backend places the pill, not the box, where the person parked it, and takes the mouse only over the pill.
   const pillRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = pillRef.current;
@@ -188,9 +172,7 @@ export default function AtlasHud({ macos }: { macos?: string }) {
     return () => ro.disconnect();
   }, [visible]);
 
-  // The whole pill but the switch is a grip. A plain left press hands the window to the window server to drag (the backend checks
-  // that a left press on the HUD is what is going on); the second press of a double click is left alone so the
-  // double click can reset the place.
+  // The second press of a double click is left alone, so that the double click can reset the place.
   const onGripDown = (e: MouseEvent) => {
     if (!visible || e.button !== 0 || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.detail >= 2) return;
     void atlasHudDrag();

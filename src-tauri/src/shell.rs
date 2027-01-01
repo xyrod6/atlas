@@ -29,7 +29,7 @@ use crate::voice::{self, Away, Microphone, Told, Voice};
 pub const MAIN: &str = "main";
 const SPEECH_FOLDER: &str = "speech-model";
 
-/// Shows the window with the setup, home and settings. While it is there Atlas has an icon in the Dock.
+/// While the window is there Atlas has an icon in the Dock.
 pub fn show_main(app: &AppHandle) {
     let _ = app.set_activation_policy(ActivationPolicy::Regular);
     let window = match app.get_webview_window(MAIN) {
@@ -61,7 +61,6 @@ fn is_own_page(url: &tauri::Url) -> bool {
     url.scheme() == "tauri" || dev
 }
 
-/// The window is closed: it is only hidden, and Atlas goes on in the menu bar.
 fn hide_main(window: &tauri::Window) {
     let _ = window.hide();
     let app = window.app_handle();
@@ -71,7 +70,6 @@ fn hide_main(window: &tauri::Window) {
     let _ = app.state::<Arc<Voice>>().test(false);
 }
 
-/// The entry of the menu bar that switches Atlas off and on, and the icon that shows which it is.
 struct MenuBar {
     icon: TrayIcon,
     switch: MenuItem<tauri::Wry>,
@@ -81,7 +79,6 @@ struct MenuBar {
 
 const ICON: Image<'static> = tauri::include_image!("icons/menu-bar.png");
 
-/// What the menu bar says while Atlas is on, or off: the entry and the tooltip.
 fn menu_words(on: bool) -> (&'static str, &'static str) {
     if on {
         ("Turn Atlas off", "Atlas")
@@ -90,7 +87,6 @@ fn menu_words(on: bool) -> (&'static str, &'static str) {
     }
 }
 
-/// The icon while Atlas is off: faint, and struck through.
 fn icon_off(on: &Image) -> Image<'static> {
     let (w, h) = (on.width() as i32, on.height() as i32);
     let mut pixels = on.rgba().to_vec();
@@ -124,7 +120,6 @@ impl MenuBar {
     }
 }
 
-/// The menu bar follows whether Atlas runs, whoever switched it and however it ended.
 fn menu_follows(app: &AppHandle) {
     let to = app.clone();
     let _ = app.run_on_main_thread(move || {
@@ -134,8 +129,7 @@ fn menu_follows(app: &AppHandle) {
     });
 }
 
-/// Switches Atlas on or off, for whoever asks. Not on the main thread: it waits for others that may need it. What
-/// keeps Atlas from starting is for its window to say.
+/// Not on the main thread: it waits for others that may need it. What keeps Atlas from starting is for its window to say.
 pub fn switch(app: &AppHandle, on: bool, by: By) -> AtlasStatus {
     let (handle, overlays) = (app.state::<AtlasHandle>(), app.state::<Overlays>());
     let status = commands::set_enabled_synced(&handle, &*overlays.0, on, by);
@@ -148,7 +142,6 @@ pub fn switch(app: &AppHandle, on: bool, by: By) -> AtlasStatus {
     status
 }
 
-/// The entry of the menu bar was chosen.
 fn switch_from_the_menu(app: &AppHandle) {
     let on = !*(app.state::<MenuBar>().on.lock()).unwrap_or_else(|e| e.into_inner());
     if on && !app::onboarding_done(&app.state::<app::DataDir>().0) {
@@ -161,7 +154,6 @@ fn switch_from_the_menu(app: &AppHandle) {
 
 fn menu_bar(app: &AppHandle) -> tauri::Result<()> {
     let item = |id: &str, text: &str| MenuItemBuilder::with_id(id, text).build(app);
-    // Nothing runs yet.
     let (entry, tip) = menu_words(false);
     let switch = item("switch", entry)?;
     let menu = MenuBuilder::new(app)
@@ -191,7 +183,7 @@ fn menu_bar(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Gives `new` to macOS in the place of `old`. When `new` is refused, `old` stays.
+/// When `new` is refused, `old` stays.
 pub fn register(
     app: &AppHandle,
     old: Option<&Shortcut>,
@@ -209,7 +201,6 @@ pub fn register(
     Ok(())
 }
 
-/// What the voice has to say goes to the windows.
 fn tell_windows(app: &AppHandle, emitter: &TauriEmitter, overlay: &WhenReady, told: Told) {
     match told {
         Told::Status(s) => {
@@ -243,7 +234,7 @@ fn tell_windows(app: &AppHandle, emitter: &TauriEmitter, overlay: &WhenReady, to
     }
 }
 
-/// Why nobody takes a request while the engine does not run. `said` is the voice's own reason.
+/// `said` is the voice's own reason.
 fn why_not(said: String, set_up: bool, status: &AtlasStatus) -> String {
     if said != voice::NOT_RUNNING {
         return said;
@@ -261,7 +252,6 @@ fn why_not(said: String, set_up: bool, status: &AtlasStatus) -> String {
     }
 }
 
-/// The speech model of `atlas-voice`, by its fingerprints.
 fn speech_model(dir: &Path) -> Result<Installer, String> {
     use atlas_voice::model::{FILES, REPO, REVISION};
     let files = FILES.iter().map(|f| (f.name, f.size, f.sha256));
@@ -316,9 +306,9 @@ pub fn set_up(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }));
 
     let fast = Installer::small_model(model_process::folder(&dir));
-    let to = app.clone();
+    let (to, data) = (app.clone(), dir.clone());
     fast.on_change(Arc::new(move |s| {
-        let _ = to.emit("atlas://model", s);
+        let _ = to.emit("atlas://model", app::FastModel::new(&data, s.clone()));
     }));
 
     let handle = AtlasHandle::new(HandleConfig {
@@ -354,7 +344,6 @@ pub fn set_up(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// The plugin that hears the shortcut, also while another app is in front.
 pub fn shortcut_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri_plugin_global_shortcut::Builder::new()
         .with_handler(|app, _, event| {
@@ -419,9 +408,7 @@ fn close_when_the_mac_sleeps(voice: &Arc<Voice>) {
     }
 }
 
-/// Looks every second whether the microphone should be open by itself (`Voice::keep_listening`), and ends what Atlas is
-/// doing when the screen gets locked: it must not go on after the next person has unlocked it. Also whether the windows
-/// over the other apps may be there (`WhenReady`).
+/// Also ends what Atlas is doing when the screen gets locked: it must not go on after the next person has unlocked it.
 fn keep_listening(
     app: &AppHandle,
     voice: &Arc<Voice>,
@@ -444,9 +431,9 @@ fn keep_listening(
                     ran = runs;
                     menu_follows(&app);
                 }
-                if locked && !was {
+                if locked != was {
                     if let Some(atlas) = app.try_state::<AtlasHandle>() {
-                        atlas.stop();
+                        atlas.locked(locked);
                     }
                 }
                 was = locked;
@@ -472,7 +459,6 @@ fn shut_down(app: &AppHandle) {
 
 pub fn on_run_event(app: &AppHandle, event: tauri::RunEvent) {
     match event {
-        // Opened again while it runs.
         tauri::RunEvent::Reopen { .. } => show_main(app),
         tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit => shut_down(app),
         _ => {}

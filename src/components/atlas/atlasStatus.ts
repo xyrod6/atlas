@@ -1,16 +1,13 @@
-// What Atlas is doing, in one place: the mic (AtlasHud) and the speech bubble (AtlasScene) both read it from here, so
-// that the two never disagree. Pure: no DOM, no IPC.
+// Read by both the mic and the speech bubble, so that the two never disagree.
 
 import type { VoiceStatus } from "../../lib/appIpc";
 import type { AtlasReceiptEvent, AtlasVoice } from "../../lib/atlasIpc";
 import { accessName } from "../../lib/macos";
 import { spokenShortcut } from "../../lib/shortcut";
 
-/** How the person talks to Atlas now. */
 export type HowToTalk = Pick<VoiceStatus, "mode" | "shortcut">;
 
-/** How to answer a question. A spoken yes counts only while the keys are held: with the microphone left on, a voice from
- *  a loudspeaker could say it. A spoken no always counts, and so do the keys. null: not known. */
+/** A spoken yes counts only while the keys are held: with the microphone left on, a loudspeaker could say it. */
 export function confirmHint(talk: HowToTalk | null): string {
   switch (talk?.mode) {
     case "hold":
@@ -23,11 +20,9 @@ export function confirmHint(talk: HowToTalk | null): string {
   }
 }
 
-/** In the bubble, the same for a question whose text is too long for it: no voice and no key outside of the window allow
- *  that one. */
+/** No voice and no key outside the window allow a question that is too long for the bubble. */
 export const READ_IN_WINDOW = "Read all of it in the Atlas window, and allow it there.";
 
-/** What the mic shows. Every one has a shape of its own (AtlasGlyph), not only a colour. */
 export type AtlasActivity =
   | "stopped"
   | "blocked"
@@ -40,8 +35,7 @@ export type AtlasActivity =
   | "listening"
   | "ready";
 
-/** The notice of a state in which Atlas does not work, for as long as the state lasts; null for any other state. The
- *  backend's keyboard-blind pause (Secure Event Input) is not a takeover and must not read like one. `macos`: its version, which decides what it calls the permission. */
+/** The backend's pause for Secure Event Input is not a takeover and must not read like one. */
 export function standingNotice(state: string, reason: string | null, macos = ""): string | null {
   if (state === "paused") {
     const why = reason && /secure input/i.test(reason) ? "password field active" : "you're typing or moving";
@@ -57,11 +51,8 @@ export interface StatusIn {
   reason: string | null;
   /** Whether Atlas could hear the person (`connected`), not whether it listens. null: not known yet. */
   voice: AtlasVoice | null;
-  /** The microphone is open right now. */
   mic: boolean;
-  /** The app Atlas would act on. */
   target: string | null;
-  /** The last failure, while it stands. */
   error: string | null;
   macos?: string;
 }
@@ -75,6 +66,7 @@ export function atlasStatus({ state, reason, voice, mic, target, error, macos }:
   if (state === "listening" && (voice === null || voice === "connected")) return { activity: "hearing", label: "Hearing you" };
   if (state === "confirming") return { activity: "waiting", label: "Waiting for your yes or no" };
   if (state === "thinking") return { activity: "thinking", label: "Thinking…" };
+  if (state === "waiting") return { activity: "thinking", label: "Waiting for the right moment" };
   if (state === "acting") return { activity: "acting", label: "Working…" };
   if (mic) return { activity: "listening", label: target ? `Listening… \u2192 ${target}` : "Listening…" };
   return { activity: "ready", label: "Ready" };
@@ -98,7 +90,7 @@ const FAILED: Record<string, string> = {
   spotlight_lost_focus: "Spotlight closed too early, so I couldn't do it.",
 };
 
-/** How a task ended that said nothing itself, from its last receipt (null: it ended before anything was done). */
+/** For a task that said nothing itself; null: it ended before anything was done. */
 export function outcomeOf(receipt: AtlasReceiptEvent | null): Outcome {
   if (!receipt || receipt.reason === "interrupted" || receipt.reason === "refused_stale_epoch" || receipt.reason === "refused_user_active") {
     return { kind: "stopped", text: "Stopped." };

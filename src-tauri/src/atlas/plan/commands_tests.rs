@@ -1,6 +1,4 @@
-//! Spec of the questions with commands and keys (`commands`), of the menu bar's reader (`menu`) and of the steps a
-//! model that knows them may take (`steps`). The recorded questions were written by the script that wrote the training questions from
-//! recordings on its virtual Mac.
+//! The recorded questions were written by the script that wrote the training questions.
 
 use crate::atlas::plan::backend::PlannerChoice;
 use crate::atlas::plan::model_process::Engine;
@@ -35,8 +33,6 @@ use crate::atlas::runtime::{Input, PlannerModel, PlannerPort, PlannerRequest, Tu
 use crate::atlas::safety::{classify, AppPolicy, AppPolicyView, Risk};
 use crate::atlas::trace::Trace;
 use crate::atlas::usage::Limits;
-
-// ---- the recorded questions ---------------------------------------------------------------------
 
 /// Role, name, value, marks (s: selected, f: focused) and frame; what is missing at the end is not there.
 #[derive(Deserialize)]
@@ -98,7 +94,6 @@ impl Case {
         self.controls.iter().enumerate().map(node).collect()
     }
 
-    /// What `f` makes of the case's controls, lines for the keyboard and question.
     fn with<T>(&self, f: impl FnOnce(&[Shown], &[Command], String) -> T) -> T {
         let raw = self.nodes();
         let nodes = with_values_on_one_line(&raw);
@@ -138,7 +133,6 @@ fn the_question_with_commands_is_the_one_the_model_was_trained_on() {
     }
 }
 
-/// Every step of the recordings, told again from the letter that was answered.
 #[test]
 fn a_step_with_commands_is_asked_and_told_as_in_the_training() {
     const IDS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmopqrstuvwxyz";
@@ -181,8 +175,6 @@ fn return_after_the_text_of_a_search_is_told_as_atlas_told_it() {
     assert_eq!(told("find x", &[]), r#"used "Return" (return)"#);
 }
 
-// ---- the menu bar -------------------------------------------------------------------------------
-
 /// A menu bar; an element is the path of its places ("2": the third entry of the bar, "2.": its menu, "2.0").
 #[derive(Default)]
 struct Bar {
@@ -212,7 +204,6 @@ impl Bar {
         all.iter().map(|(p, _)| p).filter(inside).cloned().collect()
     }
 
-    /// The last entry of `menu` when it is called `title`, else a new one.
     fn place(
         all: &mut Vec<(String, Command)>,
         menu: &str,
@@ -247,7 +238,6 @@ impl Bar {
         (c.1.name, c.1.enabled) = (to.to_string(), enabled);
     }
 
-    /// What was asked since the last time.
     fn asked(&self) -> usize {
         self.asked.take()
     }
@@ -353,7 +343,6 @@ fn the_menu_bar_is_read_once_and_then_only_what_changes() {
     let again = bar.asked();
     assert!(again == 7 && again < whole, "{again} {whole}");
 
-    // Another app, or a new task: nothing is taken as known.
     menus.commands(8, false).unwrap();
     assert_eq!(bar.asked(), whole);
     menus.commands(8, true).unwrap();
@@ -374,7 +363,6 @@ fn a_menu_with_other_entries_is_read_anew_and_one_that_does_not_answer_is_none()
     assert_eq!(told(&menus.commands(7, false).unwrap()), now);
 }
 
-/// What `not_in_menu` says of `path` in `bar`.
 fn missing(bar: &Bar, path: &[&str]) -> Option<Vec<String>> {
     let path: Vec<String> = path.iter().map(|t| t.to_string()).collect();
     not_in_menu(&bar, 7, &path)
@@ -473,8 +461,6 @@ fn plain_key(key: &str) -> KeyCombo {
     }
 }
 
-// ---- the steps ----------------------------------------------------------------------------------
-
 pub(super) const READY: &str = r#"{"ready": true, "steps": 0.95, "commands": true}"#;
 pub(super) const DONE: &str = r#""pick": "done", "p": 0.99"#;
 
@@ -494,7 +480,6 @@ thread_local! {
     pub(super) static SELECTION: RefCell<Option<SelectionReader>> = RefCell::default();
 }
 
-/// `play` with a planner that sees pictures of the screen.
 fn play_seeing(
     ready: &str,
     answers: &[String],
@@ -552,7 +537,6 @@ pub(super) fn at(index: u32) -> TurnInfo {
     }
 }
 
-/// A screen of buttons, and a text that tells it from the others.
 pub(super) fn screen(buttons: &[&str], text: &str) -> Snapshot {
     let mut all = vec![("AXStaticText", text)];
     all.extend(buttons.iter().map(|b| ("AXButton", *b)));
@@ -638,7 +622,6 @@ fn a_shortcut_goes_by_the_same_rule_as_a_button_of_that_name() {
     assert_eq!((did, planned.as_str()), (key("cmd+c"), ""));
 }
 
-/// Commands that a word of the request brings: one by the rule for buttons, one only by the rule that asks the user.
 #[test]
 fn a_command_that_the_user_would_be_asked_about_is_not_pressed() {
     for (msg, name) in [
@@ -726,7 +709,6 @@ fn return_is_the_planners_where_it_sends_a_message() {
     }
 }
 
-/// Atlas's own Return after the text of a search goes by the same apps; on a web page it stays.
 #[test]
 fn a_search_is_not_sent_in_an_app_for_messages() {
     for (bundle, sent) in [
@@ -783,7 +765,7 @@ fn the_model_is_believed_that_it_is_done_after_a_step() {
     assert_eq!(r.planned().lines().count(), 1, "nothing was done");
 }
 
-/// What a program can see for itself. "45" was on the screen before the first step, which says nothing.
+/// "45" was on the screen before the first step, which says nothing.
 #[test]
 fn a_number_or_a_quoted_text_that_was_never_there_is_not_done() {
     for (msg, then, done) in [
@@ -810,7 +792,6 @@ fn a_number_or_a_quoted_text_that_was_never_there_is_not_done() {
     assert_eq!(r.planned(), "");
 }
 
-/// Of the filter for one easy click only what the single steps do not see to is left.
 #[test]
 fn a_request_for_several_steps_reaches_a_model_that_knows_commands() {
     for msg in [
@@ -895,7 +876,6 @@ fn a_word_that_never_misled_the_model_does_not_keep_a_request_from_it() {
     }
 }
 
-/// On the same screens it was sure of a wrong step for these, or would type words that are no text.
 #[test]
 fn a_word_that_misled_the_model_keeps_a_request_from_it() {
     for (why, msg) in [
@@ -961,7 +941,6 @@ fn a_name_that_is_given_does_not_make_every_button_a_deed() {
     );
 }
 
-/// A dialog with these buttons over a list with a selected row.
 fn dialog(buttons: &[&str], role: &str) -> Snapshot {
     let mut s = screen(buttons, "Are you sure?");
     for n in &mut s.nodes[2..] {
@@ -1102,7 +1081,6 @@ fn without_an_answer_of_the_menu_bar_it_is_the_planners_turn() {
     assert_eq!((asked(&r).as_str(), r.planned().lines().count()), ("", 1));
 }
 
-/// "press Save" is one click: there was a question of its own for it, which such a model does as well without.
 #[test]
 fn a_single_click_is_asked_as_a_step_at_once() {
     let old = r#"{"ready": true, "steps": 0.95}"#;
@@ -1121,7 +1099,6 @@ fn a_single_click_is_asked_as_a_step_at_once() {
     }
 }
 
-/// Words for what a text may be about are names here: nothing is typed.
 #[test]
 fn a_single_click_is_not_left_to_the_planner_for_its_name() {
     for (msg, name) in [("click Reply", "Reply"), ("open News", "News")] {
@@ -1208,9 +1185,6 @@ fn an_open_menu_offers_its_entries_and_escape_and_the_menu_bar_is_not_read() {
     assert_eq!(reads.get(), 0);
 }
 
-// ---- after a step of the planner ------------------------------------------------------------------
-
-/// `play` with a planner that writes `says[i]` in its i-th turn.
 fn led(says: &[&str], answers: &[String], menu: Vec<Command>) -> Rig {
     led_seeing(says, answers, menu, None)
 }
@@ -1224,7 +1198,6 @@ fn led_seeing(
     led_as(READY, says, answers, menu, capturer)
 }
 
-/// The same for a model that says `ready`.
 pub(super) fn led_as(
     ready: &str,
     says: &[&str],
@@ -1254,8 +1227,6 @@ pub(super) fn led_as(
     r
 }
 
-/// What the hand was asked, what it leaned to, and what the planner then took (of a handover only the
-/// reason was in the log).
 #[test]
 fn a_trace_has_the_question_the_leanings_and_what_the_planner_took() {
     let out = tempfile::tempdir().unwrap();
@@ -1318,7 +1289,6 @@ fn a_trace_has_the_question_the_leanings_and_what_the_planner_took() {
     assert_eq!(planner["did"], json(want));
 }
 
-/// Of two questions about one step (`steps::ASK_TWICE`) the trace has the first one, whose letters it lists.
 #[test]
 fn a_trace_of_a_step_that_was_asked_for_twice_has_the_first_question() {
     let out = tempfile::tempdir().unwrap();
@@ -1345,8 +1315,6 @@ fn a_trace_of_a_step_that_was_asked_for_twice_has_the_first_question() {
     );
 }
 
-/// The model was still thinking when the turn was cancelled: its question is not the one of the next turn, which has
-/// other letters.
 #[test]
 fn a_trace_has_no_question_of_a_turn_that_was_cancelled() {
     let out = tempfile::tempdir().unwrap();
@@ -1377,12 +1345,10 @@ fn a_trace_has_no_question_of_a_turn_that_was_cancelled() {
     assert!(question.contains("A AXButton \"Bold\""), "{question}");
 }
 
-/// The model is not sure.
 pub(super) fn unsure() -> String {
     r#""pick": 0, "p": 0.4"#.to_string()
 }
 
-/// The "done so far" of every question.
 pub(super) fn so_far(r: &Rig) -> Vec<String> {
     let after = |l: &str| {
         Some(
@@ -1434,7 +1400,6 @@ fn done_after_a_step_of_the_planner_is_the_planners_to_say() {
     assert_eq!(r.planned().lines().count(), 3);
 }
 
-/// It would answer the same.
 #[test]
 fn on_the_screen_it_has_seen_the_model_is_not_asked_again() {
     let mut r = led(
@@ -1522,7 +1487,6 @@ fn a_planner_that_is_asked_whether_it_is_done_is_not_forestalled() {
     assert_eq!(asked(&r).lines().count(), 1);
 }
 
-/// The planner's commands in the words of the training.
 #[test]
 fn the_planners_steps_are_told_as_in_the_training() {
     let field = |s: &mut Snapshot| {
@@ -1585,8 +1549,6 @@ fn the_planners_steps_are_told_as_in_the_training() {
     }
 }
 
-/// The planner may click a text in a row or the row itself, where the model has one letter for both, and a thing
-/// that takes no press.
 #[test]
 fn a_click_of_the_planner_beside_the_controls_is_told_too() {
     let list = |text: &str| {
@@ -1674,9 +1636,6 @@ fn a_click_on_a_point_is_a_click_on_the_control_there() {
     assert_eq!(under(&s, 5.0, 50.0), None);
 }
 
-// ---- Seen live in 63 tasks: the thread was lost or the end left to the planner -------
-
-/// Which commands went out is known: those are told, one that did not need not have words, and nothing is lost.
 #[test]
 fn of_a_turn_that_stopped_only_what_went_out_is_told() {
     let (crop, save) = ("clicked AXButton \"Crop\"", "clicked AXButton \"Save\"");
@@ -1789,12 +1748,10 @@ fn a_click_on_what_was_not_read_is_told_once_the_next_screen_shows_what_it_was()
     assert!(told_by(&[click(45.0), write()], &field(false)).is_empty());
 }
 
-/// What is at that point of the next screen was there before, and nothing else came of the click.
 #[test]
 fn a_click_is_not_told_by_a_screen_that_something_else_led_to() {
     let mut long = screen(&["x"], "1");
     (long.complete, long.cut) = (false, true);
-    // A page, and a field beside it.
     let mut now = screen(&["Page", "Filter"], "2");
     (now.nodes[2].role, now.nodes[2].frame) = ("AXRadioButton".to_string(), Some(FRAME));
     now.nodes[2].value = Some("1".to_string());
@@ -1836,7 +1793,6 @@ fn a_click_is_not_told_by_a_screen_that_something_else_led_to() {
     // Everything was read, and nothing was there.
     let whole = screen(&["x"], "1");
     assert!(told_after(&whole, &[click(45.0)], &now).is_empty());
-    // Another app came to the front.
     now.app.pid += 1;
     assert!(told_after(&long, &[click(45.0)], &now).is_empty());
 }
@@ -1878,7 +1834,6 @@ fn in_an_app_for_messages_every_key_counts() {
     assert_eq!(so_far(&r), ["nothing"]);
 }
 
-/// The planner's click was not seen to work, the one that waited for the next screen was.
 #[test]
 fn a_click_that_worked_does_not_make_up_for_the_one_before_it() {
     let sure = r#""pick": "done", "p": 1.0"#.to_string();
@@ -1899,7 +1854,6 @@ fn a_click_that_worked_does_not_make_up_for_the_one_before_it() {
     }
 }
 
-/// Such a text goes to the next text box (`vet`), or nowhere.
 #[test]
 fn a_text_is_told_only_as_typed_into_a_field() {
     let mut now = screen(&["Save", "Name"], "1");
@@ -1949,7 +1903,6 @@ fn a_click_on_pixels_is_looked_for_at_that_point_of_the_next_screen() {
     assert_eq!(so_far(&r), ["clicked AXRadioButton \"Page\""]);
 }
 
-/// A shortcut opened a field: the one that has the cursor and holds just that text.
 #[test]
 fn a_text_typed_into_an_unknown_field_is_told_once_that_field_is_seen() {
     let find = || Cmd::Key(combo("cmd+f").unwrap());
@@ -2131,7 +2084,6 @@ fn a_part_of_the_task_that_nothing_has_a_word_of_is_not_done() {
     }
 }
 
-/// The page that was searched has the text in its title.
 #[test]
 fn a_typed_text_that_the_title_repeats_does_not_cover_a_later_part() {
     let msg = "search for tomato soup and open the tomato soup one";
@@ -2147,13 +2099,11 @@ fn a_typed_text_that_the_title_repeats_does_not_cover_a_later_part() {
     let (mut r, _) = play(READY, &answers, Some(Vec::new()));
     assert_eq!(did(&r.go(msg, at(0), page("Ladle", ""))).len(), 1);
     let found = page("tomato soup - Ladle", "tomato soup");
-    // The search is sent first.
     assert_eq!(did(&r.go(msg, at(1), found.clone())).len(), 1);
     r.go(msg, at(2), found);
     assert_eq!(r.planned().lines().count(), 1, "{}", asked(&r));
 }
 
-/// Two say so then: the planner made the last step, and the model that saw what came of it is all but certain.
 #[test]
 fn the_model_ends_a_task_after_a_step_of_the_planner_when_it_is_all_but_certain() {
     assert!(ends(TWO, "click @2", 0.997, at(1)));
@@ -2183,7 +2133,6 @@ fn the_model_ends_a_task_after_a_step_of_the_planner_when_it_is_all_but_certain(
     assert!(!ends("search for plans", "type @1 \"plans\"", 0.997, at(1)));
 }
 
-/// What the planner wanted next did not run, or its click was not seen to work: the model knows of neither.
 #[test]
 fn what_became_of_the_planners_turn_is_not_forgotten_with_the_next_look() {
     let sure = r#""pick": "done", "p": 1.0"#.to_string();
@@ -2292,7 +2241,6 @@ fn after_a_step_of_its_own_behind_the_planners_the_end_is_the_planners_to_say() 
     assert_eq!(r.planned().lines().count(), 3);
 }
 
-/// The planner began on a screen that the model was not asked about: what the request names is still looked for.
 #[test]
 fn a_number_is_missed_also_when_the_planner_had_the_first_turn() {
     let sure = r#""pick": "done", "p": 1.0"#.to_string();
@@ -2305,7 +2253,6 @@ fn a_number_is_missed_also_when_the_planner_had_the_first_turn() {
     assert_eq!(r.planned().lines().count(), 2);
 }
 
-/// A page of so many controls that the letters run out: one that was not read could be named by the request.
 #[test]
 fn on_a_long_page_that_was_cut_off_the_model_may_not_say_that_it_is_done() {
     let names: Vec<String> = (0..60).map(|i| format!("Link {i}")).collect();
@@ -2338,8 +2285,6 @@ fn on_a_long_page_that_was_cut_off_the_model_may_not_say_that_it_is_done() {
     r.go(TWO, at(1), page(60));
     assert_eq!(asked(&r).lines().count(), 1);
 }
-
-// ---- found by reading ----------------------------------------------------------------------------
 
 /// What was left out may be the Delete button that Return presses, or a second control of the same name.
 #[test]
@@ -2398,7 +2343,6 @@ fn a_text_that_is_only_described_is_the_planners() {
     }
 }
 
-/// "Done" is no answer.
 #[test]
 fn a_request_for_an_answer_in_words_is_the_planners() {
     for msg in [
@@ -2523,8 +2467,6 @@ fn two_controls_that_look_the_same_to_the_model_are_the_planners() {
     assert_eq!(asked(&r).lines().count(), 1);
 }
 
-// ---- a point with a name (`resolver::AtPoint`) is told by it
-
 fn spot(role: &str, name: &str, by: By) -> AtPoint {
     AtPoint {
         role: role.into(),
@@ -2600,7 +2542,6 @@ fn a_click_on_a_named_point_is_told_by_the_name() {
     assert!(told_with(&s, &[click(45.0)], grid()).is_empty());
 }
 
-/// As when the planner names the row: with all that the question shows of it.
 #[test]
 fn a_click_on_the_empty_end_of_a_row_is_a_click_on_the_row() {
     let mut s = screen(&["Crop"], "1");
@@ -2627,7 +2568,6 @@ fn a_click_on_the_empty_end_of_a_row_is_a_click_on_the_row() {
     }
 }
 
-/// The text goes where the click went, which the next screen shows.
 #[test]
 fn a_text_after_a_click_on_a_named_field_is_told_too() {
     let mut now = screen(&["Filter"], "2");
@@ -2662,7 +2602,6 @@ impl Capturer for Seen {
     }
 }
 
-/// The screenshot that was not taken is no step: the name still goes to its click.
 #[test]
 fn the_model_goes_on_after_the_planners_click_on_a_named_point() {
     for says in ["click 80 30", "screenshot\nclick @1\nclick 80 30"] {
@@ -2680,8 +2619,6 @@ fn the_model_goes_on_after_the_planners_click_on_a_named_point() {
         );
     }
 }
-
-// ---- files as icons ------------------------------------------------------------------------------
 
 /// A window with a picture for each name: a thing with a menu of its own, and nothing to press.
 fn icons(names: &[&str], text: &str) -> Snapshot {
@@ -2726,7 +2663,6 @@ fn a_named_picture_that_can_be_acted_on_by_itself_is_offered_in_its_place() {
     }
 }
 
-/// One click on a file selects it, which is all of the request only where it asks for that.
 #[test]
 fn a_selected_icon_is_not_the_end_of_a_request_that_asks_for_more() {
     for (ask, selects) in [
@@ -2747,8 +2683,6 @@ fn a_selected_icon_is_not_the_end_of_a_request_that_asks_for_more() {
         assert_eq!(r.planned().is_empty(), selects, "{ask}: {}", r.planned());
     }
 }
-
-// ---- crowded screens -----------------------------------------------------------------------------
 
 /// A new element in `parent`; with a `name` it can be pressed, but not where it only holds others.
 fn put(s: &mut Snapshot, parent: NodeId, role: &str, name: &str) -> NodeId {
@@ -2819,8 +2753,6 @@ fn the_fixed_controls_of_a_crowded_window_have_places_before_the_rows_of_its_tab
     );
 }
 
-// ---- the room left ------------------------------------------------------------------------------
-
 /// "the calculator that has sine and cosine" needs View > Scientific, which shares no word with it
 /// and was not among the 24 lines offered.
 #[test]
@@ -2871,8 +2803,6 @@ fn only_so_many_commands_are_added_and_no_control_is_left_out_for_them() {
         assert_eq!((has("AXButton"), has("Command ")), (shown, added), "{q}");
     }
 }
-
-// ---- what a step did -----------------------------------------------------------------------------
 
 /// Of a model that was trained on histories that say when a step did nothing.
 const EFFECTS: &str = r#"{"ready": true, "steps": 0.95, "commands": true, "effects": true}"#;
@@ -2979,7 +2909,6 @@ fn the_same_button_is_pressed_again_when_its_press_did_something_and_the_model_i
     assert_eq!(run(&[picks(1), picks(1)], &["1", "2", "3"]).1, 2);
     // The planner's press is not the model's to repeat.
     assert_eq!(run(&[certain(0)], &["1", "2"]).1, 2);
-    // Ten times and no more.
     let screens: Vec<String> = (1..=12).map(|i| i.to_string()).collect();
     let screens: Vec<&str> = screens.iter().map(String::as_str).collect();
     let (pressed, planned) = run(&vec![next; 11], &screens);
@@ -2990,7 +2919,6 @@ fn the_same_button_is_pressed_again_when_its_press_did_something_and_the_model_i
     );
 }
 
-/// By name only the English ones were left out, and not all of those.
 #[test]
 fn no_command_that_closes_or_takes_back_is_filled_in_whatever_it_is_called() {
     const KEYS: [&str; 16] = [
@@ -3081,13 +3009,10 @@ fn a_press_whose_answer_takes_its_time_is_not_told_as_without_effect() {
     }
 }
 
-/// The pick of the control `i` by a model that is certain.
 fn certain(i: usize) -> String {
     format!(r#""pick": {i}, "p": 0.999"#)
 }
 
-/// The refused press was taken back, and the place that was noted as one whose press did
-/// something held the planner's.
 #[test]
 fn a_refused_press_does_not_make_the_planners_press_the_models_own() {
     let answers = [unsure(), certain(1), certain(0), certain(0)];
@@ -3105,7 +3030,6 @@ fn a_refused_press_does_not_make_the_planners_press_the_models_own() {
     assert_eq!(did(&r.go(ASK, at(3), show("3"))), [], "{}", asked(&r));
 }
 
-/// A second press does the same as the first once more: only what is made to be pressed again and again may have it.
 #[test]
 fn only_what_is_made_to_be_pressed_again_is_pressed_again() {
     let again = |buttons: &[&str], on_page: bool, role: &str| {
@@ -3154,7 +3078,6 @@ fn only_what_is_made_to_be_pressed_again_is_pressed_again() {
     assert!(!again(&["Equals", "Add", "2"], true, button));
 }
 
-/// A button and a command of one name do the same.
 #[test]
 fn a_command_of_the_name_of_a_button_that_did_nothing_is_not_tried() {
     let menu = vec![command("New Note", "cmd+n")];
@@ -3234,7 +3157,6 @@ fn entries_without_a_shortcut_that_share_a_word_are_behind_the_commands_and_run_
     assert_eq!(r.planned().lines().count(), 1, "{}", asked(&r));
 }
 
-/// Pictures of a screen whose menu bar has no entry that anybody asks for.
 struct NoEntry;
 
 impl Capturer for NoEntry {
@@ -3247,7 +3169,6 @@ impl Capturer for NoEntry {
     }
 }
 
-/// It was read from the menu bar just now, and is not looked up there again.
 #[test]
 fn an_entry_the_model_chose_goes_out_whatever_the_look_at_the_menu_bar_says() {
     let see = Some(Arc::new(NoEntry) as Arc<dyn Capturer>);
@@ -3311,7 +3232,6 @@ fn an_entry_under_a_menu_that_takes_away_or_hands_on_is_not_offered_or_not_run()
     }
 }
 
-/// Of two entries of one name nobody can tell from the question which is meant.
 #[test]
 fn a_name_that_two_entries_have_is_offered_for_neither() {
     let e = |menu: &str, name: &str, key: &str, on: bool| {
@@ -3362,7 +3282,6 @@ fn a_menu_bar_in_another_language_has_no_entry_offered_by_its_path() {
     assert!(!asked(&r).contains(offered), "{}", asked(&r));
 }
 
-/// Those that share more words come first of the four; "show" and "open" say what to do, not what with.
 #[test]
 fn of_the_entries_without_a_shortcut_those_that_share_the_most_words_are_offered() {
     let e = |name: &str| ("View".to_string(), name.to_string(), String::new(), true);
@@ -3391,7 +3310,6 @@ fn of_the_entries_without_a_shortcut_those_that_share_the_most_words_are_offered
     assert!(!asked.contains("Show Grid"), "{asked}");
 }
 
-/// Without the planner any button could be pressed for as long as the screen changed.
 #[test]
 fn alone_the_model_presses_again_only_what_is_made_for_it_or_as_often_as_it_is_asked() {
     let again_as = |role: &str, ask: &str, name: &str, on_page: bool| {
@@ -3448,7 +3366,6 @@ fn field(role: &str, value: &str) -> Snapshot {
     s
 }
 
-/// What the model's `text` for the field of `s` comes to.
 fn typing(ask: &str, s: Snapshot, text: &str) -> Vec<Action> {
     let answers = [picks(0), format!(r#""text": "{text}""#)];
     let (mut r, _) = play(READY, &answers, Some(Vec::new()));
@@ -3463,7 +3380,6 @@ fn replaced(text: &str) -> Vec<Action> {
     vec![Action::ReplaceText(text.to_string())]
 }
 
-/// `field` in an app and under a name of their own.
 fn named_field(bundle: &str, name: &str, value: &str) -> Snapshot {
     let mut s = field("AXTextField", value);
     (s.nodes[2].title, s.app.bundle_id) = (name.to_string(), bundle.to_string());

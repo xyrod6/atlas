@@ -1,12 +1,6 @@
-//! The service behind an `api:<model>` planner: which one, its address, the model, and the key.
-//!
-//! - Everything but the key is in `atlas-settings.json`, under `"provider"`.
-//! - The key is in the macOS Keychain and nowhere else. It is never returned to a window, logged, written to a file,
-//!   or given to a child process. It is kept per address, so the key for one service is never sent to another.
-//! - An address is https, except on this Mac itself.
-//!
-//! What the planner sends there is in `atlas::plan::backend`: the request, the list of controls of the app in front, and
-//! a picture of the screen when there is one.
+//! The service behind an `api:<model>` planner. Its key is in the macOS Keychain only, never returned to a window,
+//! logged, written to a file or given to a child process; kept per address, so it is never sent to another service.
+//! An address is https, except on this Mac itself.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -47,7 +41,6 @@ pub trait KeyStore: Send + Sync {
 
 pub type Keys = Arc<dyn KeyStore>;
 
-/// The login Keychain of this user.
 pub struct Keychain;
 
 const SERVICE: &str = "io.github.xyrod6.atlas";
@@ -147,7 +140,6 @@ pub fn on_this_mac(url: &url::Url) -> bool {
     }
 }
 
-/// The address as it is used, or why it cannot be.
 pub fn check_address(address: &str) -> Result<String, String> {
     let url = url::Url::parse(address.trim())
         .map_err(|_| "That is not an address. It looks like https://example.com/v1.".to_string())?;
@@ -206,7 +198,6 @@ pub fn load(dir: &Path) -> Provider {
     }
 }
 
-/// What a window sees of it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ProviderView {
     pub preset: &'static str,

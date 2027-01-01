@@ -1,6 +1,3 @@
-// The pure observer layer. API and exact rules: described at the top of `observe.rs`. Nothing
-// sleeps; the clock is a parameter.
-
 use std::collections::{BTreeMap, HashSet};
 
 use proptest::prelude::*;
@@ -45,8 +42,6 @@ fn at(e: &DeskEvent) -> u64 {
         | DeskEvent::AppActivated { at_ms, .. } => *at_ms,
     }
 }
-
-// ---- notification names -> DeskEvent -----------------------------------------------------
 
 #[test]
 fn focus_notifications_map_to_focus() {
@@ -238,8 +233,6 @@ fn the_registration_list_is_exactly_the_names_that_map_to_events() {
     }
 }
 
-// ---- coalescer ---------------------------------------------------------------------------
-
 const W: u64 = 20;
 
 fn value(pid: i32, at_ms: u64) -> DeskEvent {
@@ -363,8 +356,6 @@ fn different_pids_kinds_and_value_element_hashes_do_not_merge() {
     );
 }
 
-// ---- the coalescer is keyed by the element hash, no identity needed -----------------------
-
 #[test]
 fn value_events_with_equal_hashes_merge_into_one_window() {
     let mut c = Coalescer::new(W);
@@ -395,7 +386,6 @@ fn value_events_with_different_hashes_do_not_merge_and_each_gets_its_own_leading
         "another element is not throttled by the first"
     );
     assert_eq!(c.push(value_of(PID, 3, 2), 2).len(), 1);
-    // ...and each element's own burst is throttled independently.
     assert_eq!(c.push(value_of(PID, 1, 8), 8), vec![]);
     assert_eq!(c.push(value_of(PID, 2, 9), 9), vec![]);
     assert_eq!(
@@ -485,8 +475,6 @@ fn a_clock_that_runs_backwards_does_not_lose_or_duplicate_events() {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
-    /// Whatever the arrival pattern, the latest change time per key is delivered, nothing is
-    /// invented, and the output never has more events than the input.
     #[test]
     fn the_latest_time_of_every_key_always_gets_out(
         steps in proptest::collection::vec((0u8..6, 1i32..4, 0u64..15), 1..120),
@@ -531,8 +519,6 @@ proptest! {
         prop_assert_eq!(latest, pushed);
     }
 }
-
-// ---- event log and readers ---------------------------------------------------------------
 
 #[test]
 fn a_reader_sees_only_events_pushed_after_it_was_created() {
@@ -652,8 +638,6 @@ fn the_reader_works_as_a_shared_event_source_closure_from_other_threads() {
     }
 }
 
-// ---- observer set (which pid is observed) ------------------------------------------------
-
 #[test]
 fn a_new_observer_set_observes_nothing() {
     assert_eq!(ObserverSet::new(OWN).attached(), None);
@@ -720,8 +704,6 @@ fn another_apps_termination_leaves_the_target_alone() {
     assert_eq!(s.terminated(99), vec![]);
     assert_eq!(s.attached(), Some(10));
 }
-
-// ---- frontmost tracking ------------------------------------------------------------------
 
 fn app(pid: i32, bundle: &str) -> AppRef {
     AppRef {
@@ -791,10 +773,6 @@ fn activating_this_app_keeps_the_last_other_app_and_emits_nothing() {
     assert!(!own_is_front(&t));
 }
 
-// `FrontmostTracker::target() -> Option<AppRef>` is the app Atlas acts on: this app itself (as it was
-// activated) while its main window is front, else `frontmost()`. `frontmost()` itself stays the last
-// other app.
-
 #[test]
 fn the_target_is_this_app_while_it_is_front_and_the_other_app_otherwise() {
     let mut t = FrontmostTracker::new(OWN);
@@ -806,7 +784,6 @@ fn the_target_is_this_app_while_it_is_front_and_the_other_app_otherwise() {
     assert_eq!(t.frontmost(), Some(finder()), "frontmost() is unchanged");
     t.on_activated(mail(), 3);
     assert_eq!(t.target(), Some(mail()));
-    // This app, then back to the same app.
     t.on_activated(own(), 4);
     t.on_activated(mail(), 5);
     assert_eq!(t.target(), Some(mail()));
@@ -855,9 +832,7 @@ fn a_duplicate_activation_notification_is_not_reported_twice() {
 }
 
 // `MacFrontmost::start` seeds the tracker with whoever is in front and drops the event it returns, so
-// activating that same app again is a duplicate (no `AppActivated`); only leaving and returning is a
-// change. So an app that is already in front when the tracker starts gives no event when it is
-// activated.
+// activating that same app again is a duplicate (no `AppActivated`).
 #[test]
 fn a_seeded_app_activated_again_is_no_change_but_leaving_and_returning_is() {
     let mut t = FrontmostTracker::new(OWN);
@@ -936,8 +911,6 @@ fn an_app_without_a_bundle_id_is_still_tracked() {
     assert_eq!(t.frontmost(), Some(tool));
 }
 
-// ---- pipeline: notification -> coalescer -> log ------------------------------------------
-
 #[test]
 fn the_pipeline_logs_translated_events_and_drops_unknown_notifications() {
     let log = EventLog::new(64);
@@ -992,7 +965,6 @@ fn the_pipeline_takes_desk_events_from_other_sources_like_app_activation() {
 
 #[test]
 fn an_observed_menu_open_is_what_the_actuators_verify_step_accepts_as_evidence() {
-    // Same enum end to end: AX notification -> pipeline -> log -> reader -> verify_effect.
     let log = EventLog::new(8);
     let r = log.reader();
     let mut p = ObserverPipeline::new(log, W);
@@ -1005,20 +977,15 @@ fn an_observed_menu_open_is_what_the_actuators_verify_step_accepts_as_evidence()
         verify_effect(&Action::ShowMenu, &o, PID),
         VerifyOutcome::Verified
     );
-    // The same event on another pid is not evidence for this target.
     assert_eq!(
         verify_effect(&Action::ShowMenu, &o, PID + 1),
         VerifyOutcome::NoEvidence
     );
 }
 
-// ---- the observer attach is retried -------------------------------------------------------------------
 // `AXObserverCreate` / `AXObserverAddNotification` can fail for a target that has only just come to the
 // front (a terminal, a freshly launched app: the AX tree is not ready). Without a retry every action in
-// that app would run with no events and its `done` would be refused as unverified. `AttachRetry` is the
-// pure schedule of the retries the observer thread runs on its run loop timer: 100, 200, 400, 800,
-// 1600 ms (5 retries), only while nothing is attached and the wanted pid is unchanged; a target change
-// or the app's termination cancels it for good.
+// that app would run with no events and its `done` would be refused as unverified.
 
 fn all_delays(r: &mut AttachRetry) -> Vec<u64> {
     std::iter::from_fn(|| r.next_delay_ms()).collect()
@@ -1113,16 +1080,12 @@ fn after_a_failed_attach_the_set_takes_the_same_pid_again_and_a_new_one_without_
     let mut retry = AttachRetry::new(10);
     assert_eq!(s.attached(), None, "nothing is attached while retrying");
 
-    // The timer fires with the target unchanged: the set offers the attach again.
     let delay = retry.next_delay_ms().expect("a first retry");
     assert_eq!(delay, 100);
     assert_eq!(s.set_target(Some(10)), vec![ObsCmd::Attach(10)]);
-    // It failed again: forgotten again, the next delay is the next step.
     s.terminated(10);
     assert_eq!(retry.next_delay_ms(), Some(200));
 
-    // The user switches to another app before the timer fires: the retry is cancelled and the set
-    // goes straight to the new pid (there is nothing to detach).
     retry.on_target_change(Some(11));
     assert!(retry.is_cancelled());
     assert_eq!(s.set_target(Some(11)), vec![ObsCmd::Attach(11)]);

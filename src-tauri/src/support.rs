@@ -1,5 +1,3 @@
-//! Small helpers that more than one part needs.
-
 use std::io::Write;
 use std::path::Path;
 
@@ -9,8 +7,7 @@ pub fn dev_build() -> bool {
     cfg!(debug_assertions)
 }
 
-/// Replaces `path` with a file that only this user can read. It is written beside it first and then renamed, so a
-/// crash never leaves half a file, and a reader sees the old or the new one.
+/// Only this user can read it. Written beside `path` and renamed, so a crash never leaves half a file.
 pub fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
 
@@ -81,7 +78,6 @@ pub fn read_object(path: &Path) -> Result<serde_json::Map<String, serde_json::Va
     }
 }
 
-/// Writes `obj` as `path`.
 pub fn write_object(
     path: &Path,
     obj: serde_json::Map<String, serde_json::Value>,

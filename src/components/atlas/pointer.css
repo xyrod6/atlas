@@ -1,8 +1,5 @@
-/* Atlas' pointer (AtlasCursor) and the marks the planner draws (AtlasInk). What each part means is in AtlasCursor.tsx.
-   They lie on whatever is on the person's screen, so their colours are fixed, not those of the Mac's appearance: the
-   blue of the mark (styles/mark.css), and its ball a little lighter, so that it is a ball on black too. Blue in a white
-   edge in a soft shadow: one of the three stands out on any background. Everything moves once and comes to rest, and all
-   of it lets clicks through. */
+/* Fixed colours, not the Mac's appearance: these lie on whatever is on the screen. Blue, white edge and shadow: one
+   of the three stands out on any background. The ball is a little lighter than the mark's, to show on black. */
 :root {
   --pointer: #3f74f2;
   --pointer-ball: #1a45ad;
@@ -18,9 +15,7 @@
   pointer-events: none;
 }
 
-/* -- The pointer ------------------------------------------------------------------------------------------------- */
-
-/* A box without a size at the point itself; the drawing hangs from it. */
+/* No size: a box at the point itself, from which the drawing hangs. */
 .atlas-cursor,
 .atlas-cursor-spot {
   position: absolute;
@@ -33,7 +28,6 @@
 
 .atlas-cursor {
   opacity: 0;
-  /* It draws back into its tip as it leaves. The tip itself stays where it is. */
   transition: opacity 200ms ease-in;
 }
 
@@ -71,7 +65,6 @@
   fill: var(--pointer);
 }
 
-/* The ball. It settles a little past its place and back, as a thing with weight does. */
 .atlas-cursor-body circle {
   fill: var(--pointer-ball);
   transition: transform 260ms cubic-bezier(0.3, 1.5, 0.5, 1);
@@ -99,7 +92,6 @@
   transition: transform 420ms cubic-bezier(0.45, 0, 0.3, 1);
 }
 
-/* The ring at the point of action. It is there at once and only goes softly. */
 .atlas-cursor-ring {
   position: absolute;
   left: -24px;
@@ -132,7 +124,6 @@
   transition: opacity 260ms ease-out;
 }
 
-/* The line to the goal, or from where something was picked up. Its left end is at (0, 0) of the element. */
 .atlas-cursor-line {
   position: absolute;
   left: 0;
@@ -168,7 +159,7 @@
   transition: opacity 260ms ease-out;
 }
 
-/* The name of what is pointed at. Its place is known to AtlasScene (CHIP), which keeps the speech bubble off it. */
+/* Place and size must match CHIP in AtlasScene.tsx. */
 .atlas-cursor-chip {
   position: absolute;
   left: 20px;
@@ -186,8 +177,6 @@
   box-shadow: 0 2px 8px rgb(10 16 34 / 0.3);
 }
 
-/* -- Marks ------------------------------------------------------------------------------------------------------- */
-
 .atlas-ink-svg {
   position: absolute;
   inset: 0;
@@ -200,7 +189,7 @@
   filter: drop-shadow(0 1px 2px rgb(10 16 34 / 0.35));
 }
 
-/* Marks are drawn in: the stroke runs from nothing to its full length (pathLength is 1). */
+/* The shapes have pathLength 1. */
 .atlas-ink-mark path,
 .atlas-ink-mark rect,
 .atlas-ink-mark ellipse {
@@ -219,8 +208,7 @@
   opacity: 1;
 }
 
-/* A label: the pointer's ball in the colour of the mark, then the words (estimateLabelSize knows these sizes). When it
-   has to make room it glides, so that the eye keeps hold of it. */
+/* Sizes must match estimateLabelSize in sceneGeometry.ts. */
 .atlas-ink-label {
   position: absolute;
   display: flex;
@@ -252,9 +240,6 @@
   box-shadow: 0 0 0 1.5px #fff;
 }
 
-/* A note: a text box the user asked for ("write X on the screen"); its size and text size come from the event,
-   and moving or resizing it glides. A column, so that the text can be in the middle or at the bottom; the box grows
-   with a text taller than it. */
 .atlas-ink-note {
   position: absolute;
   display: flex;

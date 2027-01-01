@@ -1,5 +1,3 @@
-// The pure math of sceneGeometry.ts: the pointer's flight, markdown-lite, the placement of cards and labels.
-
 import { describe, it, expect } from "vitest";
 import * as fc from "fast-check";
 import {
@@ -44,7 +42,6 @@ const holds = (s: typeof LEFT, p: { x: number; y: number }) => p.x >= s.x - 1e-6
 const pointIn = (s: typeof LEFT) => fc.record({ x: fc.integer({ min: s.x, max: s.x + s.w - 1 }), y: fc.integer({ min: s.y, max: s.y + s.h - 1 }) });
 const mode = fc.constantFrom("act" as const, "guide" as const);
 const given = fc.option(fc.integer({ min: 60, max: 400 }), { nil: undefined });
-/** The poses of a flight, one a millisecond. */
 const film = (f: Flight) => Array.from({ length: Math.ceil(f.duration) + 1 }, (_, t) => poseAt(f, f.start + Math.min(t, f.duration)));
 
 describe("flight", () => {
@@ -257,9 +254,7 @@ describe("layoutCards", () => {
     expect(out.map((o) => o.id)).toEqual(["a", "b", "c"]);
   });
 
-  // `pill` is the pill's OWN rect on this screen (the person can park it anywhere), not the 560 x 260 HUD box. A
-  // card with no anchor sits right next to it: above when there is room, else below. "Right next to" = a gap of
-  // between 0 and CARD_NEAR points between the card and the pill.
+  // `pill` is the pill's own rect (the person can park it anywhere), not the 560 x 260 HUD box.
   const CARD_NEAR = 48;
 
   it("puts a card with no anchor just above the pill, arrow down, and stacks the next one above it", () => {
@@ -388,7 +383,6 @@ describe("ink geometry", () => {
     ]) {
       expect(((px - c.cx) / c.rx) ** 2 + ((py - c.cy) / c.ry) ** 2).toBeLessThanOrEqual(1.02);
     }
-    // A point still gets a visible circle.
     expect(circleAround({ x: 5, y: 5, w: 0, h: 0 })).toMatchObject({ rx: 14, ry: 14 });
   });
 
@@ -508,7 +502,6 @@ describe("placeLabels", () => {
   it("makes room with the smallest move for something drawn on it; the other labels stay, and a new label yields", () => {
     const other = { id: "o", target: { x: 900, y: 500, w: 50, h: 20 }, size };
     const first = placeLabels([{ id: "l", target, size }, other], [], SCREEN);
-    // Over the right end of the label.
     const mark = { x: 500, y: 240, w: 100, h: 20 };
     const next = placeLabels([{ id: "new", target, size }, { id: "l", target, size }, other], [mark], SCREEN, first);
     expect(next.get("o")).toEqual(first.get("o"));

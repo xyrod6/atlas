@@ -1,8 +1,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-// A CSS animation that never ends advances on every frame of the display and keeps the compositor busy for good. What
-// has to look alive takes a step in JavaScript now and then (usePulse), or moves once and comes to rest.
+// A CSS animation that never ends keeps the compositor busy for good (usePulse steps in JavaScript instead).
 const FILES = readdirSync("src", { recursive: true, encoding: "utf8" })
   .filter((f) => f.endsWith(".css"))
   .map((f) => `src/${f}`);

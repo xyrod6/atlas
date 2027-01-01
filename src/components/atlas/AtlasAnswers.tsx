@@ -6,7 +6,7 @@ import "./atlas.css";
 export interface AnswerItem {
   id: string;
   text: string;
-  /** The anchor rect in this window's own coordinates; null = near the pill. */
+  /** In this window's own coordinates; null: near the pill. */
   anchor: AtlasRect | null;
 }
 
@@ -20,7 +20,7 @@ function Runs({ runs }: { runs: Inline[] }) {
   );
 }
 
-/** Markdown-lite as React elements: the answer is untrusted text, so nothing here is ever parsed as HTML. */
+/** The answer is untrusted text: nothing here is ever parsed as HTML. */
 function Body({ blocks }: { blocks: Block[] }) {
   return (
     <>
@@ -51,9 +51,7 @@ function Body({ blocks }: { blocks: Block[] }) {
   );
 }
 
-/** The speech-bubble cards of one scene window: each next to its anchor with an arrow to it (or next to the
- *  pill's own rect, above it or below when there is no room, when it has none), at most 40% of the screen wide, stacked without overlap. Click-through. Cards are measured
- *  after they render and placed before the browser paints, so a card is never seen in a wrong place. */
+/** Cards are measured and placed before the browser paints, so one is never seen in a wrong place. */
 export default function AtlasAnswers({
   items,
   screen,
@@ -61,10 +59,9 @@ export default function AtlasAnswers({
   onPlaced,
 }: {
   items: AnswerItem[];
-  /** The part of the window's screen cards may be placed in. */
   screen: Area;
   pill: AtlasRect | null;
-  /** Told where the cards are, whenever that changes: the speech bubble keeps clear of them. */
+  /** The speech bubble keeps clear of the cards. */
   onPlaced?: (cards: AtlasRect[]) => void;
 }) {
   const width = cardWidth(screen.w);

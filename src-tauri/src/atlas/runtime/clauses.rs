@@ -1,33 +1,11 @@
-//! Acting while the user speaks: of "show me the Dock settings, then open the calculator" the first part is done while
-//! the second one is being said.
-//!
-//! - Where a sentence is cut, and which clause may run before the rest is known, are fixed rules (`clause.rs`). A clause
-//!   that may not run waits for the final, and so does everything after it.
-//! - A clause is a request like any other (`Work::Say`), with an epoch of its own. The next one starts when it has ended:
-//!   no turn, perform, planner, sheet or badges any more. It starts on a tick, so that every partial that has arrived
-//!   was heard.
-//! - Within the partials of an utterance only the last word still changes. So a clause may start once a word follows the
-//!   verb after it, or that verb has stood for `PARTIAL_STABLE_MS`. The last clause of several starts at
-//!   `speculative`, the main model's text after a short pause, when it does not end in the middle of something. A
-//!   single request starts at the final, as ever.
-//! - What was taken is found again in every later text by its words (`clause::rest`). At the final the rest is done:
-//!   clause by clause while they are harmless, and from the first one that is not on as one request, with a note of what
-//!   was done. Where the texts do not match, or something went wrong, the planner gets the whole sentence and that note.
-//!   A last clause that has done nothing and that the final words differently is forgotten, and done as the final has it.
-//! - The final does not void the clause that is running: `EpochCell::claim` tells the voice thread, which would move the
-//!   epoch on.
-//! - With the setting off, or before a first clause was taken, everything is as without this file. An app that
-//!   `early.rs` has opened counts as the first clause, once it is in front.
-//! - The conditions are those of the early open. After a stop nothing that was said before it starts any more, at the
-//!   final either. A spoken stop with more behind it counts as soon as it has stood, and at the final at the latest;
-//!   what is said after it is a request of its own, which begins at the final.
+//! Acting while the user speaks: the first clause of a sentence is done while the next one is being said.
+//! Which clause may run before the rest is known is decided by fixed rules (`clause.rs`).
 
 use super::super::clause::{after_a_stop, first, harmless, is_complete, rest, taken_back, Rest};
 use super::super::speech::EndReason;
 use super::early::Stood;
 use super::*;
 
-/// Whether clauses may run before the sentence is over: the setting (see `Runtime::set_clause_probe`).
 pub type ClauseProbe = Box<dyn Fn() -> bool + Send>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,43 +17,36 @@ enum How {
     Cut,
 }
 
-/// A clause that was started.
 #[derive(Clone, Debug)]
 struct Taken {
     text: String,
-    /// When, by the clock of the voice events.
+    /// By the clock of the voice events.
     ts_ms: u64,
     how: How,
     /// `Runtime::performed` before it.
     performed: u64,
-    /// It has done something.
     acted: bool,
 }
 
-/// The utterance being heard, or whose clauses are still being done.
 #[derive(Debug, Default)]
 pub(super) struct Clauses {
     session: Option<u64>,
-    /// The newest words, without the spoken address.
     text: String,
     addressed: bool,
-    /// When they came, by the runtime's clock and by that of the voice events.
+    /// By the runtime's clock; `heard_ts` by that of the voice events.
     heard: u64,
     heard_ts: u64,
-    /// They are the main model's, after a pause.
+    /// The words are the main model's, after a pause.
     paused: bool,
-    /// They are the final.
     is_final: bool,
     /// Nothing more starts before the final.
     held: bool,
-    /// The user has stopped it: nothing of the sentence starts any more, at the final either.
+    /// Stopped: nothing of the sentence starts any more, at the final either.
     stopped: bool,
-    /// They said so themselves, and that has been done.
     said_stop: bool,
-    /// What has to stand before anything is done, and for how long it has.
     standing: Option<(String, Stood)>,
     taken: Vec<Taken>,
-    /// The first of them is this app, which `early.rs` has opened and which has not been seen in front yet.
+    /// An app that `early.rs` has opened and that has not been seen in front yet.
     app: Option<OpenedEarly>,
 }
 
@@ -89,7 +60,6 @@ impl Clauses {
         self.session == Some(session) && !self.taken.is_empty()
     }
 
-    /// What runs now is a part of a longer sentence.
     pub(super) fn are_begun(&self) -> bool {
         !self.taken.is_empty()
     }
@@ -98,12 +68,10 @@ impl Clauses {
         self.taken.last().is_some_and(|t| t.how == How::Running)
     }
 
-    /// The final came and not everything in it is done.
     pub(super) fn unfinished(&self) -> bool {
         self.is_final && !self.taken.is_empty() && (self.running() || self.rest() != Rest::End)
     }
 
-    /// `key` was heard long enough ago.
     fn stood(&mut self, key: String, now: u64) -> bool {
         match &mut self.standing {
             Some((k, stood)) if *k == key => stood.long_enough(now),
@@ -116,7 +84,6 @@ impl Clauses {
         }
     }
 
-    /// What the planner is told when it gets the whole sentence. `performed`: as of now.
     pub(super) fn note(&self, performed: u64) -> String {
         let all: Vec<String> = self
             .taken
@@ -138,19 +105,16 @@ impl Clauses {
     }
 }
 
-/// The note about the parts of a sentence that are `done`, for the request that is left of it.
 pub(super) fn not_again(done: &[String]) -> String {
     let done: Vec<String> = done.iter().map(|t| format!("\"{}\"", clip(t))).collect();
     format!("{OPENED_EARLY} {}. Do not do it again", done.join(", "))
 }
 
 impl Runtime {
-    /// Let clauses run while the user is still speaking. Asked once an utterance. Unset: they never do.
     pub fn set_clause_probe(&mut self, probe: ClauseProbe) {
         self.clause_probe = Some(probe);
     }
 
-    /// The words of the utterance so far; `paused`: as the main model has them after a pause.
     pub(super) fn hear_clauses(
         &mut self,
         session: u64,
@@ -163,8 +127,7 @@ impl Runtime {
             return;
         }
         if self.clauses.session != Some(session) {
-            // The rest of the last command's sentence is that command's business. And what was taken counts until its
-            // final has come.
+            // What was taken counts until its final has come.
             let c = &self.clauses;
             let to_come = !c.is_final && !c.taken.is_empty();
             if to_come || c.unfinished() || self.may_join_the_last() {
@@ -188,10 +151,9 @@ impl Runtime {
         (c.heard, c.heard_ts, c.paused) = (now, ts_ms, paused);
     }
 
-    /// The utterance is over. Without a final its words count for nothing.
     pub(super) fn end_clauses(&mut self, session: u64, reason: EndReason, fx: &mut Vec<Effect>) {
         let c = &self.clauses;
-        // Sentences are transcribed one after the other: an earlier one is over too (as in `Early::end`).
+        // Sentences are transcribed one after the other: an earlier one is over too.
         if c.session.is_some_and(|s| s < session) && !c.is_final && reason != EndReason::Cancel {
             self.clauses = Clauses::default();
         }
@@ -204,7 +166,7 @@ impl Runtime {
         self.clauses = Clauses::default();
     }
 
-    /// The microphone is opened anew: the final of what was being said never comes. Clauses of an earlier one still run.
+    /// The microphone is opened anew: the final of what was being said never comes.
     pub(super) fn forget_clauses(&mut self) {
         if !self.clauses.is_final {
             self.clauses = Clauses::default();
@@ -212,8 +174,7 @@ impl Runtime {
         self.epoch.claim(None);
     }
 
-    /// Another command, or a stop (`stopped`; a kill is one too): nothing more of the sentence starts by itself. What was
-    /// taken is still known to the final, if that is to come.
+    /// Nothing more of the sentence starts by itself; what was taken is still known to the final.
     pub(super) fn abandon_clauses(&mut self, stopped: bool) {
         let c = &mut self.clauses;
         if c.is_final {
@@ -229,9 +190,7 @@ impl Runtime {
         }
     }
 
-    /// The final of a sentence with a stop and more behind it: the stop halts what runs, unless it has already, what was
-    /// said before it is dropped, and what follows is done like a final of its own. `false`: there is no such stop, or
-    /// the sentence was ended otherwise.
+    /// A stop with more behind it: what was said before it is dropped, what follows is done like a final of its own.
     pub(super) fn go_on_after_a_stop(
         &mut self,
         session: u64,
@@ -277,8 +236,7 @@ impl Runtime {
         true
     }
 
-    /// The final of an utterance of which clauses were taken. `false`: there were none, or nothing that counts, and it
-    /// is handled as ever.
+    /// `false`: no clause was taken, or nothing that counts, and the final is handled as ever.
     pub(super) fn finish_clauses(
         &mut self,
         session: u64,
@@ -319,7 +277,7 @@ impl Runtime {
         }
         let nobodys = self.name_required && !is_addressed(said);
         if nobodys || is_filler(said) || is_address_only(said) {
-            // What was taken is all.
+            log_dropped(Some(session), "nothing new in it", said);
             self.clauses = Clauses::default();
             return true;
         }
@@ -364,8 +322,8 @@ impl Runtime {
         true
     }
 
-    /// The last clause has done nothing, and it was cut short or the final has other words for it: the final's are done
-    /// instead. `true`: nothing is left that was taken.
+    /// A last clause that did nothing and that the final words differently is done as the final has it.
+    /// `true`: nothing is left that was taken.
     fn forget_what_did_nothing(&mut self, fx: &mut Vec<Effect>) -> bool {
         let unclear = self.clauses.rest() == Rest::Unclear;
         let Some(last) = self.clauses.taken.pop() else {
@@ -391,7 +349,6 @@ impl Runtime {
         self.clauses.taken.is_empty()
     }
 
-    /// Whether the clause that is running has ended, and how.
     fn settle_clause(&mut self, fx: &mut Vec<Effect>) {
         let waits = self.is_busy() || !self.book.is_empty() || self.choosing.is_some();
         if !self.clauses.running() || waits {
@@ -408,12 +365,10 @@ impl Runtime {
             t.acted = performed > t.performed;
         }
         if !self.clauses.is_final && self.ui_state == UiState::Idle {
-            // The user is still speaking.
             self.emit_state(fx, UiState::Listening);
         }
     }
 
-    /// Start the next clause, or what is left at the final, once nothing is in the way.
     pub(super) fn act_on_clauses(&mut self, now: u64, fx: &mut Vec<Effect>) {
         let Some(session) = self.clauses.session else {
             return;
@@ -423,7 +378,7 @@ impl Runtime {
             return;
         }
         if !is_final && !self.clauses.held {
-            // Also with words behind it: the next one may come before it was looked at.
+            // Also with words behind it: they may come before the stop was looked at.
             let stop = match self.clauses.rest() {
                 Rest::Stop { joined } => Some(joined),
                 _ => after_a_stop(&self.clauses.text).map(|_| false),
@@ -486,7 +441,6 @@ impl Runtime {
         }
         let paused = self.clauses.paused;
         if paused && taken_back(&self.clauses.text) {
-            // The final will say so.
             return;
         }
         let whole = is_final
@@ -511,7 +465,6 @@ impl Runtime {
         }
     }
 
-    /// The conditions of `may_open_early` that are not those of every clause.
     fn may_act_early(&self, session: u64) -> bool {
         !self.clauses.held
             && matches!(self.ui_state, UiState::Idle | UiState::Listening)
@@ -520,8 +473,7 @@ impl Runtime {
             && (self.clauses.addressed || !self.name_required)
     }
 
-    /// The setting, and the app that `early.rs` has opened: it is the first clause, and the next one waits until it
-    /// is in front. Asked when the clause `text` is about to start; `None`: not now.
+    /// An app that `early.rs` has opened is the first clause; the next one waits until it is in front.
     fn may_begin(&mut self, session: u64, text: &str) -> Option<Work> {
         let say = Work::Say(text.to_string());
         if self.clauses.taken.is_empty() {
@@ -558,8 +510,7 @@ impl Runtime {
         Some(say)
     }
 
-    /// A question or a takeover ended the clause: what is left of the sentence belongs to the task that waits for the
-    /// answer, or for "continue".
+    /// After a question or a takeover what is left of the sentence belongs to the waiting task.
     fn goes_with_the_task(&mut self) -> bool {
         let taken_over =
             self.paused_now() && !self.is_busy() && self.ended_as == Some(TaskOutcome::Interrupted);
@@ -578,7 +529,6 @@ impl Runtime {
         true
     }
 
-    /// `text` is a request of its own, before the sentence it is in is over or after.
     fn start_clause(&mut self, text: String, work: Work, now: u64, fx: &mut Vec<Effect>) {
         let c = &mut self.clauses;
         c.standing = None;
@@ -596,7 +546,6 @@ impl Runtime {
         self.request_of_the_sentence(work, now, fx);
     }
 
-    /// Everything that is left after `done` goes in one request.
     fn last_of_the_clauses(
         &mut self,
         work: Work,

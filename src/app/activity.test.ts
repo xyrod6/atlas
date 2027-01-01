@@ -25,6 +25,10 @@ describe("the requests of this session", () => {
     expect(newest(heard("a"), state("acting"), receipt("not_delivered"), state("idle"))).toMatchObject({ outcome: "fail" });
   });
 
+  it("is still under way while it waits for a moment on the screen", () => {
+    expect(newest(heard("a"), state("waiting"), say("I’ll do it then."))).toMatchObject({ outcome: null, said: "I’ll do it then." });
+  });
+
   it("does not call an error a success", () => {
     expect(newest(heard("a"), state("thinking"), say("I can’t find it.", "error"), state("idle"))).toMatchObject({ outcome: "fail", said: "I can’t find it." });
     expect(newest(heard("a"), { type: "not_understood", text: "a", ambiguous: false })).toMatchObject({ outcome: "fail" });

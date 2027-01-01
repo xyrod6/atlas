@@ -1,5 +1,5 @@
-// Acting while the user speaks (`runtime/clauses.rs`). `testdata/spoken-streams.jsonl` is what the voice app's two models
-// wrote for 76 spoken sentences, with the times (three voices, and one in noise).
+// `testdata/spoken-streams.jsonl` is what the voice app's two models wrote for 76 spoken sentences (three voices, and one
+// in noise).
 
 use super::*;
 use crate::atlas::clause::harmless;
@@ -17,18 +17,15 @@ const APPS: [&str; 7] = [
     "Activity Monitor",
 ];
 
-/// A request that was started: its words, or the app it opens.
 #[derive(Clone, Debug, PartialEq)]
 struct Began {
     what: String,
     notes: Vec<String>,
     /// Ms after the utterance began.
     at: u64,
-    /// It was cut short.
     cut: bool,
 }
 
-/// A Mac on which every task takes `task_ms`, and the voice app that hears one utterance after the other.
 struct Rig {
     s: Sim,
     task_ms: u64,
@@ -37,10 +34,8 @@ struct Rig {
     began: Vec<Began>,
     session: u64,
     from: u64,
-    /// The next task ends in a failure.
     fails: bool,
     cancelled: usize,
-    /// An app that is opened comes to the front.
     fronts: bool,
 }
 
@@ -72,7 +67,6 @@ impl Rig {
         }
     }
 
-    /// As in the app: `early.rs` opens an app named first, and an app that was opened is in front.
     fn with_early_opens() -> Rig {
         let mut r = Rig::new();
         let app = |name: &str, _| {
@@ -97,7 +91,6 @@ impl Rig {
         self.give(speech_start(self.session));
     }
 
-    /// One input, and everything the Mac answers at once.
     fn give(&mut self, i: Input) -> Vec<Effect> {
         let mut all = self.s.step(i);
         let mut new = all.clone();
@@ -194,7 +187,6 @@ impl Rig {
         self.give(partial(self.session, 1, "", words))
     }
 
-    /// Word by word, 300 ms each.
     fn say(&mut self, words: &str) {
         let mut heard = String::new();
         for w in words.split_whitespace() {
@@ -223,8 +215,6 @@ impl Rig {
     }
 }
 
-// ---- the sentence of the goal ---------------------------------------------------------------------------
-
 #[test]
 fn three_clauses_begin_while_they_are_spoken_one_after_the_other() {
     let mut r = Rig::speaking();
@@ -235,7 +225,6 @@ fn three_clauses_begin_while_they_are_spoken_one_after_the_other() {
     assert_eq!(r.what(), [""; 0], "it may become another word");
     r.wait(200);
     assert_eq!(r.what(), [DOCK]);
-    // Partials and the clause after it change nothing while it runs.
     r.hear("Take me to where I can make the Dock smaller then show me where I can change the picture on my desktop and open the");
     r.wait(1_000);
     assert_eq!(r.what(), [DOCK]);
@@ -303,8 +292,6 @@ fn the_final_goes_on_with_what_has_not_begun_and_cuts_nothing_short() {
     assert_eq!(r.cancelled, 0);
 }
 
-// ---- real speech ------------------------------------------------------------------------------------------
-
 #[derive(Clone, serde::Deserialize)]
 struct Stream {
     id: String,
@@ -326,7 +313,7 @@ fn streams() -> Vec<Stream> {
         .collect()
 }
 
-/// The stream as it came, then time for everything to end. When the final came, and what it said.
+/// Returns when the final came, and what it said.
 fn play(r: &mut Rig, of: &Stream) -> (u64, String) {
     r.begin();
     let mut last = (0, String::new());
@@ -384,8 +371,6 @@ fn real_speech_begins_before_the_final_and_does_everything_once() {
     assert!(early > 40, "{early}");
 }
 
-// ---- what waits -------------------------------------------------------------------------------------------
-
 #[test]
 fn a_deed_waits_for_the_final_and_so_does_all_after_it() {
     let mut r = Rig::speaking();
@@ -442,8 +427,6 @@ fn a_pause_in_the_middle_of_something_starts_nothing() {
     }
 }
 
-// ---- the last clause ---------------------------------------------------------------------------------------
-
 #[test]
 fn the_last_clause_begins_at_the_pause_and_the_same_final_does_nothing_more() {
     let mut r = Rig::speaking();
@@ -493,7 +476,6 @@ fn words_after_the_pause_are_the_next_clause() {
     assert_eq!(r.what(), want);
 }
 
-/// It had not done anything: what was meant is done instead.
 #[test]
 fn a_last_clause_that_was_not_over_is_done_as_the_final_has_it() {
     let mut r = Rig::speaking();
@@ -510,8 +492,6 @@ fn a_last_clause_that_was_not_over_is_done_as_the_final_has_it() {
     assert_eq!(r.cancelled, 1);
     assert!(r.began[2].notes.is_empty());
 }
-
-// ---- the final in other words -----------------------------------------------------------------------------
 
 #[test]
 fn another_spelling_repeats_nothing() {
@@ -553,7 +533,6 @@ fn a_clause_that_failed_and_did_nothing_runs_again_in_the_words_of_the_final() {
     let said = "Show me the Dock settings, then open the calculator.";
     r.finish(said);
     r.wait(5_000);
-    // Nothing is left that was done, so it is a sentence like any other.
     assert_eq!(r.what(), ["show me the docks settings", said]);
     // In the same words it would fail again: the planner is told.
     let mut r = Rig::speaking();
@@ -565,8 +544,6 @@ fn a_clause_that_failed_and_did_nothing_runs_again_in_the_words_of_the_final() {
     assert_eq!(r.what(), ["show me the dock settings", said]);
     assert!(r.began[1].notes[0].contains("-> not done"));
 }
-
-// ---- stops ------------------------------------------------------------------------------------------------
 
 #[test]
 fn a_stop_in_the_middle_of_the_sentence_ends_what_runs_and_starts_nothing() {
@@ -596,7 +573,6 @@ fn a_stop_in_the_middle_of_the_sentence_ends_what_runs_and_starts_nothing() {
         assert_eq!(r.cancelled, 1, "{heard}");
         assert!(last_state(&fx).is_none_or(|s| s == UiState::Idle));
     }
-    // Before the final.
     let mut r = Rig::speaking();
     r.task_ms = 60_000;
     r.hear("take me to the dock settings then show");
@@ -635,7 +611,6 @@ fn the_whole_word_stop_the_button_and_a_kill_stop_it_too() {
     }
 }
 
-/// What was stopped stays stopped: the final of the same sentence brings nothing back.
 #[test]
 fn after_a_stop_the_final_of_the_same_sentence_does_nothing() {
     for how in ["button", "esc", "spoken"] {
@@ -661,7 +636,6 @@ fn after_a_stop_the_final_of_the_same_sentence_does_nothing() {
         let still = last_state(&fx);
         let as_it_was = |s| s == UiState::Idle || (how == "esc" && s == UiState::Paused);
         assert!(still.is_none_or(as_it_was), "{how}: {still:?}");
-        // The next sentence counts as ever.
         r.begin();
         r.finish("Open Notes.");
         r.wait(300);
@@ -694,7 +668,6 @@ fn a_stop_as_the_last_word_of_the_final_stops_everything() {
             );
         }
     }
-    // The last clause does not begin at the pause either.
     let mut r = Rig::speaking();
     r.hear("open mail and show me the wallpaper settings");
     r.wait(1_000);
@@ -717,7 +690,6 @@ fn a_bus_stop_at_the_end_stops_nothing() {
     assert_eq!(r.what(), ["open mail", "show me the next bus stop."]);
 }
 
-/// A single request too, with clauses on or off.
 #[test]
 fn a_single_request_that_ends_in_a_stop_is_not_begun_and_ends_what_runs() {
     for clauses in [true, false] {
@@ -734,7 +706,6 @@ fn a_single_request_that_ends_in_a_stop_is_not_begun_and_ends_what_runs() {
         r.finish("Show me the wallpaper settings stop.");
         r.wait(2_000);
         assert_eq!((r.began.len(), r.cancelled), (1, 1));
-        // The second half of a sentence, after a pause.
         r.begin();
         r.finish("Open the calculator and tidy up");
         r.begin();
@@ -743,7 +714,6 @@ fn a_single_request_that_ends_in_a_stop_is_not_begun_and_ends_what_runs() {
         r.wait(2_000);
         assert_eq!(r.began.len(), before, "{:?}", r.began);
         for said in ["Show me the next bus stop.", "How do I make it stop?"] {
-            // Not the rest of the sentence before it.
             r.wait(6_000);
             r.begin();
             r.finish(said);
@@ -755,7 +725,6 @@ fn a_single_request_that_ends_in_a_stop_is_not_begun_and_ends_what_runs() {
 
 const HALT: &str = "Show me the Dock settings, then open Chess. Stop. Open the calculator.";
 
-/// A task that takes long runs: the first part of `HALT`.
 fn halting() -> Rig {
     let mut r = Rig::speaking();
     r.task_ms = 60_000;
@@ -823,7 +792,6 @@ fn a_stop_without_marks_and_a_command_behind_it_counts_too() {
     }
 }
 
-/// Nothing of the sentence had begun, with clauses on or off; what runs is of the sentence before.
 #[test]
 fn a_stop_in_a_sentence_that_was_not_begun_counts_at_its_final() {
     for clauses in [true, false] {
@@ -865,7 +833,6 @@ fn a_sentence_that_ends_in_a_second_stop_begins_nothing() {
     assert_eq!((r.began.len(), r.cancelled), (1, 1));
 }
 
-/// The button was pressed after or before the word: then nothing more is to happen.
 #[test]
 fn after_the_button_what_follows_a_spoken_stop_is_not_begun() {
     let mut r = halting();
@@ -873,7 +840,6 @@ fn after_the_button_what_follows_a_spoken_stop_is_not_begun() {
     r.finish(HALT);
     r.wait(3_000);
     assert_eq!((r.began.len(), r.cancelled), (1, 1));
-    // Also when the word was heard first.
     let mut r = halting();
     r.hear("show me the dock settings, then open chess. Stop. Open");
     r.wait(400);
@@ -883,7 +849,6 @@ fn after_the_button_what_follows_a_spoken_stop_is_not_begun() {
     assert_eq!((r.began.len(), r.cancelled), (1, 1));
 }
 
-/// With the name required, a stop and what follows it are said to Atlas like the sentence they are in.
 #[test]
 fn what_follows_a_stop_needs_no_second_name() {
     let mut r = Rig::new();
@@ -894,7 +859,6 @@ fn what_follows_a_stop_needs_no_second_name() {
     r.finish(&format!("Atlas, {HALT}"));
     r.wait(300);
     assert_eq!(r.what(), ["open calculator"]);
-    // And stays required.
     r.begin();
     r.finish("Show me the Dock settings. Stop. Open Mail.");
     r.wait(300);
@@ -973,8 +937,6 @@ fn a_clause_that_was_cut_short_without_a_stop_runs_again() {
     assert_eq!(r.what(), want);
 }
 
-// ---- when it may ------------------------------------------------------------------------------------------
-
 #[test]
 fn nothing_begins_early_when_something_speaks_against_it() {
     const HEARD: &str = "take me to the dock settings then show me the clock";
@@ -1014,7 +976,6 @@ fn nothing_begins_early_when_something_speaks_against_it() {
     nothing(&mut r, "a sheet is up");
 }
 
-/// The words are nobody's when the final does not have the name.
 #[test]
 fn a_final_without_the_name_adds_nothing() {
     let mut r = Rig::speaking();
@@ -1053,9 +1014,6 @@ fn switched_off_everything_is_as_it_was() {
     assert_eq!(run(true), run(false));
 }
 
-// ---- beside the rest --------------------------------------------------------------------------------------
-
-/// An app that `early.rs` opened is the first clause, and the next one waits for it.
 #[test]
 fn the_clause_after_an_early_open_waits_for_the_app() {
     let mut r = Rig::new();
@@ -1116,7 +1074,6 @@ fn a_question_takes_the_rest_along() {
     assert!(msg.contains("The one on the left side"), "{msg}");
 }
 
-/// A pause that ends the utterance, and the rest of it: nothing of the first half is lost.
 #[test]
 fn a_sentence_that_goes_on_after_its_final_is_told_as_a_whole() {
     let mut r = Rig::speaking();
@@ -1174,8 +1131,6 @@ fn the_log_says_how_much_sooner_and_none_of_the_words() {
     assert!(!lines.iter().any(|l| l.contains("Dock")), "{lines:?}");
 }
 
-// ---- whatever the pieces ----------------------------------------------------------------------------------
-
 const PIECES: [&str; 10] = [
     "open the calculator",
     "show me the wallpaper settings",
@@ -1190,8 +1145,7 @@ const PIECES: [&str; 10] = [
 ];
 
 proptest! {
-    /// However the text arrives and however long a task takes: every clause is in exactly one request, in order. Only
-    /// when one was done before its last words were said the planner gets the whole sentence, and what was done.
+    /// A clause done before its last words were said: the planner gets the whole sentence, and what was done.
     #[test]
     fn no_clause_is_started_twice_and_none_is_lost(
         which in Just((0..PIECES.len()).collect::<Vec<_>>()).prop_shuffle(),
@@ -1268,10 +1222,7 @@ proptest! {
     }
 }
 
-// ---- the look at the end of a clause (`Input::PlannerChecks`) ------------------------------------------------
-
-/// While the user still speaks a clause ends unchecked, and the next one begins. After the final the next one waits
-/// until the check is over.
+/// While the user still speaks a clause ends unchecked.
 #[test]
 fn no_clause_begins_on_the_screen_of_a_check() {
     let mut r = Rig::speaking();
@@ -1302,7 +1253,6 @@ fn no_clause_begins_on_the_screen_of_a_check() {
     assert_eq!(r.what().len(), 3);
 }
 
-/// The first task was done when the user moved the mouse, so the rest of the sentence waits for no "continue".
 #[test]
 fn the_rest_of_a_sentence_follows_a_check_that_the_mouse_ended() {
     let mut r = Rig::speaking();
@@ -1314,7 +1264,6 @@ fn the_rest_of_a_sentence_follows_a_check_that_the_mouse_ended() {
         panic!("{:?}", r.began);
     };
     assert_eq!(r.what(), [DOCK]);
-    // The task has acted.
     let id = planner_press(&mut r.s, "Reply", epoch);
     r.s.deliver(id, Delivery::Sent, VerifyOutcome::Verified);
     r.give(Input::PlannerChecksNext { epoch });

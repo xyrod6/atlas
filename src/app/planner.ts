@@ -1,4 +1,4 @@
-// What a planner value means ("claude:sonnet", "api:…", "none") and where requests go with it.
+// A planner value is "claude:sonnet", "api:…", "none" and the like.
 import type { Cli, CliProbe, ModelStatus, Provider } from "../lib/appIpc";
 
 export type PlannerKind = "claude" | "chatgpt" | "api" | "local" | "none";
@@ -11,7 +11,7 @@ export function plannerKind(planner: string): PlannerKind | null {
 
 export const plannerModel = (planner: string): string => (planner.includes(":") ? planner.slice(planner.indexOf(":") + 1) : "");
 
-/** The model that Atlas' numbers were measured with: what a new choice of the Claude subscription begins with. */
+/** Atlas' numbers were measured with it. */
 export const CLAUDE_RECOMMENDED = "claude:claude-opus-5-6";
 /** The ones without a number are aliases that follow the newest model of that name. */
 export const CLAUDE_MODELS = [
@@ -22,13 +22,11 @@ export const CLAUDE_MODELS = [
 /** Not offered, but it may be set. */
 const OTHER_NAMES: Record<string, string> = { "chatgpt:default": "the one that Codex chooses", "claude:opus": "Opus" };
 
-/** The model of a planner, in a person's words. */
 export const modelName = (planner: string): string =>
   CLAUDE_MODELS.find((m) => m.value === planner)?.name ?? OTHER_NAMES[planner] ?? plannerModel(planner);
 
 export const CLI_OF: Partial<Record<PlannerKind, Cli>> = { claude: "claude", chatgpt: "codex" };
 
-/** Where the usual servers for local models listen. */
 export const LOCAL_SERVERS = [
   { name: "LM Studio", url: "http://localhost:1234/v1" },
   { name: "Ollama", url: "http://localhost:11434/v1" },
@@ -69,11 +67,10 @@ export function goesTo(planner: string, provider: Provider | null, localUrl?: st
   }
 }
 
-/** Why Atlas does not use the installed version of a program. */
 export const tooNew = (app: string, { version, checked_version: checked }: CliProbe): string =>
   version && checked ? `${app} ${version} is newer than ${checked}, the last version that Atlas was checked with.` : `Atlas was not checked with the installed version of ${app}.`;
 
-/** What keeps the planner from working, as far as one can tell without asking it. */
+/** As far as one can tell without asking the planner. */
 export function plannerProblem(planner: string, provider: Provider | null, probe: CliProbe | null): string | null {
   const kind = plannerKind(planner);
   if (kind === "claude" || kind === "chatgpt") {
@@ -88,7 +85,7 @@ export function plannerProblem(planner: string, provider: Provider | null, probe
   return null;
 }
 
-/** Whether Atlas can think with this planner now. null: that is not known yet. */
+/** null: not known yet. */
 export function plannerReady(planner: string, provider: Provider | null, probe: CliProbe | null, model: ModelStatus | null): boolean | null {
   const kind = plannerKind(planner);
   if (kind === null) return null;

@@ -1,15 +1,6 @@
-//! The small model that does the single steps, and the Python it runs in. All of it is in one folder:
-//!
-//! ```text
-//! tools/uv      gets Python and the packages; one fixed release. Deleted when it is done
-//! python/       Python; uv checks it against the fingerprint that is built into that release of uv
-//! venv/         the packages of assets/requirements.lock, each checked against its fingerprints
-//! environment   says that these three are complete, so that they are not done again
-//! model/        the model, one fixed revision; its settings, atlas.json, come last
-//! ```
-//!
-//! No Python, package or setting of the user's is used or changed. Where the downloads come from: github.com (uv),
-//! releases.astral.sh (Python), pypi.org and files.pythonhosted.org (packages), huggingface.co (the model).
+//! The small model and the Python it runs in. No Python, package or setting of the user's is used or changed.
+//! Downloads come from github.com (uv), releases.astral.sh (Python), pypi.org and files.pythonhosted.org (packages),
+//! huggingface.co (the model).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -88,7 +79,6 @@ const UV_ARCHIVE: (u64, &str) = (
     14_761_448,
     "9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1",
 );
-/// The one file of the archive that is used, and its own fingerprint.
 const UV_MEMBER: &str = "uv-aarch64-apple-darwin/uv";
 const UV_PROGRAM: (u64, &str) = (
     28_655_088,
@@ -108,17 +98,19 @@ const LEAST_MACOS: u32 = 15;
 
 const ENVIRONMENT: &str = "environment";
 
-/// The Python of the small model, when it is installed in `dir`.
 pub fn python_path(dir: &Path) -> PathBuf {
     dir.join("venv/bin/python")
 }
 
-/// The files of the small model, when it is installed in `dir`.
+/// Whether the Python in `dir` and its packages are as the installer leaves them, whatever model is there.
+pub fn has_python(dir: &Path) -> bool {
+    SmallModel::new(Mac::here()).has_environment(dir)
+}
+
 pub fn model_dir(dir: &Path) -> PathBuf {
     dir.join("model")
 }
 
-/// What decides whether a Mac can run the model.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Mac {
     /// The major version; `None` when the system does not tell.
@@ -197,7 +189,6 @@ impl SmallModel {
                 .is_ok_and(|m| m == self.environment_mark())
     }
 
-    /// Python with all packages, without the model.
     fn environment(&self, work: &Work) -> Result<(), Stop> {
         let dir = work.folder.path();
         work.folder.delete(ENVIRONMENT)?;
@@ -245,7 +236,6 @@ impl SmallModel {
         work.folder.delete("tools")
     }
 
-    /// The path of uv, downloaded, unpacked and checked.
     fn uv(&self, work: &Work) -> Result<PathBuf, Stop> {
         work.step(Step::Tools)?;
         let uv = work.folder.place("tools/uv")?;
@@ -273,7 +263,7 @@ impl SmallModel {
         Ok(uv)
     }
 
-    /// Whether the packages load on this Mac. The model is not loaded.
+    /// The model is not loaded.
     fn check(&self, work: &Work) -> Result<(), Stop> {
         let dir = work.folder.path();
         let mut c = prepared((self.locked_up)(dir, &python_path(dir)), work);
@@ -335,7 +325,6 @@ impl Plan for SmallModel {
 
     fn run(&self, work: &Work) -> Result<(), Stop> {
         work.folder.delete(SETTINGS_FILE)?;
-        // What a run that was broken off left behind.
         work.folder.delete(LOG)?;
         work.folder.delete(HOME)?;
         work.folder.make(HOME)?;

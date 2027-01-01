@@ -1,30 +1,13 @@
-//! The early open: an app named first in a sentence is opened while the user is still speaking ("open my notes
-//! and make ..."), and the rest is done at the final as ever.
-//!
-//! - What is opened is the resolver's business (`parse_early_open`: a fixed rule, no model) and the platform's
-//!   (`Runtime::set_early_open_probe`: the setting, and the name of an installed app).
-//! - The words of a partial are nearly all tentative until the user pauses for a second or two, so waiting for
-//!   committed ones would mean waiting for the end of the sentence. Instead the app has to stand for
-//!   `PARTIAL_STABLE_MS`, and so has the first word after the "and", unless another one follows it: long enough
-//!   for a half-heard word to be finished ("and" was "Andrea", "do" was "don't").
-//! - Only a tick opens. By then every partial that has arrived was heard, and the wait counts from the first tick
-//!   whose clock was read after the words came: a partial may wait behind a screen read, and is then handled with the
-//!   time at which that began.
-//! - It is always `Action::OpenApp` with no snapshot behind it (`OPEN_EARLY`), so no button can be pressed. With a
-//!   control of that name on the screen nothing is opened: the final decides which is meant, as ever. At most one per
-//!   utterance, and only when nothing else is going on.
-//! - Nobody waits for the app to come up, and the state stays `Listening`: whether it is there is seen on the screen
-//!   that the final reads. When the final names the same app first, the planner gets the user's own words and a note
-//!   about this part; when it says anything else, it is handled as if nothing had been opened.
-//! - Known limits: the final does not wait for an app that is still starting, and an app whose installed name is not
-//!   its name in front ("Visual Studio Code", "Code") counts as not seen. The planner is then told to look for it.
+//! The early open: an app named first in a sentence is opened while the user is still speaking.
+//! It is always `Action::OpenApp` with no snapshot behind it, so no button can be pressed.
 
 use super::super::resolver::{has_press_label, parse_early_open, parse_open_first, OpenFirst};
 use super::super::speech::{EndReason, PARTIAL_STABLE_MS};
 use super::super::target::{names_app, names_app_or_short};
 use super::*;
 
-/// How long something has been heard unchanged.
+/// How long something has been heard unchanged. The wait counts from the first tick after the words came:
+/// a partial may have waited behind a screen read.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Stood {
     heard: u64,
@@ -46,31 +29,27 @@ impl Stood {
     }
 }
 
-/// The app to open that the words heard so far name.
 #[derive(Clone, Debug)]
 struct Wish {
     session: u64,
     said: OpenFirst,
     addressed: bool,
     app: Stood,
-    /// The first word after the "and".
+    /// The first word after the "and": a half-heard one needs time to be finished ("do" was "don't").
     word: Stood,
-    /// When the newest partial came, by the runtime's clock and by that of the voice events.
+    /// By the runtime's clock; `heard_ts` by that of the voice events.
     heard: u64,
     heard_ts: u64,
 }
 
-/// An app that was opened while the user was speaking.
 #[derive(Clone, Debug)]
 pub(super) struct OpenedEarly {
-    /// The installed app's name.
     name: String,
     failed: bool,
 }
 
 impl OpenedEarly {
-    /// Whether the whole sentence asks for more than this app. `None`: the sentence does not begin with opening it,
-    /// or it was not opened.
+    /// Whether the sentence asks for more than this app. `None`: it does not begin with opening it, or it failed.
     pub(super) fn more_in(&self, text: &str) -> Option<bool> {
         parse_open_first(text)
             .filter(|o| !self.failed && names_app_or_short(&o.name, &self.name))
@@ -81,12 +60,10 @@ impl OpenedEarly {
         format!("Open {}", clip(&self.name))
     }
 
-    /// It is the app in front, whose name is `front`.
     pub(super) fn is_called(&self, front: &str) -> bool {
         names_app(&self.name, front)
     }
 
-    /// What the planner is told, with the app called `front` on the screen it gets.
     pub(super) fn note(&self, front: &str) -> String {
         let what = self.what();
         if self.is_called(front) {
@@ -101,15 +78,14 @@ impl OpenedEarly {
 struct Opening {
     session: u64,
     id: u64,
-    /// When, by the clock of the voice events.
+    /// By the clock of the voice events.
     ts_ms: u64,
     app: OpenedEarly,
 }
 
 #[derive(Debug, Default)]
 pub(super) struct Early {
-    /// The utterances that began and have not ended. With an earlier one among them its final is still to come, and
-    /// would find another app in front than the one it was said to.
+    /// With an earlier one still open, its final would find another app in front than the one it was said to.
     speaking: Vec<u64>,
     /// This utterance has had its one early open, or may not have one.
     tried: bool,
@@ -124,14 +100,13 @@ impl Early {
         self.wish = None;
     }
 
-    /// Sentences are transcribed one after the other, so with this one done those before it are over too, even if
-    /// their end was lost. A cancel does not wait for its turn and says nothing about them.
+    /// Sentences are transcribed in order, so those before this one are over too. A cancel does not wait for
+    /// its turn and says nothing about them.
     pub(super) fn end(&mut self, session: u64, reason: EndReason) {
         self.speaking
             .retain(|s| *s != session && (*s > session || reason == EndReason::Cancel));
     }
 
-    /// Another command, a stop or a kill: nothing more is opened early in this utterance, and what was is history.
     pub(super) fn forget(&mut self) {
         self.tried = true;
         self.wish = None;
@@ -142,7 +117,6 @@ impl Early {
         self.opened.as_ref().is_some_and(|o| o.session == session)
     }
 
-    /// The app that was opened and when, if the clause `text` asked for just that.
     pub(super) fn opened_by(&self, text: &str) -> Option<(OpenedEarly, u64)> {
         let o = self.opened.as_ref()?;
         (o.app.more_in(text) == Some(false)).then(|| (o.app.clone(), o.ts_ms))
@@ -153,19 +127,17 @@ impl Early {
         !self.speaking.is_empty()
     }
 
-    /// `session` is being heard, and no earlier final is still to come.
     pub(super) fn only_hears(&self, session: u64) -> bool {
         self.speaking == [session]
     }
 
-    /// The early open of the utterance whose final this is, if it had one.
     pub(super) fn take_for(&mut self, session: Option<u64>) -> Option<OpenedEarly> {
         self.opened
             .take_if(|o| Some(o.session) == session)
             .map(|o| o.app)
     }
 
-    /// The perform `id` ended so. `false`: it was not the early open.
+    /// `false`: the perform `id` was not the early open.
     pub(super) fn ended(&mut self, id: u64, disposition: Disposition) -> bool {
         match &mut self.opened {
             Some(o) if o.id == id => {
@@ -176,7 +148,6 @@ impl Early {
         }
     }
 
-    /// A partial of the utterance being heard.
     pub(super) fn hear(&mut self, session: u64, ts_ms: u64, said: &str, now: u64) {
         if self.tried {
             return;
@@ -197,7 +168,6 @@ impl Early {
         });
     }
 
-    /// The wish, once its words have stood long enough.
     fn ready(&mut self, now: u64) -> Option<Wish> {
         let w = self.wish.as_mut()?;
         let (app, word) = (w.app.long_enough(now), w.word.long_enough(now));
@@ -209,7 +179,7 @@ impl Early {
         (app && word).then(|| w.clone())
     }
 
-    /// How much sooner than at the final the app was opened, and whether the final names it too. No words.
+    /// Privacy: no words are logged.
     pub(super) fn log(&self, session: u64, final_ts_ms: u64, text: &str) {
         let Some(o) = self.opened.as_ref().filter(|o| o.session == session) else {
             return;
@@ -223,7 +193,7 @@ impl Early {
 }
 
 impl Runtime {
-    /// Open the app the user has named, once the words have stood long enough and if nothing is in the way.
+    /// Only a tick calls this: by then every partial that has arrived was heard.
     pub(super) fn open_early(&mut self, now: u64, fx: &mut Vec<Effect>) {
         let Some(w) = self.early.ready(now) else {
             return;
@@ -280,7 +250,6 @@ impl Runtime {
             && matches!(self.speech_started, Some((s, _)) if s == w.session)
             && self.early.only_hears(w.session)
             && (w.addressed || !self.name_required)
-            // The rest of the last command's sentence is that command's business.
             && !self.may_join_the_last()
     }
 }

@@ -1,5 +1,3 @@
-// What the words of a person permit, and above all what they do not.
-
 use proptest::prelude::*;
 use url::Url;
 
@@ -194,7 +192,6 @@ fn a_site_is_named_by_its_own_name() {
 }
 
 proptest! {
-    /// A sign that was not spoken is never in a command that counts as spoken, wherever it stands.
     #[test]
     fn a_sign_that_was_not_spoken_is_noticed(
         words in prop::collection::vec("[a-z]{2,6}", 2..5),
@@ -210,7 +207,6 @@ proptest! {
         prop_assert!(!spoke_command(&request, &with_sign), "{with_sign:?}");
     }
 
-    /// Whatever is said, a denial before a command is no permission for it.
     #[test]
     fn a_denied_command_is_not_wanted(
         denial in prop::sample::select(vec![

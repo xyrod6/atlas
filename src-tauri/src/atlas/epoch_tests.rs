@@ -1,6 +1,3 @@
-// Epoch cell and freshness gate. API: see the contract at the top of `epoch.rs`.
-// No sleeps: every time is a parameter.
-
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -62,8 +59,6 @@ proptest! {
         prop_assert_eq!(cell.current(), Epoch((threads * per) as u64));
     }
 }
-
-// --- freshness -------------------------------------------------------------
 
 const PID: i32 = 77;
 
@@ -151,13 +146,10 @@ fn self_caused_events_within_1500_ms_on_the_target_do_not_invalidate() {
 
 #[test]
 fn events_outside_the_self_action_window_invalidate() {
-    // 1501 ms after our action: someone else did it.
     let f = fresh_after(focus(PID, 11_501), attr(Some(10_000)));
     assert_eq!(f.may_act(11_000, 11_600), Err(NotFresh::ChangedSince));
-    // Before our action: not ours either.
     let f = fresh_after(focus(PID, 9_999), attr(Some(10_000)));
     assert_eq!(f.may_act(9_000, 10_100), Err(NotFresh::ChangedSince));
-    // We never acted.
     let f = fresh_after(focus(PID, 10_000), attr(None));
     assert_eq!(f.may_act(9_000, 10_100), Err(NotFresh::ChangedSince));
 }
@@ -199,7 +191,6 @@ fn a_window_count_change_is_never_noise_even_when_we_caused_it() {
             "{ev:?}"
         );
     }
-    // ...but another process's windows are not our business.
     let f = fresh_after(
         DeskEvent::WindowCreated {
             pid: PID + 1,
@@ -252,7 +243,6 @@ fn every_other_event_kind_counts_when_unexpected() {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 64, failure_persistence: None, ..ProptestConfig::default() })]
 
-    /// Noise and foreign events never block, whatever their timing.
     #[test]
     fn noise_and_foreign_events_never_block(times in prop::collection::vec(0u64..100_000, 0..20), snap in 0u64..100_000) {
         let mut f = Freshness::default();
@@ -266,7 +256,6 @@ proptest! {
         prop_assert_eq!(f.may_act(snap, snap + 2000), Ok(()));
     }
 
-    /// The gate is exactly: no later unexpected change, and not older than 2000 ms.
     #[test]
     fn may_act_matches_its_definition(change in 0u64..100_000, snap in 0u64..100_000, age in 0u64..4_000) {
         let f = fresh_after(focus(PID, change), attr(None));

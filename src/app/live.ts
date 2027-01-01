@@ -1,4 +1,3 @@
-// What Atlas is doing right now, from its status and its state events.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { atlasGetStatus, atlasSetEnabled, onAtlasLayout, onAtlasState, type AtlasAvailability, type AtlasPermissions, type AtlasStatus, type AtlasUiState, type AtlasVoice } from "../lib/atlasIpc";
 
@@ -85,13 +84,12 @@ export function useLive(permissions: AtlasPermissions | null): LiveControl {
   return { live, switching, setEnabled, refresh };
 }
 
-const WORKING: readonly AtlasUiState[] = ["thinking", "acting", "confirming", "paused"];
-/** A request is under way: there is something to stop. */
+const WORKING: readonly AtlasUiState[] = ["thinking", "acting", "waiting", "confirming", "paused"];
 export const isWorking = (live: Live | null) => live?.availability === "running" && WORKING.includes(live.state);
 
 export type Tone = "off" | "ready" | "busy" | "wait" | "bad";
 
-/** The state in a person's words. `mic`: the microphone is open. */
+/** `mic`: the microphone is open. */
 export function describe(live: Live | null, mic: boolean): { title: string; tone: Tone } {
   if (!live) return { title: "Starting…", tone: "off" };
   switch (live.availability) {
@@ -111,6 +109,8 @@ export function describe(live: Live | null, mic: boolean): { title: string; tone
       return { title: "Thinking", tone: "busy" };
     case "acting":
       return { title: "Working", tone: "busy" };
+    case "waiting":
+      return { title: "Waiting for the right moment", tone: "busy" };
     case "confirming":
       return { title: "Waiting for your answer", tone: "wait" };
     case "paused":

@@ -1,6 +1,4 @@
-//! Spec of the turns that a model with commands gets although they are not plain steps of its own (`steps`): after a
-//! step that cannot be told, on a screen that was cut off, for a word that a control is called by, and after a step
-//! that stopped, showed nothing or is not known to have worked. And what stays the planner's in each case.
+//! Turns that a model with commands gets although they are not plain steps of its own, and what stays the planner's.
 
 use super::commands_tests::{
     asked, at, command, did, key, led_as, play, screen, so_far, unsure, DONE, READY, TWO,
@@ -14,7 +12,6 @@ use crate::atlas::action::Action;
 use crate::atlas::model::{NodeId, PageState, Rect, Snapshot};
 use crate::atlas::runtime::{Input, TurnInfo};
 
-/// A model that was trained on histories with an unknown step.
 const GAPS: &str = r#"{"ready": true, "steps": 0.95, "commands": true, "gaps": true}"#;
 const GAP: &str = "did something else here";
 const CROP: &str = "clicked AXButton \"Crop\"";
@@ -38,7 +35,6 @@ fn questions(r: &Rig) -> usize {
     asked(r).lines().count()
 }
 
-/// The screen is read once more, and nobody was asked.
 fn looks(got: &[Input]) -> bool {
     matches!(got, [Input::PlannerReplan { .. }])
 }
@@ -76,8 +72,6 @@ fn cut(mut s: Snapshot) -> Snapshot {
     s
 }
 
-// ---- a step that cannot be told -------------------------------------------------------------------
-
 #[test]
 fn a_step_that_cannot_be_told_is_told_as_something_else_and_the_model_goes_on() {
     for (says, before) in [
@@ -86,7 +80,6 @@ fn a_step_that_cannot_be_told_is_told_as_something_else_and_the_model_goes_on() 
             format!("click @1\n{NAMELESS}\nclick @2"),
             format!("{CROP}; {GAP}; {SAVE}"),
         ),
-        // Each step has its line, a key that was pressed three times is one.
         (
             "rightclick @1\nkey f5 x3".to_string(),
             format!("{GAP}; {GAP}"),
@@ -112,7 +105,6 @@ fn a_step_that_cannot_be_told_is_told_as_something_else_and_the_model_goes_on() 
     assert_eq!(planned(&r), 1);
 }
 
-/// `sent` has a place for each press, the history only one for the key.
 #[test]
 fn of_a_turn_that_stopped_after_a_key_that_cannot_be_told_nothing_else_is_told() {
     let says = [&format!("{NAMELESS} x3\nclick @1"), "done"];
@@ -129,7 +121,6 @@ fn of_a_turn_that_stopped_after_a_key_that_cannot_be_told_nothing_else_is_told()
     assert_eq!(so_far(&r), ["nothing", GAP]);
 }
 
-/// Nobody can say how much of the text is there: the planner looks first.
 #[test]
 fn after_a_text_that_went_out_in_part_the_planner_has_the_next_turn_and_then_the_model() {
     let says = ["type @1 \"plans\"", "wait 100", "done"];
@@ -152,7 +143,6 @@ fn after_a_text_that_went_out_in_part_the_planner_has_the_next_turn_and_then_the
     assert_eq!(so_far(&r), ["nothing", GAP]);
 }
 
-/// The planner's turns `says`, the last of them with `turn`; whether the model's "1" after them ends the task.
 fn ends(says: &[&str], unverified: bool) -> bool {
     let mut answers = vec![unsure(); says.len()];
     answers.push(sure_done());
@@ -169,8 +159,6 @@ fn ends(says: &[&str], unverified: bool) -> bool {
     planned(&r) == says.len() - 1
 }
 
-/// "Finished" never rests on a step that nobody can name: only a later turn of the planner, all of it told and seen to
-/// work, counts as it does without such a step.
 #[test]
 fn that_all_is_done_is_not_believed_right_after_such_a_step() {
     assert!(ends(&["click @1"], false), "without one");
@@ -180,12 +168,8 @@ fn that_all_is_done_is_not_believed_right_after_such_a_step() {
     assert!(!ends(&[NAMELESS, "click @1"], true), "nor seen to work");
 }
 
-// ---- text that waits for Return, and dialogs, end nothing -----------------------------------------
-
 type Placed = fn(&mut Snapshot);
 
-/// Whether the model's certain "1" ends the task after the planner's turns `says`, in the first of which it saw a
-/// field "Name" with `holds[0]`, and after each of them the next of `holds`. The field and its app are `place`d.
 fn ends_with_text(place: Placed, says: &[&str], holds: &[&str]) -> bool {
     let msg = "open it and type plans";
     let mut answers = vec![unsure(); says.len()];
@@ -216,7 +200,6 @@ fn elsewhere(s: &mut Snapshot) {
 fn search(s: &mut Snapshot) {
     s.nodes[2].subrole = Some("AXSearchField".to_string());
 }
-/// The cursor stays in the field.
 fn search_with_results(s: &mut Snapshot) {
     search(s);
     if s.nodes[2].value.as_deref() == Some("plans") {
@@ -255,7 +238,6 @@ fn terminal(s: &mut Snapshot) {
     s.app.bundle_id = "com.googlecode.iterm2".to_string();
 }
 
-/// However the planner's steps were seen to work, and in whatever turn the text was typed.
 #[test]
 fn while_text_may_wait_for_return_the_model_ends_nothing() {
     let name = "type @1 \"plans\"";
@@ -464,11 +446,9 @@ fn while_a_dialog_or_a_menu_is_open_the_model_ends_nothing() {
     assert!(!ends(|s| s.nodes[3].subrole = Some("AXDialog".to_string())));
 }
 
-/// Where the planner's text went is not known, but that it was typed is.
 #[test]
 fn no_text_is_typed_a_second_time_after_such_a_step() {
     let msg = "put plans and then Maria in and save it";
-    // Where the text went cannot be seen on the next screen.
     let typed = "type \"plans\"";
     for (says, text, label, goes) in [
         (typed, "Maria", "x", true),
@@ -476,7 +456,6 @@ fn no_text_is_typed_a_second_time_after_such_a_step() {
         (typed, "Plans", "x", false),
         (NAMELESS, "Maria", "x", true),
         (NAMELESS, "Maria", "maria was here", false),
-        // Without a step that is not known the model may do so.
         ("click @2", "Maria", "maria was here", true),
     ] {
         let answers = [unsure(), picks(0), writes(text)];
@@ -494,9 +473,7 @@ fn no_text_is_typed_a_second_time_after_such_a_step() {
     }
 }
 
-// ---- a screen that was cut off --------------------------------------------------------------------
-
-/// Whether the model's step `pick` is made for `msg` on such a screen: the last button is out of view.
+/// The screen's last button is out of view.
 fn made(msg: &str, buttons: &[&str], pick: String) -> Vec<Action> {
     let menu = vec![command("Memory", "cmd+m")];
     let (mut r, _) = play(READY, &[pick], Some(menu));
@@ -521,10 +498,8 @@ fn on_a_screen_that_was_cut_off_a_control_that_the_request_names_is_clicked() {
     ] {
         assert_eq!(made(msg, &all, picks(i)).len(), usize::from(goes), "{msg}");
     }
-    // Two of that name.
     let twins = ["Memory", "Memory", "x"];
     assert!(made("open Memory", &twins, picks(0)).is_empty());
-    // Everything else on it is the planner's: a command, "0", "1" and what is not certain.
     for pick in [
         picks(4),
         r#""pick": "planner", "p": 1.0"#.to_string(),
@@ -543,7 +518,6 @@ fn cut_below(s: Snapshot) -> Snapshot {
     }
 }
 
-/// `made` where only what is out of view was not read; and whether the model was asked.
 fn made_in_view(msg: &str, pick: String) -> (Vec<Action>, bool) {
     let menu = vec![command("Running Programs", "cmd+p")];
     let (mut r, _) = play(READY, &[pick], Some(menu));
@@ -586,13 +560,11 @@ fn a_request_that_goes_beyond_what_is_in_view_is_the_planners_on_a_screen_that_w
     ] {
         assert_eq!(made_in_view(msg, picks(0)), (vec![], false), "{msg}");
     }
-    // But for a control that it names.
     let msg = "open Memory and show all of it";
     assert_eq!(made_in_view(msg, picks(0)), (vec![Action::Press], true));
     assert_eq!(made_in_view(msg, picks(1)), (vec![], true));
 }
 
-/// What the model's `answer` comes to after its own first step for `msg`, on the screen `then`.
 fn ends_on(msg: &str, answer: &str, turn: TurnInfo, then: Snapshot) -> bool {
     let answers = [picks(0), answer.to_string()];
     let (mut r, _) = play(READY, &answers, Some(Vec::new()));
@@ -644,7 +616,6 @@ fn a_step_that_shows_nothing_is_not_repeated_for_ever_on_a_screen_that_was_cut_o
     assert!(made <= 3, "{made}");
 }
 
-/// What `msg` comes to on a screen with a text field, whose name comes first, and more below that was not read.
 fn typed_into(msg: &str, field: &str, text: &str, whole: bool) -> Vec<Action> {
     let answers = [picks(0), writes(text)];
     let (mut r, _) = play(READY, &answers, Some(Vec::new()));
@@ -655,7 +626,6 @@ fn typed_into(msg: &str, field: &str, text: &str, whole: bool) -> Vec<Action> {
     got
 }
 
-/// One more of that name may be below: the request says which one it means, and what is in view does not.
 #[test]
 fn a_control_that_the_request_tells_from_others_of_its_name_is_the_planners_on_a_screen_that_was_cut_off(
 ) {
@@ -677,7 +647,6 @@ fn a_control_that_the_request_tells_from_others_of_its_name_is_the_planners_on_a
         ("call the home phone", "Phone", false),
         ("open the comment", "Comment", true),
         ("go to the reply page and thank Anna", "Reply", true),
-        // There is only one of these.
         ("move plan-2.txt to the bin", "plan-2.txt", true),
         ("make cell B3 bold", "B3", true),
     ] {
@@ -688,12 +657,10 @@ fn a_control_that_the_request_tells_from_others_of_its_name_is_the_planners_on_a
             assert_eq!(got.len(), usize::from(whole || goes), "{msg} {whole}");
         }
     }
-    // Her comment comes first, and only then is the button hers.
     let (mut r, _) = play(READY, &[picks(0)], Some(Vec::new()));
     let now = cut_below(placed(&["Reply", "x"], "1"));
     let msg = "find the comment from Anna and reply";
     assert!(did(&r.go(msg, at(0), now)).is_empty());
-    // Once a step went there, it is hers.
     let says = ["click @1", "done"];
     let mut r = led_as(READY, &says, &[unsure(), picks(1)], Vec::new(), None);
     let now = |i: &str| cut_below(placed(&["Comment from Anna", "Reply", "x"], i));
@@ -701,7 +668,6 @@ fn a_control_that_the_request_tells_from_others_of_its_name_is_the_planners_on_a
     assert_eq!(did(&r.go(msg, at(1), now("2"))), [Action::Press]);
 }
 
-/// Three are in view and ticked, the others are below.
 #[test]
 fn of_several_things_the_model_does_not_say_that_all_is_done_on_a_screen_that_was_cut_off() {
     for whole in [true, false] {
@@ -728,7 +694,6 @@ fn of_several_things_the_model_does_not_say_that_all_is_done_on_a_screen_that_wa
         ("crop them", false),
         ("crop page 7", false),
         ("crop the 7th", false),
-        // Names are no such words, nor is what a step had on it.
         ("crop it in Photos", true),
         ("crop notes-7.png", true),
         ("crop the address", true),
@@ -743,7 +708,6 @@ fn of_several_things_the_model_does_not_say_that_all_is_done_on_a_screen_that_wa
     }
 }
 
-/// The text is what was asked for, digits and all.
 #[test]
 fn what_was_typed_counts_as_done_on_a_screen_that_was_cut_off() {
     for (msg, text) in [("type 45", "45"), ("type apples", "apples")] {
@@ -795,7 +759,6 @@ fn a_step_of_the_planner_that_was_not_seen_is_looked_for_once_more_on_a_screen_t
     }
 }
 
-/// The planner's text may stand in a field that a scroll took out of view.
 #[test]
 fn after_a_step_that_cannot_be_told_no_text_is_typed_on_a_screen_that_was_cut_off() {
     let msg = "put plans and then Maria in and save it";
@@ -814,7 +777,6 @@ fn after_a_step_that_cannot_be_told_no_text_is_typed_on_a_screen_that_was_cut_of
     }
 }
 
-/// Which button it presses is known when all in view was read, and what has the cursor.
 #[test]
 fn return_goes_out_where_all_in_view_was_read_and_the_focus_is_known() {
     for (view_cut, focus, goes) in [
@@ -835,8 +797,7 @@ fn return_goes_out_where_all_in_view_was_read_and_the_focus_is_known() {
     }
 }
 
-/// A scroll of the planner's is no step, a page key is one that cannot be told; the look that may come first changes
-/// nothing about that, nor about who says that all is done.
+/// A scroll of the planner's is no step, a page key is one that cannot be told.
 #[test]
 fn after_a_scroll_on_a_screen_that_was_cut_off_the_model_goes_on_and_does_not_end_the_task() {
     let now = |i: &str| cut_below(placed(&["Crop", "Save", "x"], i));
@@ -861,7 +822,6 @@ fn after_a_scroll_on_a_screen_that_was_cut_off_the_model_goes_on_and_does_not_en
     }
 }
 
-/// The model without commands, on a page of which only what is out of view was not read.
 #[test]
 fn a_model_without_commands_is_asked_where_all_in_view_was_read() {
     let old = r#"{"ready": true, "steps": 0.95}"#;
@@ -874,10 +834,6 @@ fn a_model_without_commands_is_asked_where_all_in_view_was_read() {
     }
 }
 
-// ---- a step that waits for something ----------------------------------------------------------------
-
-/// The buttons that the model presses for `msg` when it is sure of `picks` one after the other, and whether the
-/// planner was asked at the end.
 fn goes(msg: &str, buttons: &[&str], picked: &[usize]) -> (Vec<String>, bool) {
     let answers: Vec<String> = picked.iter().map(|i| picks(*i)).collect();
     let (mut r, _) = play(READY, &answers, Some(Vec::new()));
@@ -930,7 +886,6 @@ fn a_step_that_waits_for_something_is_the_planners_and_those_before_it_are_not()
     }
 }
 
-/// The model is done with its own steps: that is not the end of the task, and after the planner's turn it has no more.
 #[test]
 fn a_request_with_a_step_that_waits_ends_only_with_the_planner() {
     let msg = "Press Start. Then press Catch when the counter shows 5 or less";
@@ -968,9 +923,6 @@ fn plain_steps_are_still_the_models() {
     assert_eq!(got, (vec!["Save".to_string(), "Close".to_string()], false));
 }
 
-// ---- a word that a control is called by -----------------------------------------------------------
-
-/// What the model's `pick` comes to for `msg` when the screen has these buttons, and whether it was asked.
 fn answered(msg: &str, buttons: &[&str], pick: usize) -> (bool, bool) {
     let (mut r, _) = play(READY, &[picks(pick)], Some(Vec::new()));
     let got = did(&r.go(msg, at(0), screen(buttons, "1")));
@@ -994,13 +946,10 @@ fn a_word_that_keeps_a_request_from_the_model_does_not_where_a_control_is_called
     ] {
         let screen = [name, "Something else"];
         assert_eq!(answered(msg, &screen, 0), (true, true), "{msg}");
-        // It is certain of another one.
         assert_eq!(answered(msg, &screen, 1), (true, false), "{msg}");
-        // Nothing here is called so.
         let other = ["Something else", "Memory"];
         assert_eq!(answered(msg, &other, 0), (false, false), "{msg}");
     }
-    // A command is called so too.
     let msg = "jump to today and show the week";
     let menu = vec![command("Go to Today", "cmd+t")];
     let (mut r, _) = play(READY, &[picks(2)], Some(menu));
@@ -1029,7 +978,6 @@ fn what_only_eyes_or_a_writer_can_do_stays_the_planners_whatever_a_control_is_ca
     ] {
         assert_eq!(answered(msg, &[name, "x"], 0), (false, false), "{msg}");
     }
-    // More than the words of the request in the name, or not all the words that it is about.
     for (msg, name) in [
         ("make it red", "Red wine"),
         ("mark the cheapest item in the last row", "Last"),
@@ -1039,7 +987,6 @@ fn what_only_eyes_or_a_writer_can_do_stays_the_planners_whatever_a_control_is_ca
     }
 }
 
-/// "Reply" is only the beginning, and the text is the planner's.
 #[test]
 fn such_a_request_ends_and_writes_only_with_the_planner() {
     let msg = "reply to this mail that Sunday is fine";
@@ -1055,7 +1002,6 @@ fn such_a_request_ends_and_writes_only_with_the_planner() {
         assert!(did(&r.go(msg, at(1), field("2"))).is_empty());
         assert_eq!((questions(&r), planned(&r)), (2, 1));
     }
-    // Every word of this one was accounted for.
     let answers = [picks(0), DONE.to_string()];
     let (mut r, _) = play(READY, &answers, Some(Vec::new()));
     let msg = "go to today, please";
@@ -1084,8 +1030,6 @@ fn a_box_that_is_chosen_by_its_name_is_ticked_and_a_switch_is_not() {
     }
 }
 
-// ---- one more look ----------------------------------------------------------------------------------
-
 fn halted(index: u32) -> TurnInfo {
     TurnInfo {
         halted: true,
@@ -1107,7 +1051,6 @@ fn a_step_of_the_model_that_did_not_go_out_is_tried_once_more_after_a_look_and_n
     assert!(looks(&r.go(save, halted(1), now("1"))));
     assert_eq!(did(&r.go(save, at(2), now("1"))), key("cmd+s"));
     assert_eq!(so_far(&r), ["nothing", "nothing"], "it was not done");
-    // Not a third time, nor after the planner's turn.
     assert!(did(&r.go(save, halted(3), now("1"))).is_empty());
     assert_eq!((questions(&r), planned(&r)), (2, 1));
     assert!(!r.planned().contains("already done"), "nothing was");
@@ -1129,7 +1072,6 @@ fn after_a_step_that_did_not_go_out_the_model_does_not_say_that_all_is_done() {
     assert!(!told.contains("was not seen to change"), "{told}");
 }
 
-/// The planner's own command failed: the model sees the same screen and what was done before.
 #[test]
 fn after_a_command_of_the_planner_that_did_not_go_out_the_model_is_asked_on_a_new_look() {
     let says = ["click @1\nclick @2", "done"];
@@ -1165,7 +1107,6 @@ fn the_planner_still_learns_after_a_look_why_its_command_did_not_go_out() {
     assert_eq!(r.planned().matches("refused_covered").count(), 1);
 }
 
-/// Whatever is on the screen, such a request is the planner's: the look would only cost its wait.
 #[test]
 fn a_request_that_is_always_the_planners_gets_no_second_look() {
     let says = ["click @1", "done"];
@@ -1184,7 +1125,6 @@ fn a_request_that_is_always_the_planners_gets_no_second_look() {
     }
 }
 
-/// The planner wrote `done` after it: only the planner says whether that holds, and the runtime counts such turns.
 #[test]
 fn there_is_no_look_after_a_turn_in_which_the_planner_said_done() {
     for says in ["click @1\ndone", "click @99\nclick @1\ndone"] {
@@ -1197,15 +1137,13 @@ fn there_is_no_look_after_a_turn_in_which_the_planner_said_done() {
     }
 }
 
-/// A menu command was seen to work, and the window changes a moment later.
 #[test]
 fn a_screen_that_the_planners_step_has_not_changed_is_looked_at_once_more() {
     let says = ["click @1", "done"];
     for (then, answer, goes) in [
         ("2", picks(1), true),
-        // It stays as it is, like after Copy: the model knows of a step that it did not know of before.
+        // Stays as it is, like after Copy, but the model knows of a step it did not know of before.
         ("1", picks(1), true),
-        // But nothing there shows that all is done.
         ("1", sure_done(), false),
         ("2", sure_done(), true),
     ] {
@@ -1217,7 +1155,6 @@ fn a_screen_that_the_planners_step_has_not_changed_is_looked_at_once_more() {
         assert_eq!(so_far(&r), ["nothing", CROP]);
         assert_eq!(planned(&r) == 1, goes, "{then} {answer}");
     }
-    // It did nothing: the model would answer the same.
     let says = ["wait 100", "done"];
     let mut r = led_as(READY, &says, &[unsure()], Vec::new(), None);
     r.go(TWO, at(0), two("1"));
@@ -1225,7 +1162,6 @@ fn a_screen_that_the_planners_step_has_not_changed_is_looked_at_once_more() {
     assert_eq!((questions(&r), planned(&r)), (1, 2));
 }
 
-/// The text of the model was typed, and not seen: a new look shows whether it is there.
 #[test]
 fn a_text_that_was_not_seen_is_looked_for_once_more() {
     let msg = "write plans and save it";
@@ -1263,8 +1199,6 @@ fn a_menu_bar_that_has_no_answer_is_read_once_more_in_a_task() {
     assert_eq!((questions(&r), planned(&r)), (0, 2));
 }
 
-// ---- a button that would be the wrong one ------------------------------------------------------------
-
 /// The button would be pressed in the wrong place: Bob's mail is open, "Left" aligns a text, and "Last page" turns to
 /// the end of a list.
 #[test]
@@ -1289,7 +1223,6 @@ fn a_control_that_has_the_word_but_not_what_it_is_about_is_not_pressed() {
     }
 }
 
-/// A step that has only the noun does not make the button "Left" the right one.
 #[test]
 fn a_side_is_told_only_together_with_what_is_on_it() {
     let msg = "select the left column and make it bold";
@@ -1324,8 +1257,7 @@ fn that_all_is_done_is_not_believed_while_no_step_was_called_by_such_a_word() {
     assert_eq!((questions(&r), planned(&r)), (2, 2), "the planner says it");
 }
 
-/// What `msg` comes to when the model picks the first button on two screens, each with its buttons; the second was
-/// cut off, and the first if `cut_first`.
+/// The model picks the first button on two screens; the second was cut off, and the first if `cut_first`.
 fn after_one(msg: &str, cut_first: bool, first: &str, then: &str) -> (usize, usize) {
     let (mut r, _) = play(READY, &[picks(0), picks(0)], Some(Vec::new()));
     let one = placed(&[first, "x"], "1");
@@ -1335,7 +1267,6 @@ fn after_one(msg: &str, cut_first: bool, first: &str, then: &str) -> (usize, usi
     (one, two)
 }
 
-/// The form may as well be below what is in view.
 #[test]
 fn nothing_is_clicked_twice_in_a_row_where_only_what_is_out_of_view_was_not_read() {
     let msg = "press Next and fill in my name";
@@ -1350,7 +1281,6 @@ fn nothing_is_clicked_twice_in_a_row_where_only_what_is_out_of_view_was_not_read
     }
 }
 
-/// "the cheapest" needs eyes, a town does not.
 #[test]
 fn a_name_or_a_noun_that_ends_in_est_is_no_superlative() {
     for msg in [
@@ -1363,7 +1293,6 @@ fn a_name_or_a_noun_that_ends_in_est_is_no_superlative() {
         "send the contest request",
     ] {
         assert_eq!(unfit_with_commands(msg), None, "{msg}");
-        // Nor on a screen that was cut off.
         let (mut r, _) = play(READY, &[unsure()], Some(Vec::new()));
         r.go(msg, at(0), cut_below(placed(&["Crop", "x"], "1")));
         assert_eq!(questions(&r), 1, "{msg}");
@@ -1379,7 +1308,6 @@ fn a_name_or_a_noun_that_ends_in_est_is_no_superlative() {
         r.go(msg, at(0), cut_below(placed(&["Crop", "x"], "1")));
         assert_eq!(questions(&r), 0, "{msg}");
     }
-    // One click, as far as the words go.
     assert!(one_click("open Brest"));
     assert!(one_click("open the guest list"));
     assert!(!one_click("open the latest list"));
@@ -1387,14 +1315,12 @@ fn a_name_or_a_noun_that_ends_in_est_is_no_superlative() {
 
 #[test]
 fn on_a_screen_that_was_cut_off_nothing_is_clicked_twice_or_too_early() {
-    // The form was not read.
     let msg = "press Next and fill in my name";
     assert_eq!(after_one(msg, true, "Next", "Next"), (1, 0));
     // Its told name is shorter than the name.
     let long = "Next page of the very long registration form for new members";
     let msg = format!("press {long}");
     assert_eq!(after_one(&msg, true, long, long), (1, 0));
-    // Another mail is selected, Anna's was not read.
     let msg = "open the mail from Anna and click Forward";
     assert!(made(msg, &["Forward", "x"], picks(0)).is_empty());
     assert!(made(
@@ -1406,7 +1332,6 @@ fn on_a_screen_that_was_cut_off_nothing_is_clicked_twice_or_too_early() {
     assert_eq!(after_one(msg, false, "Anna", "Forward"), (1, 1));
 }
 
-/// The address bar had the word before anything was typed.
 #[test]
 fn a_text_that_stood_in_another_field_before_does_not_prove_the_typing() {
     let msg = "write plans and save it";
@@ -1434,7 +1359,6 @@ fn a_text_that_stood_in_another_field_before_does_not_prove_the_typing() {
     }
 }
 
-/// The history of the task comes with every turn; only the last few of the notes are shown.
 #[test]
 fn after_a_look_the_planner_reads_its_own_mistake_and_the_history_once() {
     let mut r = led_as(
@@ -1474,7 +1398,6 @@ fn a_step_that_the_planner_tried_in_vain_is_tried_once_by_the_model() {
     assert_eq!((questions(&r), planned(&r)), (2, 2));
 }
 
-/// The field got another name when the text was in it.
 #[test]
 fn a_text_that_the_planner_typed_is_not_typed_again_into_a_field_of_another_name() {
     let msg = "put plans and then Maria in and save it";
@@ -1504,9 +1427,6 @@ fn a_toggle_is_a_switch_too() {
     assert!(did(&r.go(msg, at(0), s)).is_empty());
 }
 
-// ---- finding and replacing ----------------------------------------------------------------------------
-
-/// A window with a text, and below it the bar that looks for one text and puts another in its place.
 fn with_find_bar(text: &str, find: &str, replace: &str) -> Snapshot {
     let mut s = screen(&["Text", "Find", "Replace", "Done"], "Untitled");
     for (n, role, value) in [
@@ -1520,7 +1440,6 @@ fn with_find_bar(text: &str, find: &str, replace: &str) -> Snapshot {
     s
 }
 
-/// Both texts were typed, but the button closed the bar and replaced nothing.
 #[test]
 fn that_a_text_was_replaced_is_believed_only_when_the_document_shows_it() {
     let old = "Dinner with Anna is on Tuesday at seven.";
@@ -1529,7 +1448,6 @@ fn that_a_text_was_replaced_is_believed_only_when_the_document_shows_it() {
     for (text, find, replace, over) in [
         (old, "Tuesday", "Thursday", false),
         (old, "", "", false),
-        // It was typed beside the old one.
         ("Thursday Dinner with Anna is on Tuesday.", "", "", false),
         ("Dinner with Anna is at seven.", "", "Thursday", false),
         (new, "Tuesday", "Thursday", true),
@@ -1552,12 +1470,10 @@ fn that_a_text_was_replaced_is_believed_only_when_the_document_shows_it() {
             assert_eq!(got.len(), 1, "step {i}");
         }
         r.go(msg, at(3), with_find_bar(text, find, replace));
-        // Four steps and two texts.
         assert_eq!((questions(&r), planned(&r) == 0), (6, over), "{text}");
     }
 }
 
-/// Whether "1" ends `msg` after one click, when the text of the window was `old` and is `new`.
 fn believed(msg: &str, old: &str, new: &str) -> bool {
     let (mut r, _) = play(READY, &[picks(3), sure_done()], Some(Vec::new()));
     assert_eq!(did(&r.go(msg, at(0), with_find_bar(old, "", ""))).len(), 1);
@@ -1585,7 +1501,6 @@ fn what_is_to_be_replaced_by_what_is_read_from_the_request() {
             "change from Tuesday to Thursday",
             "Report for Anna on Thursday",
         ),
-        // One text is a part of the other.
         (
             "change Anna to Anna Maria",
             "Report for Anna Maria on Tuesday",
@@ -1598,7 +1513,6 @@ fn what_is_to_be_replaced_by_what_is_read_from_the_request() {
     // The text was never there: the screen does not tell. The name of a file may just not be shown.
     assert!(!believed("change Monday to Friday", old, "Friday"));
     assert!(believed("rename Plans to Ideas", old, "Ideas"));
-    // It is no text that is called by what it is.
     assert!(believed("change the size to large", old, old));
     assert!(believed(
         "change to the large size, then go to the note",
@@ -1607,10 +1521,7 @@ fn what_is_to_be_replaced_by_what_is_read_from_the_request() {
     ));
 }
 
-// ---- whether all that was asked is done ---------------------------------------------------------------
-
-/// The model makes `steps`, each with what it picks and types, on `buttons` (a name that ends in "=" is a field), and
-/// says then that all is done: whether that ends the task.
+/// In `buttons`, a name that ends in "=" is a field.
 fn done_after(msg: &str, buttons: &[&str], steps: &[(usize, &str)]) -> bool {
     let mut answers = Vec::new();
     for (i, text) in steps {
@@ -1634,7 +1545,6 @@ fn done_after(msg: &str, buttons: &[&str], steps: &[(usize, &str)]) -> bool {
     planned(&r) == 0
 }
 
-/// A setting or a cell is no text of a document: that it was chosen or typed is all there is to see.
 #[test]
 fn a_setting_that_was_changed_is_done_once_the_new_one_was_chosen() {
     for (msg, buttons, steps) in [
@@ -1661,13 +1571,11 @@ fn a_setting_that_was_changed_is_done_once_the_new_one_was_chosen() {
         assert!(done_after(msg, buttons, steps), "{msg}");
     }
     for (msg, buttons, steps) in [
-        // Only the bar that finds and replaces.
         (
             "change Tuesday to Thursday",
             &["Find=", "Replace=", "Done"][..],
             &[(0, "Tuesday"), (0, "Thursday"), (0, "")][..],
         ),
-        // The old one was chosen, or a control that has more to it.
         ("change Anna to Anna Maria", &["Anna", "x"], &[(0, "")]),
         (
             "change Tuesday to Thursday",
@@ -1703,7 +1611,6 @@ fn where_every_text_is_to_be_replaced_none_may_be_left() {
         "bus, bulb",
         "train, bulb"
     ));
-    // One of them will do otherwise.
     let answers = [picks(1), writes("Thursday"), sure_done()];
     let (mut r, _) = play(READY, &answers, Some(Vec::new()));
     let msg = "change Tuesday to Thursday";
@@ -1714,7 +1621,6 @@ fn where_every_text_is_to_be_replaced_none_may_be_left() {
     assert!(believed(msg, "Report", "Invoice"));
 }
 
-/// It was replaced, and the window that shows it is closed by the next step.
 #[test]
 fn a_text_that_was_seen_to_be_replaced_need_not_be_shown_at_the_end() {
     for (typed, over) in [("Thursday", true), ("Tuesday", false)] {
@@ -1728,7 +1634,6 @@ fn a_text_that_was_seen_to_be_replaced_need_not_be_shown_at_the_end() {
     }
 }
 
-/// The button answers the mail that is open, however the request says whom to write to.
 #[test]
 fn reply_is_pressed_only_for_the_mail_that_is_open() {
     for msg in [
@@ -1741,7 +1646,6 @@ fn reply_is_pressed_only_for_the_mail_that_is_open() {
         "open the mail from Peter, reply and save it",
     ] {
         assert!(!answered(msg, &["Reply", "x"], 0).1, "{msg}");
-        // Peter's was opened.
         let says = ["click @1", "done"];
         let mut r = led_as(READY, &says, &[picks(1), picks(1)], Vec::new(), None);
         let now = |i: &str| screen(&["Peter, the invoice", "Reply"], i);
@@ -1785,8 +1689,7 @@ fn other_words_for_the_same_place_or_text_do_not_make_a_wrong_control_the_right_
     }
 }
 
-/// Whether the model's click on `name` is made for `msg` where only what is out of view was not read, and where a
-/// part of what is in view was not.
+/// (only what is out of view was not read, a part of what is in view was not)
 fn clicked_when_cut(msg: &str, name: &str) -> (bool, bool) {
     let one = |view_cut: bool| {
         let (mut r, _) = play(READY, &[picks(0)], Some(Vec::new()));
@@ -1819,13 +1722,11 @@ fn what_comes_first_in_the_request_is_done_first_on_a_screen_that_was_cut_off() 
     }
     assert!(clicked_when_cut("open report.pdf", "report.pdf").1);
     assert!(clicked_when_cut("open privacy and security", "Privacy and Security").1);
-    // The step did not say what is in the picture, but it did what the part is about.
     let msg = "crop the picture and click Share";
     let (mut r, _) = play(READY, &[picks(0), picks(0)], Some(Vec::new()));
     r.go(msg, at(0), placed(&["Crop", "x"], "1"));
     let got = did(&r.go(msg, at(1), cut(placed(&["Share", "x"], "2"))));
     assert_eq!(got, [Action::Press]);
-    // Which city it is.
     let msg = "put Vienna in the city for work";
     assert_eq!(typed_into(msg, "City", "Vienna", false), []);
     assert_eq!(typed_into(msg, "City", "Vienna", true).len(), 1);
@@ -1845,9 +1746,6 @@ fn a_step_that_is_called_all_or_last_did_that_on_a_screen_that_was_cut_off() {
     }
 }
 
-// ---- right steps that the model may take ------------------------------------------------------------------
-
-/// Whether the model's click on `box_`, a box that is `on` or not, is made for `msg`.
 fn ticked(msg: &str, box_: &str, on: bool) -> bool {
     let mut s = screen(&[box_, "x"], "1");
     let value = if on { "1" } else { "0" };
@@ -1881,7 +1779,6 @@ fn a_box_that_the_request_names_is_ticked() {
         ("order it without garden notes and save it", "Garden notes"),
         ("sign me up for recipes, no garden notes", "Garden notes"),
         ("turn on the info pane, then open the list", "Show Dock"),
-        // Not in a form that is known, or not by the whole name.
         (
             "Sign up anna@example.org for garden notes emails and save it.",
             "Garden notes",
@@ -1968,7 +1865,6 @@ fn a_button_that_shares_a_word_with_the_request_may_still_do_its_deed() {
     }
 }
 
-/// Also the name of a file or a folder, or a reason, may hide one.
 #[test]
 fn return_is_not_pressed_where_the_request_has_the_word_of_a_deed() {
     let goes = |msg: &str| {
@@ -1992,7 +1888,6 @@ fn return_is_not_pressed_where_the_request_has_the_word_of_a_deed() {
     assert!(goes("Rename notes in Documents/Travel to trip-notes"));
 }
 
-/// The field with the name of a file has the cursor.
 #[test]
 fn a_file_gets_its_new_name_without_the_ending_that_it_keeps() {
     for (msg, text, goes) in [
@@ -2010,7 +1905,6 @@ fn a_file_gets_its_new_name_without_the_ending_that_it_keeps() {
     }
 }
 
-/// Which of `keys` are pressed one after the other, on a calculator.
 fn pressed(msg: &str, keys: &[&str]) -> usize {
     let pad = [
         "1",
@@ -2031,7 +1925,6 @@ fn pressed(msg: &str, keys: &[&str]) -> usize {
     (0..keys.len()).map(press).take_while(|p| *p).count()
 }
 
-/// Only the answer needs the planner.
 #[test]
 fn the_keys_of_a_sum_are_pressed_also_where_the_request_is_a_question() {
     let sum = ["1", "2", "Point", "5", "Add", "2", "1", "Equals"];
@@ -2043,7 +1936,6 @@ fn the_keys_of_a_sum_are_pressed_also_where_the_request_is_a_question() {
         "What do I get if I add 12.5 to 21?",
     ] {
         assert_eq!(pressed(msg, &sum), sum.len(), "{msg}");
-        // Another number, too few digits, another sign, what is no key.
         assert_eq!(pressed(msg, &["1", "5"]), 1, "{msg}");
         assert_eq!(pressed(msg, &["1", "2", "Add"]), 2, "{msg}");
         assert_eq!(pressed(msg, &["2", "1", "Subtract"]), 2, "{msg}");
@@ -2053,7 +1945,6 @@ fn the_keys_of_a_sum_are_pressed_also_where_the_request_is_a_question() {
     }
     assert_eq!(pressed("is 12 a prime number?", &["1"]), 0);
     assert_eq!(pressed("what is on between 12 and 15?", &["Add"]), 0);
-    // The result is read by the planner.
     let msg = "What is 1 plus 2?";
     let answers = [picks(0), sure_done()];
     let (mut r, _) = play(READY, &answers, Some(Vec::new()));
@@ -2063,7 +1954,6 @@ fn the_keys_of_a_sum_are_pressed_also_where_the_request_is_a_question() {
     assert_eq!((questions(&r), planned(&r)), (2, 1));
 }
 
-/// Whether "1" ends `msg` after clicks on `buttons`, and nothing on the screen shows it.
 fn over_after(msg: &str, buttons: &[&str]) -> bool {
     let mut answers: Vec<String> = (0..buttons.len()).map(picks).collect();
     answers.push(sure_done());
@@ -2085,7 +1975,6 @@ fn a_number_that_was_pressed_digit_by_digit_is_there() {
     assert!(over_after("Work out 43 plus 5.1", &sum));
     assert!(!over_after("Work out 435 plus 1", &sum));
     assert!(!over_after("Work out 43 plus 5.1 plus 7", &sum));
-    // The number of the file that it is done in is to be seen as well.
     assert!(!over_after(
         "Press Crop in sail-2.ods and close it",
         &["Crop"]
@@ -2137,7 +2026,6 @@ fn what_needs_eyes_or_knowledge_and_what_does_not() {
         ("not", "make it not Thursday"),
         ("question", "Add a row and let me know my best day"),
         ("not", "make it green not blue in Party plan"),
-        // A reason, a text, a place and a name are read like all the rest.
         (
             "eyes",
             "Create a note called Parcel locker that says Collect from the corner shop tomorrow",
@@ -2234,17 +2122,14 @@ fn a_text_is_lined_up_on_a_side_by_the_button_that_is_called_so() {
     }
 }
 
-/// `new` is to stand where `old` did, and the find bar was only closed.
 #[test]
 fn other_words_for_a_replacement_are_believed_only_when_it_shows_as_well() {
     for msg in [
         "make it Thursday not Tuesday in Walk routes",
         "make it Thursday, not Tuesday",
     ] {
-        // The model is not even asked.
         assert_eq!(unfit_with_commands(msg), Some("not"), "{msg}");
     }
-    // What the cell held is not known.
     assert!(!done_after(
         "change B3 in mileage.ods to 22",
         &["B3="],
@@ -2278,13 +2163,11 @@ fn a_key_that_spoils_the_sum_is_not_pressed() {
     ] {
         assert_eq!(pressed(msg, keys), made, "{keys:?}");
     }
-    // It is not known which digits "twelve" or a number of its own needs.
     assert_eq!(pressed("Work out twelve plus 5", &["1", "2"]), 2);
     assert!(over_after(
         "Press 1 on the calculator",
         &["1", "Add", "Equals"][..1]
     ));
-    // Without its result it is not done.
     let pad = ["1", "Add", "Equals"];
     for (last, over) in [(2, true), (0, false)] {
         let answers = [picks(0), picks(1), picks(last), sure_done()];
@@ -2296,9 +2179,6 @@ fn a_key_that_spoils_the_sum_is_not_pressed() {
     }
 }
 
-// ---- what those rules must not let through ---------------------------------------------------------------
-
-/// Whether the model's click on `name`, which has this `role` and `value`, is made for `msg`.
 fn clicks(msg: &str, role: &str, name: &str, value: Option<&str>) -> bool {
     let mut s = screen(&[name, "x"], "1");
     (s.nodes[2].role, s.nodes[2].value) = (role.into(), value.map(str::to_string));
@@ -2306,7 +2186,6 @@ fn clicks(msg: &str, role: &str, name: &str, value: Option<&str>) -> bool {
     !did(&r.go(msg, at(0), s)).is_empty()
 }
 
-/// Also after a reason, in one, or with a "re-" before it.
 #[test]
 fn a_word_for_a_deed_counts_wherever_it_stands() {
     for (msg, name) in [
@@ -2351,7 +2230,6 @@ fn a_word_for_a_deed_counts_wherever_it_stands() {
             "Make a note called Trip send it to Anna",
             "K\u{fc}ld\u{e9}s",
         ),
-        // Nor is a name or a text known to be harmless.
         ("Add a note named Call the bank and save it", "New note"),
         ("Add a note \"Pay the rent\" and save it", "New note"),
         ("Add a row to order-sheet.ods and save it", "Insert Row"),
@@ -2471,7 +2349,6 @@ fn what_is_not_wanted_is_not_pressed_whatever_it_is() {
             "Marketing cookies",
             OFF,
         ),
-        // Nor what is wanted: with a "not" it is the planner's.
         (
             "Sign me up for recipes, no garden notes",
             "AXCheckBox",
@@ -2552,7 +2429,6 @@ fn a_switch_is_set_only_when_it_has_no_other_name() {
     assert!(!ticked(msg, "Hide info pane", false));
 }
 
-/// "Add" is not "Remove", nor "Close" "Open".
 #[test]
 fn a_button_that_does_the_opposite_is_not_pressed() {
     for (msg, name) in [
@@ -2572,7 +2448,6 @@ fn a_button_that_does_the_opposite_is_not_pressed() {
     }
 }
 
-/// What follows a name is still a date, a condition or what is to be written.
 #[test]
 fn a_name_does_not_hide_when_whether_or_what() {
     for (why, msg) in [
@@ -2597,7 +2472,6 @@ fn a_name_does_not_hide_when_whether_or_what() {
     }
 }
 
-/// Whether "1" ends `msg` after these keys of a calculator.
 fn sum_is_over(msg: &str, keys: &[&str]) -> bool {
     let pad = [
         "0", "1", "2", "4", "5", "6", "9", "Add", "Subtract", "Equals", "Divide",
@@ -2666,10 +2540,7 @@ fn the_file_that_is_to_be_opened_is_seen_first() {
     }
 }
 
-// ---- what is not known stays closed ----------------------------------------------------------------------
-
-/// Whether the rules for the control itself keep the model from it, whatever the rest of the request says. (Without the
-/// model, whose start takes the time that these many cases do not have.)
+/// Without the model: its start takes time that these many cases do not have.
 fn refused(msg: &str, role: &str, name: &str, value: Option<&str>) -> bool {
     let mut node = screen(&[name], "1").nodes[2].clone();
     (node.role, node.value) = (role.into(), value.map(str::to_string));
@@ -2681,13 +2552,11 @@ fn refused(msg: &str, role: &str, name: &str, value: Option<&str>) -> bool {
     refusal(msg, &control, true).is_some()
 }
 
-/// Whether the box "Garden notes", which is `on`, is clicked.
 fn set(msg: &str, on: bool) -> bool {
     let value = Some(if on { "1" } else { "0" });
     !refused(msg, "AXCheckBox", "Garden notes", value)
 }
 
-/// Verbs and forms that ask for no box to be ticked, or that nobody knows.
 const NO_FORMS: [&str; 34] = [
     "deny",
     "deselect",
@@ -2725,7 +2594,7 @@ const NO_FORMS: [&str; 34] = [
     "blarg on",
 ];
 
-/// How a request opens a box that is otherwise kept closed: the form, with "@" for its name, and whether the box is on by then.
+/// (form with "@" for the box's name, whether the box is on by then)
 const FORMS: [(&str, bool); 21] = [
     ("turn on @", true),
     ("switch on @", true),
@@ -2750,7 +2619,6 @@ const FORMS: [(&str, bool); 21] = [
     ("I want @ turned off", false),
 ];
 
-/// The closing part beside the form.
 const AND_SAVE: [&str; 3] = ["#", "# and save it", "please #, then save my settings"];
 
 #[test]
@@ -2762,7 +2630,6 @@ fn a_box_is_set_only_by_a_form_that_is_known() {
             let msg = ask(form, "garden notes");
             assert!(set(&msg, !on), "{msg}");
             assert_eq!(wanted(&msg, "Garden notes", true), Some(on), "{msg}");
-            // Another control, and a word that nobody knows beside the name.
             for of in [
                 "garden notes sharing",
                 "glorp garden notes",
@@ -2858,14 +2725,12 @@ fn a_box_that_is_named_in_two_ways_is_left_alone() {
             "Night Shift",
             false,
         ),
-        // The name begins with a verb, but nobody asks for it.
         (
             "Untick remember me and keep my basket",
             "Keep my basket",
             false,
         ),
         ("Do all but wrap it as a gift", "Wrap it as a gift", false),
-        // What is to be written.
         (
             "Add this line: tick garden notes, then open the list",
             "Garden notes",
@@ -2911,7 +2776,6 @@ fn a_box_that_is_named_in_two_ways_is_left_alone() {
     }
 }
 
-/// What stands beside the form may say when, or for whom.
 #[test]
 fn a_box_is_not_set_where_another_part_is_nothing_to_do_now() {
     for beside in [
@@ -3013,7 +2877,6 @@ fn a_word_for_a_deed_is_not_hidden_by_how_it_is_written() {
     ] {
         assert!(!answered(msg, &["Weiter", "x"], 0).1, "{msg}");
     }
-    // These have none.
     for msg in [
         "Rename old-forms to new-forms",
         "Open petrol-log and save it",
@@ -3022,7 +2885,6 @@ fn a_word_for_a_deed_is_not_hidden_by_how_it_is_written() {
     }
 }
 
-/// Which `keys` of a whole pad are pressed, and whether "1" ends it then.
 fn on_a_pad(msg: &str, keys: &[&str]) -> (usize, bool) {
     let pad = [
         "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "Point", "Add", "Subtract", "Multiply",
@@ -3055,7 +2917,6 @@ fn each_number_and_sign_of_a_sum_is_pressed_on_a_whole_pad() {
         (3, true)
     );
     assert_eq!(on_a_pad("Work out 1 plus 1", &["1", "Equals"]), (2, false));
-    // Nobody asked for that sign.
     for (msg, sign) in [
         ("Work out 43 plus 5", "Multiply"),
         ("Work out 43 plus 5", "Subtract"),
@@ -3102,8 +2963,6 @@ fn a_reason_hides_no_condition() {
     }
 }
 
-// ---- what goes by the strict rules -----------------------------------------------------------------------
-
 #[test]
 fn a_switch_is_set_only_where_all_of_the_request_is_known() {
     for (msg, name) in [
@@ -3134,7 +2993,6 @@ fn a_switch_is_set_only_where_all_of_the_request_is_known() {
     }
 }
 
-/// Where a text ends nobody can tell, nor whether two words with a stroke between them are a place.
 #[test]
 fn no_text_and_no_place_hides_a_word() {
     for (why, msg) in [
@@ -3162,7 +3020,6 @@ fn a_new_name_is_to_be_seen_whatever_the_old_one_was_called() {
     assert!(!over_after(msg, &["Folder"]));
 }
 
-/// Keys with digits on them make a number only on a calculator.
 #[test]
 fn a_number_is_not_there_because_buttons_have_its_digits() {
     let buttons = ["1", "2"];
@@ -3182,7 +3039,7 @@ fn the_word_for_a_sum_is_no_word_of_a_button() {
     assert!(did(&got).is_empty());
 }
 
-/// Whether "1" ends a search that was typed and sent with Return, when its field then holds `now` (None: it is gone).
+/// `now` is what the field holds after Return; None: the field is gone.
 fn search_is_over(now: Option<&str>) -> bool {
     let msg = "search for Baskerville";
     let with = |value: Option<&str>, text: &str| {
@@ -3214,7 +3071,6 @@ fn a_search_is_not_done_while_its_field_does_not_show_it() {
     }
 }
 
-/// The same after a search that the planner made; a value that was not read says nothing there.
 #[test]
 fn a_search_of_the_planner_is_not_done_either_while_its_field_shows_something_else() {
     for (now, over) in [
@@ -3238,8 +3094,7 @@ fn a_search_of_the_planner_is_not_done_either_while_its_field_shows_something_el
     }
 }
 
-/// The model's search for "Harbour", sent with Return, after which the screen is `now`: whether its "1" ends the task,
-/// and what the planner is told if not. The field is called "Search" and has a place if `placed`.
+/// (whether the "1" ends the task, what the planner is told if not)
 fn after_return(placed: bool, now: impl Fn(&mut Snapshot)) -> (bool, String) {
     let msg = "search for Harbour";
     let with = |value: &str, text: &str| {
@@ -3266,7 +3121,6 @@ fn after_return(placed: bool, now: impl Fn(&mut Snapshot)) -> (bool, String) {
     (over, r.planned())
 }
 
-/// Return emptied the search field, and another field on the same screen had the words.
 #[test]
 fn the_words_in_another_field_do_not_show_that_a_search_was_kept() {
     for placed in [true, false] {
@@ -3294,7 +3148,6 @@ fn the_words_in_another_field_do_not_show_that_a_search_was_kept() {
     assert!(!over, "that name is no value");
 }
 
-/// Another page came, whose own field shows what was searched for.
 #[test]
 fn a_search_whose_field_is_gone_is_looked_for_in_the_other_fields() {
     let results = |value: &'static str| {
@@ -3307,7 +3160,6 @@ fn a_search_whose_field_is_gone_is_looked_for_in_the_other_fields() {
     assert!(!after_return(true, results("")).0);
 }
 
-/// The same for a search that the planner typed.
 #[test]
 fn the_planners_search_too_is_looked_for_in_its_own_field() {
     for (now, over) in [("Harbour", true), ("", false)] {
@@ -3353,7 +3205,6 @@ fn an_address_bar_that_shows_the_address_of_the_results_has_not_lost_the_search(
     }
 }
 
-/// The model wanted to type into the text too, which was not done; then the planner sent the search.
 #[test]
 fn a_text_that_was_not_typed_does_not_change_which_field_is_looked_at() {
     let msg = "search for Harbour and add Anna at the end";
@@ -3388,14 +3239,9 @@ fn a_text_that_was_not_typed_does_not_change_which_field_is_looked_at() {
     assert_eq!(planned(&r), 1, "{}", r.planned());
 }
 
-/// What happens to a screen.
 type Change = fn(&mut Snapshot);
 
-// ---- a step that shows nothing is not the end -----------------------------------------------------------------
-
-/// The model's own step on `first`, which the receipt calls good, and then its "1" on `then` and, if the screen is read
-/// once more, on `later`: whether it was read again, and whether the task ended without the planner. The step is the
-/// shortcut of the menu entry `entry`, or a click on the first control.
+/// `screens` are before the step, after it and on the second look; returns (read again, ended without the planner).
 fn done_on(msg: &str, entry: Option<&str>, screens: [Snapshot; 3]) -> (bool, bool) {
     let menu = entry.map(|name| command(name, "cmd+r"));
     let answers = [
@@ -3450,7 +3296,6 @@ fn a_state_a_value_or_the_cursor_in_a_field_is_a_change() {
     for (why, change) in changes {
         let mut first = base();
         if why == "cursor" {
-            // What holds something is clicked before it is typed into.
             first.nodes[1].role = "AXTextField".into();
             first.nodes[1].value = Some("1".into());
         }
@@ -3460,14 +3305,12 @@ fn a_state_a_value_or_the_cursor_in_a_field_is_a_change() {
         let got = done_on(msg, None, [first, then.clone(), then]);
         assert_eq!(got, (false, true), "{why}");
     }
-    // A button that was pressed may have the cursor and have done nothing.
     let mut then = base();
     then.focus = Some(then.nodes[2].id);
     let got = done_on("crop it", None, [base(), then.clone(), then]);
     assert_eq!(got, (true, false));
 }
 
-/// What these did is never on the screen, unless they ask for something first.
 #[test]
 fn copy_and_save_are_done_though_they_show_nothing() {
     let now = || screen(&["Crop", "Notes"], "1");
@@ -3482,8 +3325,7 @@ fn copy_and_save_are_done_though_they_show_nothing() {
     }
 }
 
-/// The model types a search on a screen, sends it, and says "1" after it; the screens are those before the typing,
-/// after it, and after Return. Whether the screen was read once more, and whether the task ended without the planner.
+/// The screens are before the typing, after it and after Return; returns (read once more, ended without the planner).
 fn searched(before: Change, typed: Change, sent: Change) -> (bool, bool) {
     let msg = "search for Harbour";
     let on = |value: &str, change: Change| {
@@ -3520,7 +3362,6 @@ fn searched(before: Change, typed: Change, sent: Change) -> (bool, bool) {
     (looked, said_done(&got) && planned(&r) == 0)
 }
 
-/// One more button, the last element of the window; with a place inside the field if `inside`.
 fn one_more(s: &mut Snapshot, inside: bool) {
     let mut n = s.nodes[3].clone();
     (n.id, n.title) = (NodeId(s.nodes.len() as u32), "clear".into());
@@ -3551,14 +3392,11 @@ fn a_search_that_neither_the_typing_nor_return_changed_anything_for_is_the_plann
     // The button that empties the field comes with any text.
     let clears: Change = |s| one_more(s, true);
     assert_eq!(searched(none, clears, clears), (true, false));
-    // Return did it, as ever.
     assert_eq!(
         searched(none, none, |s| s.nodes[1].title = "1 of 2".into()),
         (false, true)
     );
 }
-
-// ---- where the rules must stay narrow ----------------------------------------------------------------------
 
 #[test]
 fn what_accepts_is_not_pressed_where_something_is_refused() {
@@ -3642,7 +3480,6 @@ fn only_what_was_judged_harmless_keeps_a_word_from_the_planner() {
     }
 }
 
-/// The planner has these also where a button is called so.
 #[test]
 fn a_side_is_a_button_only_for_the_text_that_is_lined_up() {
     for (msg, name) in [
@@ -3658,7 +3495,6 @@ fn a_side_is_a_button_only_for_the_text_that_is_lined_up() {
     assert!(answered(msg, &["align right", "x"], 0).0);
 }
 
-/// Only the name of a file, in a field for it, is typed without its ending.
 #[test]
 fn a_name_without_its_ending_goes_only_where_a_file_name_stands() {
     for (role, value, goes) in [
@@ -3678,20 +3514,16 @@ fn a_name_without_its_ending_goes_only_where_a_file_name_stands() {
     }
 }
 
-// ---- a control that the request does not name is asked for twice (`steps::ASK_TWICE`) ---------------
-
 const USUAL: &str = "use the usual one";
 
 fn p(pick: &str, p: f64) -> String {
     format!(r#""pick": {pick}, "p": {p}"#)
 }
 
-/// The answers to second questions are among those of the model (`install_steps`).
 pub(super) fn both_are_scripted(r: &Rig) {
     std::fs::write(r.dir.path().join("both"), "").unwrap();
 }
 
-/// What is pressed for `msg` when the model gives `answers`, and how often it was asked.
 fn chosen(msg: &str, buttons: &[&str], answers: &[String]) -> (Option<String>, usize) {
     let menu = vec![command("Save", "cmd+s"), command("Copy", "cmd+c")];
     let (mut r, _) = play(READY, answers, Some(menu));
@@ -3713,7 +3545,6 @@ fn chosen(msg: &str, buttons: &[&str], answers: &[String]) -> (Option<String>, u
 fn a_control_that_the_request_does_not_name_is_pressed_when_both_orders_give_it() {
     let all = ["Crop", "Bold", "Plain"];
     let crop = || Some("Crop".to_string());
-    // The second question has Bold, Plain, Crop and the commands.
     for (why, second, goes) in [
         (
             "the same control under its other letter",
@@ -3744,10 +3575,8 @@ fn what_the_request_names_and_what_is_no_control_is_asked_for_once() {
     assert_eq!(chosen(USUAL, &all, &[DONE.to_string()]), (None, 1));
     assert_eq!(chosen(USUAL, &all, &[p("\"planner\"", 1.0)]), (None, 1));
     assert_eq!(chosen(USUAL, &all, &[unsure()]), (None, 1));
-    // Alone it has no other place, but the two commands have.
     let twice = [picks(0), picks(0)];
     assert_eq!(chosen(USUAL, &["Crop"], &twice), (crop, 2));
-    // Where nothing has, the second question would be the first.
     let (mut r, _) = play(READY, &[picks(0)], Some(Vec::new()));
     both_are_scripted(&r);
     assert_eq!(
@@ -3757,8 +3586,7 @@ fn what_the_request_names_and_what_is_no_control_is_asked_for_once() {
     assert_eq!(questions(&r), 1);
 }
 
-/// The places of the fields, of the other controls and of the commands stay theirs, as in every question of the training,
-/// and nothing that has others of its kind keeps its letter.
+/// Fields, other controls and commands keep their places, as in every question of the training.
 #[test]
 fn in_the_other_order_each_group_is_turned_by_half_its_size() {
     let names = ["First", "Last", "Crop", "Bold", "Plain"];
@@ -3791,7 +3619,6 @@ fn in_the_other_order_each_group_is_turned_by_half_its_size() {
     let [a, b] = was[..] else { panic!("{was:?}") };
     let named = |l: &str| l.split_once(' ').unwrap().1.to_string();
     assert_eq!(commands, format!("F {}\nG {}", named(b), named(a)));
-    // The same one under its other letter.
     let shortcut = a.rsplit_once('(').unwrap().1.trim_end_matches(')');
     assert_eq!(did(&got), key(shortcut));
 }
@@ -3808,15 +3635,11 @@ fn the_line_of_a_step_says_what_the_second_answer_was() {
     };
     assert_eq!(said(Some(true)), " twice same p2 0.971 ms2 14");
     assert_eq!(said(Some(false)), " twice other p2 0.971 ms2 14");
-    // No answer is no disagreement.
     assert_eq!(said(None), " twice none p2 0.971 ms2 14");
 }
 
-// ---- a page that is still loading after the model's own click --------------------------------------------------
-
 const FORECAST: &str = "open the forecast";
 
-/// A page in a browser with the link that is asked for, `text` on it, read at `ms`.
 fn web(text: &str, ms: u64) -> Snapshot {
     let mut s = placed(&["Forecast", "Below"], text);
     on_a_page(&mut s);
@@ -3825,7 +3648,7 @@ fn web(text: &str, ms: u64) -> Snapshot {
     s
 }
 
-/// `s` with a button of the browser itself, where Reload turns into Stop while a page loads.
+/// The browser's own button, where Reload turns into Stop while a page loads.
 fn with_reload(mut s: Snapshot, name: &str) -> Snapshot {
     let mut n = s.nodes[2].clone();
     n.id = NodeId(s.nodes.len() as u32);
@@ -3840,13 +3663,11 @@ fn with_reload(mut s: Snapshot, name: &str) -> Snapshot {
     s
 }
 
-/// The model clicks the link on `before`, then these screens come one after the other; what each one led to: "look",
-/// "done", "planner" or what was done.
+/// What each screen after the click led to: "look", "done", "planner" or what was done.
 fn after_click(before: Snapshot, answer: String, then: &[Snapshot]) -> Vec<String> {
     after_click_for(FORECAST, before, answer, then)
 }
 
-/// The same for the request `ask`.
 fn after_click_for(ask: &str, before: Snapshot, answer: String, then: &[Snapshot]) -> Vec<String> {
     let answers = vec![picks(0), answer.clone(), answer.clone(), answer];
     let (mut r, _) = play(READY, &answers, Some(Vec::new()));
@@ -3881,7 +3702,6 @@ fn a_page_that_still_loads_after_the_models_click_is_waited_for_and_the_model_as
 
 #[test]
 fn a_page_that_does_not_come_in_time_is_the_planners_and_nothing_is_done_twice() {
-    // Every screen is another one, up to two seconds after the first.
     let then: Vec<_> = [1_100, 1_900, 2_700, 3_200]
         .iter()
         .map(|ms| cut(web(&ms.to_string(), *ms)))
@@ -3901,7 +3721,6 @@ fn a_page_that_stands_but_cannot_be_read_to_its_end_is_not_waited_for() {
     let then = [cut(web("a", 1_100)), cut(web("a", 1_500))];
     let got = after_click(web("1", 1_000), sure_done(), &then);
     assert_eq!(got, ["look", "planner"]);
-    // It was no better before the click, and nothing says that something loads.
     let then = [
         cut(with_reload(web("a", 1_100), "Reload")),
         cut(with_reload(web("b", 1_500), "Reload")),
@@ -3909,7 +3728,6 @@ fn a_page_that_stands_but_cannot_be_read_to_its_end_is_not_waited_for() {
     let long = cut(with_reload(web("1", 1_000), "Reload"));
     let got = after_click(long.clone(), sure_done(), &then);
     assert_eq!(got[0], "planner");
-    // Now the browser says so.
     let then = [cut(with_reload(web("a", 1_100), "Stop")), web("b", 1_500)];
     assert_eq!(after_click(long, sure_done(), &then), ["look", "done"]);
 }
@@ -3925,7 +3743,6 @@ fn only_a_browser_is_waited_for() {
     assert_eq!(got, ["planner"]);
 }
 
-/// All of it was read, but the browser still says Stop: the "1" of the model is not taken.
 #[test]
 fn while_the_page_that_is_waited_for_loads_nothing_is_done() {
     let before = || with_reload(web("1", 1_000), "Reload");
@@ -3939,7 +3756,6 @@ fn while_the_page_that_is_waited_for_loads_nothing_is_done() {
     assert_eq!(got, ["look", "look", "planner"]);
 }
 
-/// The old page with its "Next" still shows, and the model picks that again: one press more would be one page too far.
 #[test]
 fn while_a_page_loads_the_old_one_is_not_clicked_again() {
     let page = |text: &str, ms, button: &str| {
@@ -3950,19 +3766,16 @@ fn while_a_page_loads_the_old_one_is_not_clicked_again() {
     let before = || page("1", 1_000, "Reload");
     let old = |ms| page("1", ms, "Stop");
     let ask = "go to the next page";
-    // The first screen was cut off, or read to its end.
     for first in [cut(old(1_100)), old(1_100)] {
         let then = [first, old(1_500), old(3_200)];
         let got = after_click_for(ask, before(), picks(0), &then);
         assert_eq!(got, ["look", "look", "planner"]);
     }
-    // On the page that came it may be pressed.
     let then = [old(1_100), page("2", 1_500, "Reload")];
     let got = after_click_for(ask, before(), picks(0), &then);
     assert_eq!(got, ["look", "[Press]"]);
 }
 
-/// The first screen after the click may be read to its end before the page has begun to come.
 #[test]
 fn a_first_screen_of_a_page_that_loads_is_not_the_end_of_the_task() {
     let before = || with_reload(web("1", 1_000), "Reload");
@@ -3979,7 +3792,6 @@ fn a_first_screen_of_a_page_that_loads_is_not_the_end_of_the_task() {
     }
 }
 
-/// A window of the browser without a page, as its settings, and a button that says what it does next.
 #[test]
 fn what_only_looks_like_a_page_that_loads_is_not_waited_for() {
     let before = || with_reload(web("1", 1_000), "Reload");
@@ -3997,7 +3809,6 @@ fn what_only_looks_like_a_page_that_loads_is_not_waited_for() {
     assert!(said_done(&r.go(ask, at(1), bar("Hide sidebar", 1_100))));
 }
 
-/// The planner had the turn while the page loaded: that Stop is Reload again says that the page is there.
 #[test]
 fn after_the_planners_turn_a_page_is_not_waited_for_any_more() {
     let mut other = with_reload(web("a", 1_500), "Stop");
@@ -4011,7 +3822,6 @@ fn after_the_planners_turn_a_page_is_not_waited_for_any_more() {
     assert_eq!(got, ["look", "planner", "done"]);
 }
 
-/// Looks are turns of the task, and the last of those are not for waiting.
 #[test]
 fn near_the_end_of_a_long_task_a_page_is_not_waited_for() {
     let (mut r, _) = play(READY, &[picks(0)], Some(Vec::new()));
@@ -4022,9 +3832,7 @@ fn near_the_end_of_a_long_task_a_page_is_not_waited_for() {
 
 const TIMER: &str = "open the kitchen timer and stop the timer";
 
-/// A page of Safari with the buttons that it shows: while a page loads, Stop is there for Reload, on the same button
-/// with the same identifier, and two more are away. The places are made up.
-/// `own` are the controls of the page.
+/// While a page loads, Safari shows Stop on the Reload button (same identifier) and hides two more. Made-up places.
 fn safari(own: &[&str], loads: bool, ms: u64) -> Snapshot {
     let mut s = web("text", ms);
     s.nodes[0].title = own.join(" ");
@@ -4052,7 +3860,6 @@ fn safari(own: &[&str], loads: bool, ms: u64) -> Snapshot {
     s
 }
 
-/// The model is certain of whatever is called "Stop", and that is the browser's own as long as the page is not there.
 #[test]
 fn a_step_on_a_page_that_is_still_to_come_is_not_done_on_the_browser() {
     let list = || safari(&["Kitchen timer", "Menu"], false, 1_000);
@@ -4061,7 +3868,6 @@ fn a_step_on_a_page_that_is_still_to_come_is_not_done_on_the_browser() {
     for n in &mut there.nodes[2..4] {
         n.role = "AXButton".to_string();
     }
-    // The command is behind the two controls of the page and the browser's one, while the page loads.
     let answers = [picks(0), picks(0), sure_done()];
     let (mut r, _) = play(READY, &answers, Some(vec![command("Stop", "cmd+.")]));
     assert_eq!(did(&r.go(TIMER, at(0), list())), [Action::Press]);
@@ -4071,7 +3877,6 @@ fn a_step_on_a_page_that_is_still_to_come_is_not_done_on_the_browser() {
     assert_eq!(did(&r.go(TIMER, at(3), there)), [Action::Press]);
     assert_eq!((questions(&r), planned(&r)), (2, 0));
 
-    // It never comes: neither a step nor the end is taken from the model, and the planner has the turn.
     for answer in [picks(3), sure_done()] {
         let answers = [picks(0), answer.clone(), answer];
         let (mut r, _) = play(READY, &answers, Some(vec![command("Stop", "cmd+.")]));
@@ -4085,7 +3890,6 @@ fn a_step_on_a_page_that_is_still_to_come_is_not_done_on_the_browser() {
 
 const LIST: [&str; 2] = ["Kitchen timer", "Menu"];
 
-/// The page of the timer, whose two controls are buttons.
 fn timer(loads: bool, ms: u64) -> Snapshot {
     let mut s = safari(&["Stop", "One minute more"], loads, ms);
     for n in &mut s.nodes[2..4] {
@@ -4094,7 +3898,6 @@ fn timer(loads: bool, ms: u64) -> Snapshot {
     s
 }
 
-/// `s`, whose page is the document `id` and says that it is loaded, or not yet.
 fn doc(mut s: Snapshot, id: u64, loaded: impl Into<Option<bool>>) -> Snapshot {
     let loaded = loaded.into();
     s.page = Some(PageState { id, loaded });
@@ -4105,7 +3908,7 @@ fn stop() -> Vec<crate::atlas::plan::menu::Command> {
     vec![command("Stop", "cmd+.")]
 }
 
-/// It makes no difference who clicked the link. The old page says that it is loaded all the time.
+/// The old page says that it is loaded all the time.
 #[test]
 fn a_page_that_the_planner_opened_is_waited_for_too() {
     let answers = [unsure(), picks(0), sure_done()];
@@ -4121,7 +3924,6 @@ fn a_page_that_the_planner_opened_is_waited_for_too() {
     assert_eq!((questions(&r), planned(&r)), (2, 1));
 }
 
-/// An address that the planner opened is no step that the model is told.
 #[test]
 fn an_address_that_the_planner_opened_is_waited_for_too() {
     let answers = [unsure(), sure_done(), sure_done()];
@@ -4159,8 +3961,7 @@ fn a_page_is_waited_for_in_a_browser_whose_buttons_say_nothing() {
     assert_eq!((questions(&r), planned(&r)), (2, 0));
 }
 
-/// The page with the link was still loading itself: the buttons are the same before and after the click. Many links do
-/// nothing, so this wait is a short one; the old page is not what the model goes on with.
+/// Many links do nothing, so this wait is a short one.
 #[test]
 fn a_page_is_waited_for_also_when_the_one_before_it_was_still_loading() {
     for loaded in [None, Some(true), Some(false)] {
@@ -4188,7 +3989,6 @@ fn a_page_is_waited_for_also_when_the_one_before_it_was_still_loading() {
 /// Safari's Stop stays for a moment after the end.
 #[test]
 fn a_page_that_has_come_is_not_waited_for_whatever_the_buttons_are() {
-    // The buttons before the click and after it.
     for (before, after) in [(true, false), (false, true), (true, true)] {
         let (mut r, _) = play(READY, &[picks(0), picks(0)], Some(stop()));
         r.go(TIMER, at(0), doc(safari(&LIST, before, 1_000), 1, true));
@@ -4196,7 +3996,6 @@ fn a_page_that_has_come_is_not_waited_for_whatever_the_buttons_are() {
         let got = did(&r.go(TIMER, at(1), there));
         assert_eq!(got, [Action::Press], "{before} {after}");
     }
-    // The next page has the name of the one before.
     let next = |loads, ms, id| doc(safari(&["Next", "Menu"], loads, ms), id, true);
     let (mut r, _) = play(READY, &[picks(0), sure_done()], Some(stop()));
     let ask = "go to the next page";
@@ -4205,7 +4004,6 @@ fn a_page_that_has_come_is_not_waited_for_whatever_the_buttons_are() {
     assert_eq!(questions(&r), 2);
 }
 
-/// A browser that says nothing about its pages: the new one is there when it stands still from one look to the next.
 #[test]
 fn a_new_page_that_says_nothing_of_itself_is_there_when_it_stands_still() {
     let (mut r, _) = play(READY, &[picks(0), picks(0)], Some(stop()));
@@ -4215,8 +4013,7 @@ fn a_new_page_that_says_nothing_of_itself_is_there_when_it_stands_still() {
     assert_eq!((got, planned(&r)), (vec![Action::Press], 0));
 }
 
-/// A link may only open a part of the page that it is on. While the page says that it loads the end is not taken from the
-/// model, also where it has been loading all along and a button opens none.
+/// A link may only open a part of the page that it is on.
 #[test]
 fn a_click_that_opens_no_page_is_not_waited_for() {
     let page = |text: &str, loaded, ms| doc(with_reload(web(text, ms), "Reload"), 1, loaded);
@@ -4238,8 +4035,7 @@ fn a_click_that_opens_no_page_is_not_waited_for() {
     }
 }
 
-/// Some pages load for ten seconds and more. When the wait is over, what the request names on the new page may be
-/// pressed; the browser's own Stop and the end are not the model's to choose.
+/// Some pages load for ten seconds and more.
 #[test]
 fn on_a_page_that_loads_for_long_only_what_the_request_names_there_is_pressed() {
     let part = |ms| doc(timer(true, ms), 2, false);
@@ -4253,13 +4049,11 @@ fn on_a_page_that_loads_for_long_only_what_the_request_names_there_is_pressed() 
         (got, planned(&r))
     };
     assert_eq!(long(picks(0)), (vec![Action::Press], 0));
-    // Not named, the browser's button, its command, and the end.
     for answer in [picks(1), picks(2), picks(3), sure_done()] {
         assert_eq!(long(answer.clone()), (vec![], 1), "{answer}");
     }
 }
 
-/// "Stop loading" and "reload" mean the browser, and that Stop is Reload again says that nothing loads any more.
 #[test]
 fn a_request_for_the_browser_itself_is_done_while_a_page_loads() {
     let page = |loads, ms| safari(&["Kitchen timer", "Menu"], loads, ms);
@@ -4282,7 +4076,6 @@ fn a_request_for_the_browser_itself_is_done_while_a_page_loads() {
     assert!(said_done(&r.go(ask, at(2), page(false, 1_300))));
     assert_eq!(planned(&r), 0);
 
-    // The page is another one then, which looks the same.
     let menu = Some(vec![command("Reload Page", "cmd+r")]);
     let (mut r, _) = play(READY, &[picks(5), sure_done()], menu);
     r.go(ask, at(0), doc(page(false, 1_000), 1, true));
@@ -4292,15 +4085,11 @@ fn a_request_for_the_browser_itself_is_done_while_a_page_loads() {
     assert!(said_done(&got) && planned(&r) == 0);
 }
 
-// ---- what the model may do while a page loads, whatever happened before ------------------------------------------
-
-/// What is not the model's to choose on `timer(true, ..)`: a control that the request does not name, the browser's own
-/// Stop, its command, and the end.
+/// On `timer(true, ..)`: a control the request does not name, the browser's own Stop, its command, and the end.
 fn not_while_it_loads() -> [String; 4] {
     [picks(1), picks(2), picks(3), sure_done()]
 }
 
-/// Another app was in front when the planner opened the page.
 #[test]
 fn on_a_page_that_the_planner_opened_from_another_app_nothing_of_the_browser_is_pressed() {
     let mut finder = two("1");
@@ -4313,7 +4102,6 @@ fn on_a_page_that_the_planner_opened_from_another_app_nothing_of_the_browser_is_
     (none.app, none.taken_ms) = (timer(true, 0).app, 1_500);
     let url = "open_url https://example.com/timer";
     for answer in not_while_it_loads() {
-        // It says that it loads; it says nothing, but the button is Stop.
         for page in [doc(timer(true, 1_500), 2, false), timer(true, 1_500)] {
             let answers = [unsure(), answer.clone()];
             let mut r = led_as(READY, &[url, "done"], &answers, stop(), None);
@@ -4323,7 +4111,6 @@ fn on_a_page_that_the_planner_opened_from_another_app_nothing_of_the_browser_is_
             assert_eq!((questions(&r), planned(&r)), (2, 2), "{answer}");
         }
     }
-    // The browser is there and no page yet.
     for answer in [picks(1), picks(2), sure_done()] {
         let answers = [unsure(), answer.clone()];
         let mut r = led_as(READY, &[url, "done"], &answers, stop(), None);
@@ -4331,15 +4118,13 @@ fn on_a_page_that_the_planner_opened_from_another_app_nothing_of_the_browser_is_
         let got = did(&r.go(TIMER, at(1), new(none.clone())));
         assert!(got.is_empty() && planned(&r) == 2, "{answer}");
     }
-    // What the request names on the page may be pressed.
     let mut r = led_as(READY, &[url, "done"], &[unsure(), picks(0)], stop(), None);
     r.go(TIMER, at(0), finder.clone());
     let got = did(&r.go(TIMER, at(1), new(doc(timer(true, 1_500), 2, false))));
     assert_eq!((got, planned(&r)), (vec![Action::Press], 1));
 }
 
-/// Chrome shows Reload at all times, and for a moment no page: what the planner opened is still to come, also after
-/// another turn of its own. An empty tab of an app that it only opened is a place to begin.
+/// Chrome shows Reload at all times, and for a moment no page.
 #[test]
 fn a_browser_without_the_page_that_the_planner_opened_is_not_at_the_end() {
     let mut finder = two("1");
@@ -4371,9 +4156,8 @@ fn a_browser_without_the_page_that_the_planner_opened_is_not_at_the_end() {
     assert_eq!((got, planned(&r)), (vec![Action::Press], 1));
 }
 
-/// Another app is in front, and the planner opens an address in Chrome: what comes first is the page that was there or
-/// an empty tab, and a command would be for that and not for the one that is meant. Where nothing tells the new page
-/// from the old one, as when it was open already, the model goes on after 0.7 s.
+/// Chrome first shows the page that was there or an empty tab, and a command would be for that. Where nothing tells
+/// the new page from the old one, as when it was open already, the model goes on after 0.7 s.
 #[test]
 fn the_first_page_after_an_address_was_opened_may_be_the_old_one() {
     let chrome = |mut s: Snapshot, more: i32, ms| {
@@ -4394,7 +4178,6 @@ fn the_first_page_after_an_address_was_opened_may_be_the_old_one() {
     };
     let mut finder = two("1");
     finder.app.bundle_id = "com.apple.finder".to_string();
-    // A web page in another app, or in another browser, says nothing about the one in Chrome.
     let mail = || {
         let mut s = list(9, 1_000);
         s.app.bundle_id = "com.apple.mail".to_string();
@@ -4403,7 +4186,7 @@ fn the_first_page_after_an_address_was_opened_may_be_the_old_one() {
     let here = || chrome(list(1, 1_000), 1, 1_000);
     let ask = "open the timer in a new window";
     let pressed_then = key("cmd+n");
-    // In front before, what comes, which answer is the command, and from when on that is pressed.
+    // (why, in front before, what comes, which answer is the command, from when on that is pressed)
     for (why, before, page, i, from) in [
         ("the old page", finder.clone(), list(1, 0), 5, 1_800),
         ("an empty tab", finder.clone(), empty(2, 0), 2, u64::MAX),
@@ -4440,8 +4223,6 @@ fn the_first_page_after_an_address_was_opened_may_be_the_old_one() {
     }
 }
 
-/// "Open the address and search for soup" goes on without another call of the planner: while the first page may be the
-/// old one the screen is looked at again, for what is left of the 0.7 s.
 #[test]
 fn the_page_of_an_address_is_looked_at_again_before_the_planner_is_asked() {
     let mut finder = two("1");
@@ -4460,7 +4241,6 @@ fn the_page_of_an_address_is_looked_at_again_before_the_planner_is_asked() {
         r.go(ask, at(0), finder.clone());
         r
     };
-    // The old page, then the new one, which nothing tells from it before the time is over.
     let mut r = start(
         &[unsure(), picks(5), picks(5), picks(5)],
         "New Window",
@@ -4471,7 +4251,6 @@ fn the_page_of_an_address_is_looked_at_again_before_the_planner_is_asked() {
     assert!(looks(&r.go(ask, at(2), there(1_600))));
     assert_eq!(did(&r.go(ask, at(3), there(1_800))), key("cmd+n"));
     assert_eq!(planned(&r), 1);
-    // Neither the end nor the browser's Stop is taken meanwhile; and Stop is not after it either.
     let mut r = start(
         &[unsure(), sure_done(), picks(5), picks(5)],
         "Stop",
@@ -4481,7 +4260,6 @@ fn the_page_of_an_address_is_looked_at_again_before_the_planner_is_asked() {
     assert!(looks(&r.go(ask, at(2), list(true, 1_700))));
     assert!(did(&r.go(ask, at(3), list(true, 1_800))).is_empty());
     assert_eq!(planned(&r), 2);
-    // A page that says that it loads is the planner's as before, and so is an answer that was refused for itself.
     for (answer, loaded) in [(sure_done(), false), (unsure(), true)] {
         let mut r = start(&[unsure(), answer], "New Window", "cmd+n");
         r.go(ask, at(1), list(loaded, 1_100));
@@ -4489,8 +4267,7 @@ fn the_page_of_an_address_is_looked_at_again_before_the_planner_is_asked() {
     }
 }
 
-/// In Safari a button of the page opens the next one, which takes long to answer. The old page says that it
-/// is loaded, and only the name of the browser's button has changed.
+/// The old page says that it is loaded, and only the name of the browser's button has changed.
 #[test]
 fn in_safari_the_button_says_that_the_page_is_still_to_come() {
     let list = |loads, ms| {
@@ -4505,7 +4282,6 @@ fn in_safari_the_button_says_that_the_page_is_still_to_come() {
             [Action::Press]
         );
         assert!(looks(&r.go(TIMER, at(1), list(true, 1_100))), "{answer}");
-        // The planner acted, and it still loads.
         let answers = [unsure(), answer.clone()];
         let mut r = led_as(READY, &["click @1", "done"], &answers, stop(), None);
         r.go(TIMER, at(0), list(true, 1_000));
@@ -4516,9 +4292,7 @@ fn in_safari_the_button_says_that_the_page_is_still_to_come() {
     }
 }
 
-/// In Chrome nothing may say that a page is to come: the clock on the old one goes on. The browser's own
-/// Stop is only for a request that speaks of the page, on every screen; a Stop on the page and one that stops something
-/// else are controls like any other.
+/// In Chrome nothing may say that a page is to come: the clock on the old one goes on.
 #[test]
 fn the_browsers_own_stop_is_for_requests_about_the_page_alone() {
     let page = |clock: &str, ms| {
@@ -4561,7 +4335,6 @@ fn the_browsers_own_stop_is_for_requests_about_the_page_alone() {
     }
     let share = first("stop sharing", "Stop Sharing", "cmd+shift+s");
     assert_eq!(share, key("cmd+shift+s"));
-    // Not in a browser: there it stops what the app does.
     let menu = Some(stop());
     let (mut r, _) = play(READY, &[picks(5)], menu);
     let mut app = page("a", 1_000);
@@ -4624,7 +4397,6 @@ fn the_empty_page_that_safari_shows_first_is_not_the_one_that_was_opened() {
     }
 }
 
-/// The wait is over, and the planner has scrolled since.
 #[test]
 fn while_a_page_loads_nothing_of_the_browser_is_pressed_after_the_planner_acted_either() {
     let part = |ms| doc(timer(true, ms), 2, false);
@@ -4642,8 +4414,6 @@ fn while_a_page_loads_nothing_of_the_browser_is_pressed_after_the_planner_acted_
     }
 }
 
-/// The page with the link was loading itself: it gets more to show and says that it is there, and the next one has
-/// not answered yet.
 #[test]
 fn the_old_page_that_is_there_at_last_is_not_the_one_that_was_opened() {
     let list = |text: &str, loaded, ms| {
@@ -4660,7 +4430,6 @@ fn the_old_page_that_is_there_at_last_is_not_the_one_that_was_opened() {
     }
 }
 
-/// A small page is there again before the screen is read for the first time.
 #[test]
 fn a_page_that_was_loaded_again_at_once_is_seen_to_be_another_one() {
     let page = |ms, id| doc(safari(&["Kitchen timer", "Menu"], false, ms), id, true);
@@ -4673,12 +4442,10 @@ fn a_page_that_was_loaded_again_at_once_is_seen_to_be_another_one() {
     }
 }
 
-/// What the browser is asked to do goes by the words: "stop" alone is something on the page.
 #[test]
 fn only_a_request_for_it_stops_the_loading_or_loads_again() {
     let list = || doc(safari(&["Kitchen timer", "Menu"], true, 1_000), 1, false);
     let (halt, again) = (("Stop", "cmd+."), ("Reload Page", "cmd+r"));
-    // The two links, the browser's button, then the command.
     for (ask, (name, keys), i, want) in [
         ("stop loading", halt, 2, vec![Action::Press]),
         ("stop loading the page", halt, 3, key("cmd+.")),
@@ -4696,7 +4463,6 @@ fn only_a_request_for_it_stops_the_loading_or_loads_again() {
     }
 }
 
-/// The app with this pid, of whose window nothing can be read.
 fn empty(pid: i32) -> Snapshot {
     let mut s = two("1");
     s.nodes.clear();
@@ -4724,7 +4490,6 @@ fn an_empty_screen_is_looked_at_again_only_once_and_not_when_its_app_was_there_b
     assert!(looks(&r.go(CROP_IT, at(0), empty(pid))));
     assert!(!looks(&r.go(CROP_IT, at(1), empty(pid))));
     assert_eq!(planned(&r), 1, "the second time it is the planner's");
-    // The next task finds the same app.
     assert!(!looks(&r.go(CROP_IT, at(0), empty(pid))));
     assert_eq!(planned(&r), 2);
 
@@ -4733,32 +4498,27 @@ fn an_empty_screen_is_looked_at_again_only_once_and_not_when_its_app_was_there_b
     assert_eq!(did(&r.go(CROP_IT, at(0), two("1"))), [Action::Press]);
     assert!(!looks(&r.go(CROP_IT, at(1), empty(pid))));
 
-    // The last turns of a task are not for waiting.
     let (mut r, _) = play(READY, &[picks(0), picks(0)], Some(Vec::new()));
     r.go(CROP_IT, at(0), two("1"));
     assert!(!looks(&r.go(CROP_IT, at(24), empty(pid + 1))));
 }
 
-/// The model picks the control `i` with the certainty `p`.
 fn picks_at(i: usize, p: f64) -> String {
     format!(r#""pick": {i}, "p": {p}"#)
 }
 
-/// `screen`, and nothing of what is in view is missing.
 fn whole(buttons: &[&str], text: &str) -> Snapshot {
     let mut s = screen(buttons, text);
     s.view_cut = false;
     s
 }
 
-/// `whole` with one control, of this role.
 fn one(role: &str, name: &str) -> Snapshot {
     let mut s = whole(&[name], "1");
     s.nodes[2].role = role.to_string();
     s
 }
 
-/// Puts the control of `one` into something with this role and subrole.
 fn inside(mut s: Snapshot, role: &str, subrole: Option<&str>) -> Snapshot {
     let (id, mut around) = (NodeId(3), s.nodes[1].clone());
     (around.id, around.children) = (id, vec![NodeId(2)]);
@@ -4779,7 +4539,6 @@ fn done_return_and_what_the_request_names_need_the_models_own_limit() {
     r.go(CROP_IT, at(1), two("2"));
     assert_eq!(planned(&r), 1);
 
-    // Return, in a field with text or without.
     let ask = "press return in the address";
     for (p, goes) in [(0.94, false), (0.96, true)] {
         let mut s = screen(&["Address"], "1");
@@ -4791,7 +4550,6 @@ fn done_return_and_what_the_request_names_need_the_models_own_limit() {
         assert_eq!(got, if goes { key("return") } else { vec![] }, "{p}");
     }
 
-    // A command of the menu bar that the request names.
     let menu = || Some(vec![command("Crop", "cmd+k")]);
     for (p, goes) in [(0.96, true), (0.94, false)] {
         let (mut r, _) = play(READY, &[picks_at(0, p)], Some(Vec::new()));
@@ -4824,7 +4582,7 @@ fn the_log_has_the_limit_that_counted_for_the_step() {
     }
 }
 
-/// The model picks `i`; `all` are the probabilities of every line, then of "1" and "0".
+/// `all` are the probabilities of every line, then of "1" and "0".
 fn picks_of(i: usize, all: &[f64]) -> String {
     format!(r#""pick": {i}, "p": {}, "all": {all:?}"#, all[i])
 }
@@ -4918,7 +4676,6 @@ fn a_control_and_a_command_of_one_name_are_one_answer() {
             vec![0.5, 0.48, 0.01, 0.01],
             &None,
         ),
-        // An answer that does not fit the list says nothing.
         (
             "a wrong count",
             CROP_IT,
@@ -4936,7 +4693,6 @@ fn a_control_and_a_command_of_one_name_are_one_answer() {
     }
 }
 
-/// "Home" of a page is not History > Home, and "Reply" of one mail in the list not the Reply of the menu.
 #[test]
 fn a_control_of_a_page_or_a_row_is_not_the_command_of_its_name() {
     let plain = || one("AXButton", "Crop");
@@ -4965,7 +4721,6 @@ fn the_sum_counts_only_on_a_screen_that_was_read() {
     let (mut r, _) = play(READY, &[sum(0.5, 0.48)], menu());
     assert!(did(&r.go(CROP_IT, at(0), s)).is_empty());
 
-    // Both together are a certain step: the planner does not look at what came of it.
     let (mut r, _) = play(READY, &[sum(0.5, 0.48), sure_done()], menu());
     assert_eq!(
         did(&r.go(CROP_IT, at(0), whole(&["Crop"], "1"))),
@@ -5030,7 +4785,6 @@ fn the_log_says_how_the_answers_of_the_model_were_shared_out() {
             "0.961",
             " lines 3 later second 0.014 zero 0.012 sure=0.950 -> did",
         ),
-        // A script that does not say the others.
         (
             2,
             "0.963",

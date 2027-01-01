@@ -1,33 +1,28 @@
-//! What the planner asked to `remember` in a task: read on one screen, needed on a later one, and shown in every turn
-//! until the task ends. What does not fit is never left out in silence: the planner would go back and read it again, or
-//! take a part for all of it.
+//! What the planner asked to `remember`. What does not fit is never left out in silence: the planner would read it
+//! again, or take a part for all of it.
 
 use crate::atlas::serialize::{fit_lines, raw_line};
 
-/// Budget of the section of remembered facts, in `est_tokens`.
+/// In `est_tokens`.
 pub const REMEMBERED_TOKENS: usize = 1200;
 const MAX_FACTS: usize = 40;
-/// The longest fact, as it is shown: a letter or a page of notes, and room for more beside it.
 const FACT_BYTES: usize = 2000;
-/// How much of an older fact the planner is shown when it goes.
 const TOLD: usize = 80;
 
-/// Oldest first, each as it is shown.
+/// Oldest first.
 #[derive(Clone, Debug, Default)]
 pub struct Facts(Vec<String>);
 
-/// The part of a turn's message that shows `facts`.
 pub fn section(facts: &[String]) -> String {
     fit_lines("--- remembered", facts, REMEMBERED_TOKENS, FACT_BYTES)
 }
 
-/// What a fact is about, when it begins with that: "Counter: 5".
+/// "Counter: 5" is about "Counter".
 fn label(fact: &str) -> Option<String> {
     let (label, _) = fact.split_once(": ")?;
     Some(label.trim().to_lowercase())
 }
 
-/// Whether `new` says all of `old`, and more.
 fn goes_on(new: &str, old: &str) -> bool {
     let more = new.strip_prefix(old);
     more.is_some_and(|more| !more.starts_with(char::is_alphanumeric))
@@ -47,8 +42,7 @@ impl Facts {
         &self.0
     }
 
-    /// Keeps `fact`. One that begins like an older one takes its place, and the oldest go when there is no room. What the
-    /// planner is told when something was lost by that.
+    /// Returns what the planner is told when something was lost.
     pub fn add(&mut self, fact: &str) -> Option<String> {
         let whole = raw_line(fact.trim(), usize::MAX);
         let fact = cut(&whole, FACT_BYTES);

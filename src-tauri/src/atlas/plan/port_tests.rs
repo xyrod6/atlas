@@ -1,5 +1,4 @@
-// The real planner port. The contract is described at the top of `port.rs`. The planner process is a fake
-// `claude` shell script; the executor's command channel is a plain receiver.
+// The planner process is a fake `claude` shell script; the executor's command channel is a plain receiver.
 
 use crate::atlas::plan::backend::PlannerChoice;
 use crate::atlas::plan::model_process::Engine;
@@ -39,7 +38,6 @@ fn result(ok: bool, text: &str) -> String {
     serde_json::json!({"type":"result","subtype":"success","is_error":!ok,"result":text,"usage":{"input_tokens":1500,"output_tokens":9,"cache_read_input_tokens":1200}}).to_string()
 }
 
-/// Shell lines that print a stream-json line as it is.
 fn say(line: &str) -> String {
     format!("printf '%s\\n' '{}'\n", line.replace('\'', "'\\''"))
 }
@@ -147,7 +145,6 @@ impl Rig {
         std::fs::read_to_string(self.dir.path().join(name)).unwrap_or_default()
     }
 
-    /// Everything the port sent, until `stop` says so or the time is up.
     fn collect(&self, ms: u64, stop: impl Fn(&[Command]) -> bool) -> Vec<Command> {
         let end = Instant::now() + Duration::from_millis(ms);
         let mut got = Vec::new();
@@ -168,7 +165,6 @@ impl Rig {
     }
 }
 
-/// Any end of the task: the `done` command (`PlannerSaidDone`) or every other end (`PlannerDone`).
 fn is_done(c: &Command) -> bool {
     matches!(
         c,
@@ -184,8 +180,6 @@ fn is_plain_done(c: &Command) -> bool {
     matches!(c, Command::Input(Input::PlannerDone { .. }))
 }
 
-/// The summary of the `PlannerSaidDone` in `cmds`: `None` when there is none, `Some(None)` for a bare
-/// `done` (`Input::PlannerSaidDone { epoch, summary: Option<String> }`).
 fn said_done_summary(cmds: &[Command]) -> Option<Option<String>> {
     cmds.iter().find_map(|c| match c {
         Command::Input(Input::PlannerSaidDone { summary, .. }) => Some(summary.clone()),
@@ -206,7 +200,6 @@ fn is_plain_replan(c: &Command) -> bool {
     matches!(c, Command::Input(Input::PlannerReplan { .. }))
 }
 
-/// The rejected lines of the `PlannerRefusedDone` in `cmds`, if the port sent one.
 fn refused_done_lines(cmds: &[Command]) -> Option<Vec<String>> {
     cmds.iter().find_map(|c| match c {
         Command::Input(Input::PlannerRefusedDone { lines, .. }) => Some(lines.clone()),
@@ -234,7 +227,6 @@ fn actions(
         .collect()
 }
 
-/// Every text the user could read from the port's events: strip lines, notices and the dedicated `Say`s.
 fn texts(cmds: &[Command]) -> Vec<String> {
     cmds.iter()
         .filter_map(|c| match c {
@@ -268,13 +260,9 @@ fn not_understood_events(cmds: &[Command]) -> Vec<&UiEvent> {
         .collect()
 }
 
-/// The one sentence for a planner that could not run or answer (the process died, exited, timed
-/// out, could not start, or reported a failed result).
 const BRAIN: &str = "I couldn't reach my brain. Check your connection and try again.";
 
-/// The sentence for a planner that is reachable but did not answer in time (no first
-/// text within `first_delta_timeout`, or no result within `turn_timeout`). Not the BRAIN sentence: the
-/// connection is fine, the model is slow, and retrying is the fix.
+/// For a planner that is reachable but slow: not BRAIN, since retrying is the fix.
 const TIMEOUT: &str = "That took too long. Try again.";
 
 fn alive(pid: i32) -> bool {
@@ -293,7 +281,6 @@ fn wait_for(mut cond: impl FnMut() -> bool, ms: u64) -> bool {
     cond()
 }
 
-/// A fake that answers every turn with `reply` (text deltas of one answer) and a result.
 fn replies(reply: &str) -> String {
     format!(
         "while IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> \"$OUT/stdin\"\n  echo $$ >> \"$OUT/pids\"\n{}{}done\n",
@@ -301,8 +288,6 @@ fn replies(reply: &str) -> String {
         say(&result(true, reply))
     )
 }
-
-// ---- command -> action
 
 fn refs_of(s: &Snapshot) -> BTreeMap<u32, NodeId> {
     // [1] Get Mail, [2] Reply, [3] Send, [4] Search, [5] Body: the order of `MAIL_ITEMS`.
@@ -440,8 +425,6 @@ fn commands_that_do_not_act_on_the_desktop_are_not_actions() {
     }
 }
 
-// ---- turns
-
 #[test]
 fn a_line_becomes_an_action_for_the_snapshot_the_planner_saw_then_a_replan() {
     let mut rig = Rig::new(&replies("click @2\n"));
@@ -508,7 +491,6 @@ fn a_when_line_goes_to_the_runtime_with_the_anchors_of_what_the_planner_saw() {
     assert_eq!(anchor.as_deref(), Some(&anchor_of(&snap, snap.nodes[2].id)));
     assert!(actions(&got).is_empty(), "nothing is done yet: {got:?}");
 
-    // What is not in the tree is said, and nothing is set.
     let mut rig = Rig::new(&replies("when @99 <= 5: click @2\n"));
     rig.port().start(request("catch it", 0));
     let got = rig.until_replan();
@@ -523,7 +505,6 @@ fn the_turn_message_is_the_world_text_with_the_users_words() {
     let stdin = rig.file("stdin");
     let v: serde_json::Value = serde_json::from_str(stdin.lines().next().unwrap()).unwrap();
     let msg = v["message"]["content"].as_str().unwrap();
-    // No `mode:` header line.
     assert!(msg.starts_with("screenshot: none this turn"), "{msg}");
     assert!(msg.contains("# atlas world v1 snap="), "{msg}");
     assert!(msg.contains("@2 AXButton \"Reply\""), "{msg}");
@@ -582,7 +563,6 @@ fn done_ends_the_task_without_waiting_for_the_result_and_retires_the_process() {
     let t = Instant::now();
     rig.port().start(request("go", 0));
     let got = rig.until_done();
-    // The fake would hang 30 s on the result.
     assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
     assert_eq!(actions(&got).len(), 1);
     // The summary travels with the done; the runtime announces it once it took the done.
@@ -632,7 +612,6 @@ fn say_is_shown_to_the_user() {
     );
 }
 
-/// The dedicated `Say` events the HUD shows prominently, in order.
 fn says(cmds: &[Command]) -> Vec<(String, SayKind)> {
     cmds.iter()
         .filter_map(|c| match c {
@@ -654,7 +633,6 @@ fn the_planners_words_reach_the_user_as_say_events_without_a_prefix() {
         "{got:?}"
     );
     assert_eq!(said_done_summary(&got), Some(Some("all set".to_string())));
-    // The transcript lines are there too.
     assert!(
         texts(&got).iter().any(|t| t == "Atlas: opening it"),
         "{got:?}"
@@ -777,9 +755,7 @@ fn the_runtimes_receipts_reach_the_next_turn() {
     );
 }
 
-// With a warm spare a replan does not reuse the task's process (see
-// `a_replan_turn_runs_in_the_warm_spare...` below), so this one runs without a spare, where the task's
-// process is reused.
+// With a warm spare a replan does not reuse the task's process, so this one runs without a spare.
 #[test]
 fn without_a_spare_a_replan_turn_reuses_the_process_and_a_new_task_starts_a_new_one() {
     let mut rig = Rig::with(&replies("click @1\n"), Limits::default(), false);
@@ -832,7 +808,7 @@ fn without_a_spare_the_task_starts_its_own_process() {
     assert!(wait_for(|| !rig.started().is_empty(), 5000));
 }
 
-// ---- every turn starts in a fresh process, so the conversation never grows
+// Every turn starts in a fresh process, so the conversation never grows.
 
 fn pids_of(rig: &Rig) -> Vec<i32> {
     rig.file("pids")
@@ -870,7 +846,6 @@ fn a_replan_turn_runs_in_the_warm_spare_and_the_previous_process_is_killed() {
         rig.started()
     );
 
-    // And a replan after that takes the next spare again.
     rig.port().start(request("task one", 2));
     rig.collect(30_000, |g| g.iter().any(is_replan));
     let pids = pids_of(&rig);
@@ -907,8 +882,6 @@ fn a_replan_turn_reuses_the_task_process_when_the_spare_has_died() {
         "no live spare: the task's own process answers"
     );
 }
-
-// ---- the port tells the `done` command apart from every other end
 
 #[test]
 fn the_done_command_ends_with_planner_said_done_and_every_other_end_with_planner_done() {
@@ -949,10 +922,8 @@ fn a_done_arrives_after_the_lines_it_followed() {
     assert_eq!(actions(&got[at..]).len(), 0, "{got:?}");
 }
 
-// ---- a `done` after a line the port itself rejected is not taken
-// The runtime never hears of a rejected or skipped line (no `Input::Action` is sent for it), so it
-// cannot see that the turn did not do what the planner wrote. The port must not send `PlannerSaidDone`
-// then: the turn ends as an ordinary replan (`PlannerReplan`), and the feedback reaches the next turn.
+// The runtime never hears of a rejected or skipped line, so the port must not send `PlannerSaidDone` after one:
+// the turn ends as a replan, and the feedback reaches the next turn.
 
 #[test]
 fn a_done_after_a_line_the_port_rejected_is_a_replan_with_the_feedback() {
@@ -1011,8 +982,6 @@ fn a_done_after_a_line_the_port_rejected_is_a_replan_with_the_feedback() {
 
 #[test]
 fn a_done_after_lines_that_all_went_through_is_still_taken() {
-    // The guard only looks at lines the port rejected: valid lines (an action and a wait) before the
-    // done do not turn it into a replan.
     let mut rig = Rig::with(
         &replies("click @2\nwait 20ms\ndone\n"),
         Limits::default(),
@@ -1072,7 +1041,7 @@ fn dropping_the_port_kills_every_planner_process() {
         .iter()
         .filter_map(|n| n.strip_prefix("started.")?.parse().ok())
         .collect();
-    rig.port = None; // drop
+    rig.port = None;
     assert!(
         wait_for(|| !alive(pid), 3000),
         "the task's planner survived the drop"
@@ -1087,7 +1056,6 @@ fn a_planner_that_dies_ends_the_task_with_a_message() {
     let mut rig = Rig::new("read -r line; echo 'not logged in' >&2; exit 1");
     rig.port().start(request("go", 0));
     let got = rig.until_done();
-    // The user reads a plain sentence, not the process's stderr.
     assert!(texts(&got).iter().any(|t| t == BRAIN), "{got:?}");
     assert!(
         !texts(&got).iter().any(|t| t.contains("not logged in")),
@@ -1099,7 +1067,6 @@ fn a_planner_that_dies_ends_the_task_with_a_message() {
 #[test]
 fn a_planner_that_cannot_start_ends_the_task_with_a_message() {
     let mut rig = Rig::with("exit 0", Limits::default(), false);
-    // Point the port at a program that does not exist.
     let (tx, rx) = channel();
     let mut process = ProcessConfig::new("S".to_string());
     process.program = PathBuf::from("/no/such/claude");
@@ -1121,7 +1088,6 @@ fn a_planner_that_cannot_start_ends_the_task_with_a_message() {
         .filter_map(|_| rx.recv_timeout(Duration::from_secs(5)).ok())
         .collect();
     assert!(got.iter().any(is_done), "{got:?}");
-    // One plain sentence, not the OS error.
     assert!(texts(&got).iter().any(|t| t == BRAIN), "{got:?}");
     drop(port);
     rig.port = None;
@@ -1136,7 +1102,6 @@ fn a_failed_result_is_told_to_the_user() {
     let mut rig = Rig::new(&body);
     rig.port().start(request("go", 0));
     let got = rig.until_done();
-    // One plain sentence; the cause ("boom") is for the log.
     assert!(texts(&got).iter().any(|t| t == BRAIN), "{got:?}");
     assert!(!texts(&got).iter().any(|t| t.contains("boom")), "{got:?}");
 }
@@ -1157,7 +1122,6 @@ fn a_hit_usage_limit_pauses_the_planner_for_later_tasks() {
             .any(|t| t.to_lowercase().contains("limit")),
         "{got:?}"
     );
-    // The next task is refused without asking.
     rig.port().start(request("again", 0));
     let got = rig.until_done();
     assert!(
@@ -1172,8 +1136,6 @@ fn a_hit_usage_limit_pauses_the_planner_for_later_tasks() {
         "no second call was made"
     );
 }
-
-// ---- caps
 
 #[test]
 fn the_turn_cap_ends_a_task_that_keeps_replanning() {
@@ -1229,7 +1191,6 @@ fn the_daily_cap_is_read_from_the_settings_file_when_a_task_starts() {
     )
     .unwrap();
     let mut rig = Rig::new(&replies("done\n"));
-    // Rebuild the port with a data dir.
     rig.port = None;
     let (tx, rx) = channel();
     let mut process = ProcessConfig::new("S".to_string());
@@ -1272,7 +1233,6 @@ fn the_daily_cap_is_read_from_the_settings_file_when_a_task_starts() {
             .any(|t| t == "I've used today's allowance. Simple commands still work."),
         "{got:?}"
     );
-    // The day's count survives a restart: it is on disk.
     assert!(Path::new(&dir.path().join("atlas-usage.json")).exists());
     drop(port);
 }
@@ -1393,8 +1353,6 @@ fn smoke_real_planner_against_haiku() {
     assert!(line.contains("Click"), "{line}");
 }
 
-// ---- vision, pixel coordinates, ink
-
 /// A screen of 1000 x 500 px that shows the global rectangle starting at (100, 200) at 2 px per point.
 struct FakeCapture(Result<Shot, CaptureError>);
 
@@ -1465,7 +1423,6 @@ fn a_pixel_click_is_a_click_at_global_points_and_the_image_goes_with_the_message
         }
     );
     assert_eq!(acts[0].0.target, None);
-    // @2 double clicked at the center of its frame.
     assert_eq!(
         acts[1].0.action,
         Action::ClickAt {
@@ -1503,11 +1460,8 @@ fn a_pixel_off_the_screenshot_is_feedback_not_an_action() {
     );
 }
 
-// ---- `screenshot window` is the window, not the display the planner's picture shows
-// The picture of a turn is the whole display, so "the window being driven" is not
-// `shot.rect_to_points(0, 0, px_w, px_h)`: that is the whole display, with the Desktop and whatever else
-// is on it (a leak, and not what was asked for). `Shot.window: Option<Rect>` is the anchor window in
-// global points, set by the capturer.
+// `screenshot window` is the window, not the picture of the turn: that is the whole display, with the Desktop and
+// whatever else is on it (a leak).
 
 use crate::atlas::model::Rect;
 
@@ -1571,7 +1525,6 @@ fn screenshot_window_with_neither_a_shot_window_nor_a_tree_window_is_feedback_no
 
 #[test]
 fn screenshot_window_without_any_screenshot_still_uses_the_trees_window() {
-    // No picture this turn, the tree's window frame.
     let mut snap = mail();
     let frame = rect(120.0, 220.0, 260.0, 140.0);
     snap.nodes[0].frame = Some(frame);
@@ -1584,8 +1537,6 @@ fn screenshot_window_without_any_screenshot_still_uses_the_trees_window() {
 
 #[test]
 fn screenshot_screen_and_region_are_not_changed_by_the_window() {
-    // Only `window` reads `Shot.window`. `screenshot` is the whole display (no rect), and a
-    // pixel region maps through the shot.
     let shot = display_shot_with_window(Some(rect(150.0, 230.0, 200.0, 120.0)));
     let snap = mail();
     let (a, _) = to_action(
@@ -1641,7 +1592,6 @@ fn a_polite_question_to_open_an_app_acts() {
             "{msg}: {:?}",
             acts[1].0.action
         );
-        // The model is not told it was refused, and no mode is announced to it.
         let stdin = rig.file("stdin");
         assert!(!stdin.contains("mode: "), "{msg}: {stdin}");
     }
@@ -1723,8 +1673,6 @@ fn what_is_drawn_is_listed_back_to_the_model_in_pixels() {
 
 #[test]
 fn no_screen_recording_still_runs_the_turn_and_says_how_to_grant_it() {
-    // Without the grant the planner runs on the element table, and the way to grant Screen Recording is
-    // said (once).
     let denied: Arc<dyn Capturer> = Arc::new(FakeCapture(Err(CaptureError::NoPermission)));
     let mut rig = Rig::with_capture(&replies("click @2\n"), denied);
     rig.port().start(framed_request("click reply", 0));
@@ -1750,9 +1698,6 @@ fn no_screen_recording_still_runs_the_turn_and_says_how_to_grant_it() {
 
 #[test]
 fn a_new_task_is_told_what_was_said_and_answered_earlier_in_the_session() {
-    // Follow-ups ("and the second one?") need context. The memory lives in the runtime (it records local
-    // tasks and the ones the planner never ended itself); the port only renders what the request carries
-    // (`TurnInfo::memory`, one line per task, oldest first) under "--- earlier in this session".
     let mut rig = Rig::with_capture(&replies("answer \"It is 4\"\n"), FakeCapture::ok());
     rig.port().start(framed_request("what is two plus two", 0));
     rig.until_done();
@@ -1780,9 +1725,7 @@ fn a_new_task_is_told_what_was_said_and_answered_earlier_in_the_session() {
 
 #[test]
 fn ignore_ends_the_task_without_a_card_and_without_memory() {
-    // Atlas listens all the time, so words said to someone else reach it too.
-    // The model writes `ignore` for them: nothing on screen but a quiet transcript line, nothing
-    // remembered, and the runtime is told the task is over.
+    // Atlas listens all the time, so words said to someone else reach it too; the model writes `ignore` for them.
     let mut rig = Rig::with_capture(&replies("ignore\n"), FakeCapture::ok());
     rig.port()
         .start(framed_request("yeah Anna I will send it after lunch", 0));
@@ -1936,7 +1879,6 @@ fn open_url_and_drag_map_to_their_actions() {
             dy: 0
         }
     );
-    // Pixels without a screenshot are an error the model can read.
     assert!(to_action(
         &Cmd::Drag {
             x1: 0.0,
@@ -1950,8 +1892,6 @@ fn open_url_and_drag_map_to_their_actions() {
     )
     .is_err());
 }
-
-// `hover` becomes `Action::Hover { x, y }`, a pointer move at a global point.
 
 #[test]
 fn hover_on_an_element_moves_the_pointer_to_the_centre_of_its_frame() {
@@ -1982,7 +1922,6 @@ fn hover_on_screenshot_pixels_goes_through_the_shot_like_a_pixel_click() {
         )
         .map(|(a, _)| a.action)
     };
-    // The same mapping the drag test pins: pixel (0, 0) is the point (100, 200), (200, 100) is (200, 250).
     assert_eq!(go(0.0, 0.0), Ok(Action::Hover { x: 100.0, y: 200.0 }));
     assert_eq!(go(200.0, 100.0), Ok(Action::Hover { x: 200.0, y: 250.0 }));
 }
@@ -2070,8 +2009,6 @@ fn a_prefetch_for_another_app_is_not_used() {
     assert_eq!(cap.calls.load(Ordering::SeqCst), 2);
 }
 
-// ---- the planner is told when its picture is the app's window and not the whole screen
-
 /// The text block of the first message the fake planner got when every capture returns `shot`. The
 /// rig is dropped before this returns (each holds the process-test GATE read lock).
 fn first_message_text(shot: Shot) -> String {
@@ -2088,13 +2025,9 @@ fn first_message_text(shot: Shot) -> String {
 const MAIL_WINDOW_ONLY: &str =
     "screenshot: the Mail window only (the display is too large to send whole)";
 
-// `Shot.cropped: bool` (the region is not the display) is set by the capturer and is
-// the only thing that decides the header. `Shot.window` stays the app's UNCLIPPED window in global
-// points, whatever the region, so `screenshot window` means the same on every display. (Guessing from
-// `window == bounds` would announce a fullscreen app on a display at scale >= 0.70 as "display too
-// large".)
+// Only `Shot.cropped` decides the header: guessing from `window == bounds` would announce a fullscreen app on a
+// display at scale >= 0.70 as "display too large".
 
-/// A shot of `FakeCapture::ok()` marked as a crop of `window`'s region.
 fn cropped_shot(window: Option<Rect>) -> Shot {
     let mut shot = display_shot_with_window(window);
     shot.cropped = true;
@@ -2126,7 +2059,6 @@ fn a_crop_is_announced_whatever_the_unclipped_window_looks_like() {
 
 #[test]
 fn a_whole_display_shot_is_not_announced_as_a_window() {
-    // The window is a part of the picture (a smaller rectangle inside the display), or there is none.
     for window in [Some(rect(150.0, 230.0, 200.0, 120.0)), None] {
         let text = first_message_text(display_shot_with_window(window));
         assert!(!text.contains("window only"), "{window:?}: {text}");
@@ -2135,7 +2067,6 @@ fn a_whole_display_shot_is_not_announced_as_a_window() {
 
 #[test]
 fn a_fullscreen_app_on_a_display_that_is_sent_whole_is_not_announced_as_a_crop() {
-    // The app's window is the whole display (the image's own bounds): `cropped` is false, so no header.
     for window in [
         Some(rect(100.0, 200.0, 500.0, 250.0)),
         Some(rect(100.0, 200.0, 500.4, 250.4)),
@@ -2150,8 +2081,6 @@ fn a_fullscreen_app_on_a_display_that_is_sent_whole_is_not_announced_as_a_crop()
 
 #[test]
 fn screenshot_window_is_the_unclipped_window_on_a_cropped_shot_too() {
-    // `Shot.window` is the real window even when the picture is its crop, so `screenshot window` saves
-    // the same rectangle whatever the display.
     let window = rect(80.0, 180.0, 700.0, 400.0);
     let shot = cropped_shot(Some(window));
     assert_eq!(
@@ -2159,8 +2088,6 @@ fn screenshot_window_is_the_unclipped_window_on_a_cropped_shot_too() {
         Some(window)
     );
 }
-
-// ---- a screenshot is never older than the request for it
 
 /// A capturer whose first capture blocks until `release`d; every capture is numbered (1, 2, ...) and
 /// the number is the image's width, 1000 + n, so the message says which capture it carries.
@@ -2296,7 +2223,6 @@ fn a_question_is_waited_for_although_the_picture_came_at_once() {
     assert_eq!(rig.port().picture_waits(), None);
 }
 
-/// Gives pictures at once, whatever macOS asks.
 struct AsksBeside(Arc<GatedCapture>, Arc<AtomicBool>);
 
 impl Capturer for AsksBeside {
@@ -2324,8 +2250,6 @@ fn a_turn_waits_for_the_answer_to_the_question_of_macos_and_takes_no_second_pict
 
 #[test]
 fn a_prefetch_that_nobody_asked_again_is_still_waited_for_and_served() {
-    // One request, slow capture: the turn waits for it and uses it. Not every capture in flight may turn
-    // into a second capture.
     let cap = GatedCapture::new(true);
     let mut rig = Rig::with_capture(&replies("click @2\n"), cap.clone());
     rig.port().prefetch(&crate::atlas::fakes::mail_app());
@@ -2343,7 +2267,6 @@ fn a_prefetch_that_nobody_asked_again_is_still_waited_for_and_served() {
 
 #[test]
 fn a_prefetch_that_finished_before_the_turn_started_is_served_when_nothing_newer_was_asked() {
-    // The common fast path (capture done, turn starts later) is untouched.
     let cap = GatedCapture::new(false);
     let mut rig = Rig::with_capture(&replies("click @2\n"), cap.clone());
     rig.port().prefetch(&crate::atlas::fakes::mail_app());
@@ -2431,8 +2354,6 @@ fn smoke_real_vision_planner() {
     assert!(first_line.expect("no command line").1.contains("ClickPx"));
 }
 
-// ---- notes, freehand drawing, editing a mark --------------------------------------
-
 fn inks_of(cmds: &[Command]) -> Vec<&crate::atlas::runtime::Ink> {
     emitted(cmds)
         .into_iter()
@@ -2514,7 +2435,6 @@ fn notes_and_drawings_stay_for_the_next_request_and_other_marks_go() {
 
 #[test]
 fn without_a_screenshot_notes_and_drawings_use_screen_points_like_the_table() {
-    // Screen Recording not granted: writing on screen still works, in the table's coordinates.
     let denied: Arc<dyn Capturer> = Arc::new(FakeCapture(Err(CaptureError::NoPermission)));
     let reply = "note 300 400 200 60 \"hi\"\ndraw 10 10 20 20\nresize k1 400 120\narrow 1 2 3 4\nanswer \"ok\"\n";
     let mut rig = Rig::with_capture(&replies(reply), denied);
@@ -2539,9 +2459,6 @@ fn without_a_screenshot_notes_and_drawings_use_screen_points_like_the_table() {
     );
 }
 
-// ---- the persistent log and the turn line
-
-/// A file line of `atlas.log` is `<epoch ms> <the line>`: the stamp and the rest.
 fn split_log_stamp(l: &str) -> (u64, &str) {
     let (stamp, rest) = l
         .split_once(' ')
@@ -2553,7 +2470,6 @@ fn split_log_stamp(l: &str) -> (u64, &str) {
     (stamp.parse().unwrap(), rest)
 }
 
-/// The `[atlas-turn]` lines of task `task` in the log, oldest first, without their stamp.
 fn turn_lines(log: &str, task: u64) -> Vec<String> {
     log.lines()
         .map(|l| split_log_stamp(l).1)
@@ -2562,13 +2478,9 @@ fn turn_lines(log: &str, task: u64) -> Vec<String> {
         .collect()
 }
 
-/// The tests that install the process-wide log (`logfile::install`) share `LOG_LOCK` (in `fakes`, so
-/// the runtime tests take the same one) for their whole body: the log is global state, and a second
-/// install would redirect the first one's lines. Take it BEFORE building a `Rig` (which holds the
-/// process-test GATE read lock).
+/// Take `LOG_LOCK` BEFORE building a `Rig`, which holds the process-test GATE read lock.
 use crate::atlas::fakes::LOG_LOCK;
 
-/// Installs a fresh log dir; the closure reads what is in `atlas.log` now.
 fn fresh_log() -> (
     tempfile::TempDir,
     std::sync::MutexGuard<'static, ()>,
@@ -2590,7 +2502,6 @@ fn field(line: &str, key: &str) -> Option<u64> {
         .map(|(_, v)| v)
 }
 
-/// `name value` pairs of a turn line after `process <word>`.
 fn turn_fields(line: &str) -> Vec<(String, u64)> {
     let t: Vec<&str> = line.split_whitespace().collect();
     // [atlas-turn] task T turn N process P then the pairs.
@@ -2606,11 +2517,7 @@ fn framed_request_of_task(msg: &str, index: u32, task: u64) -> PlannerRequest {
     r
 }
 
-/// A test that installs the process-wide log (`logfile::install`) takes `LOG_LOCK` first (`fresh_log`):
-/// it is global state. The task ids are unique to each test, so lines of tests running beside it do not
-/// count.
-/// `install` belongs to the application's start (where the data dir is known), not to `PlannerDriver::new`
-/// or `PlannerDeps`: a test that builds a port with a data dir must not redirect this log.
+/// Task ids are unique to each test, so lines of tests running beside it do not count.
 #[test]
 fn every_planner_turn_leaves_one_numbers_only_line_in_atlas_log_with_the_stderr_lines() {
     let (_logdir, _lock, log_text) = fresh_log();
@@ -2674,11 +2581,9 @@ fn every_planner_turn_leaves_one_numbers_only_line_in_atlas_log_with_the_stderr_
         assert_eq!(get("nodes"), mail().nodes.len() as u64, "{l}");
         assert_eq!(get("image_bytes"), 4, "the fake screenshot is 4 bytes: {l}");
         assert_eq!(get("lines"), 2, "{l}");
-        // From the stream-json result event of the fake.
         assert_eq!(get("input_tokens"), 1500, "{l}");
         assert_eq!(get("cache_read_tokens"), 1200, "{l}");
     }
-    // Why the second turn had no spare is in the log too.
     assert!(
         log_text().contains("[atlas-planner] turn 1 reuses the task process (no spare)"),
         "{}",
@@ -2719,8 +2624,6 @@ fn every_planner_turn_leaves_one_numbers_only_line_in_atlas_log_with_the_stderr_
         assert!(!all.contains(secret), "{secret} leaked into the log");
     }
 
-    // Every file line carries the wall-clock epoch ms of its append, so a line can be
-    // placed in time (stderr keeps the bare text).
     let t1 = wall_ms();
     let stamps: Vec<u64> = all
         .lines()
@@ -2780,7 +2683,6 @@ fn snapshot_ms_is_the_read_that_fed_the_turn_not_a_later_one() {
 #[test]
 fn a_turn_that_ends_on_done_fail_ask_or_answer_still_has_a_time_to_first_token() {
     let (_logdir, _lock, log_text) = fresh_log();
-    // The fake thinks for 0.4 s before it writes anything.
     let slow = |reply: &str| {
         format!(
             "while IFS= read -r line; do\n  sleep 0.4\n{}{}done\n",
@@ -2826,10 +2728,6 @@ fn a_turn_that_ends_on_done_fail_ask_or_answer_still_has_a_time_to_first_token()
     }
 }
 
-// ---------------------------------------------------------------------------
-// History and memory reach the model; the done that the port refuses.
-// ---------------------------------------------------------------------------
-
 /// A fake whose answer depends on the turn's place in the run: the n-th line it reads (across every
 /// process of the rig, counted in `$OUT/n`) gets `seq[n-1]`.
 fn replies_in_order(seq: &[&str]) -> String {
@@ -2873,10 +2771,7 @@ fn a_request_too_long_to_take_in_whole_is_not_begun_and_atlas_says_so() {
 
 #[test]
 fn earlier_turns_and_the_session_memory_reach_the_model_after_a_busy_turn() {
-    // Turn 12 of a task: the runtime sends 10 history lines ("turn k: ...") and the 8 newest notes of
-    // the last turn (long ones). A renderer that keeps only the last 8 lines under 250 tokens would
-    // drop the history and the session memory (which come first). The session memory travels in the
-    // request: `TurnInfo::memory`.
+    // History and session memory come first: a renderer that keeps only the last lines would drop them.
     let mut rig = Rig::with(&replies("answer \"It is 4\"\n"), Limits::default(), false);
     rig.port().start(request("what is two plus two", 0));
     rig.until_done();
@@ -2911,11 +2806,6 @@ fn earlier_turns_and_the_session_memory_reach_the_model_after_a_busy_turn() {
         "the newest notes still arrive: {second}"
     );
 }
-
-// The port keeps no session memory of its own: "only a done the runtime took becomes memory" is tested
-// with the runtime (runtime_tests.rs), which is the one that knows whether it took a done. Tested here:
-// the port reports how each task it ends on its own ended (`Input::PlannerEnded`) and renders the
-// memory a request carries.
 
 #[test]
 fn the_port_reports_how_a_task_it_ended_on_its_own_ended() {
@@ -3007,8 +2897,6 @@ fn a_request_without_memory_has_no_memory_section_and_one_with_it_has_it_once() 
     assert_eq!(second.matches("click Reply → Press").count(), 1, "{second}");
 }
 
-// ---- what the user reads from the port
-
 #[test]
 fn a_question_is_an_ask_and_a_failure_an_error_with_no_not_understood_wrapper() {
     for (reply, want) in [
@@ -3040,7 +2928,6 @@ fn a_question_is_an_ask_and_a_failure_an_error_with_no_not_understood_wrapper() 
 
 #[test]
 fn every_way_the_planner_cannot_run_is_the_one_brain_sentence() {
-    // The process dies, a failed result, a process that never answers (first-delta timeout).
     let died = "read -r line; echo 'not logged in' >&2; exit 1".to_string();
     let failed = format!(
         "while IFS= read -r line; do\n{}done\n",
@@ -3085,8 +2972,6 @@ fn every_way_the_planner_cannot_run_is_the_one_brain_sentence() {
             break;
         }
     }
-    // A timeout does not say BRAIN ("couldn't reach my brain, check your connection"), which would be
-    // wrong for a model that is reachable and slow. It has its own sentence (`TIMEOUT`); BRAIN stays for a dead process, a failed result and a spawn failure.
     assert_eq!(
         says(&got),
         vec![(TIMEOUT.to_string(), SayKind::Error)],
@@ -3184,7 +3069,6 @@ fn a_done_after_a_rejected_line_is_sent_as_a_refused_done_with_the_rejected_line
 
 #[test]
 fn a_rejected_line_without_a_done_is_a_plain_replan() {
-    // Only a refused DONE is marked; a turn that just ended after a bad line replans as before.
     let mut rig = Rig::with(&replies("click @99\n"), Limits::default(), false);
     rig.port().start(request("go", 0));
     let got = rig.until_replan();
@@ -3192,14 +3076,7 @@ fn a_rejected_line_without_a_done_is_a_plain_replan() {
     assert!(refused_done_lines(&got).is_none(), "{got:?}");
 }
 
-// ---------------------------------------------------------------------------
-// Prose is ignored, not rejected; verbs are case-insensitive.
-// 22% of real planner turns open with a sentence ("The ..."). Taken for an unknown verb it makes the
-// port refuse the `done` that follows (a false "couldn't confirm" failure). A line that
-// is prose (first word is no verb in any case and >= 3 words, or ends with . ! ? :) leaves the
-// feedback "prose ignored" for the next turn but does not count as a rejected line for a `done`.
-// A real rejection (`tap @1`, `click @99`) still does.
-// ---------------------------------------------------------------------------
+// 22% of real planner turns open with a sentence ("The ..."): prose must not refuse the `done` that follows.
 
 #[test]
 fn prose_followed_by_done_is_a_done() {
@@ -3244,7 +3121,6 @@ fn a_capitalized_verb_acts() {
     assert_eq!(acts[0].0.target, Some(send), "@3 is Send");
     assert!(got.iter().any(is_plain_replan), "{got:?}");
 
-    // `Done` too, and the way a model writes a key.
     let mut rig = Rig::with(
         &replies("Key Return\nDone \"sent\"\n"),
         Limits::default(),
@@ -3320,11 +3196,6 @@ fn a_turn_of_only_prose_replans_and_hears_prose_ignored() {
     assert!(second.contains("prose ignored"), "{second}");
 }
 
-// ---------------------------------------------------------------------------
-// A list marker in front of a command is ignored, and a line that carries a ref or a
-// JSON string is a real rejection (refuses a `done`), never prose.
-// ---------------------------------------------------------------------------
-
 #[test]
 fn a_list_item_command_acts_and_a_done_after_it_is_a_done() {
     for reply in [
@@ -3375,14 +3246,8 @@ fn a_plain_sentence_before_done_is_still_a_done() {
     assert!(refused_done_lines(&got).is_none(), "{got:?}");
 }
 
-// ---------------------------------------------------------------------------
-// The last line is dispatched when the model's MESSAGE ends, not at the `result`
-// event. 47 of 61 real action turns would dispatch their last line only at `result` because the model
-// does not end it with a LF. The stream carries, before `result`: content_block_stop, the complete
-// `assistant` event, message_delta and message_stop; the port may flush on whichever comes first.
-// The fake writes the text without a trailing LF, then ALL of those events, then holds the `result`
-// until the test opens a gate (or 5 s pass).
-// ---------------------------------------------------------------------------
+// 47 of 61 real action turns would dispatch their last line only at `result`, as the model does not end it
+// with a LF: the port flushes when the message ends.
 
 fn message_end_events(text: &str) -> String {
     let stop =
@@ -3471,7 +3336,6 @@ fn a_terminated_last_line_is_not_dispatched_twice() {
 
 #[test]
 fn prose_as_the_unterminated_last_line_is_ignored_not_run() {
-    // The flush must judge the tail like any line: a sentence without a LF is prose.
     let mut rig = Rig::new(&gated_reply("click @1\nThe button was pressed."));
     assert!(wait_for(|| rig.started().len() == 1, 20_000));
     rig.port().start(request("go", 0));
@@ -3511,23 +3375,8 @@ fn the_turn_line_has_tail_ms_the_time_from_the_flush_to_the_result() {
     );
 }
 
-// ---------------------------------------------------------------------------------------------------
-// The time-to-first-token hedge, through the port.
-//
-// With `hedge_after_ms` (settings, default 4500, 0 = off) and a warm spare of the `claude` backend alive,
-// a turn whose first text has not come that long after the message went out is also sent to the spare
-// (the same message, once). The first text wins: the loser is killed, only the winner's lines are
-// dispatched (once), and a winning spare becomes the task's process (the old one is killed off the
-// critical path and the next spare starts booting). A fired hedge counts one extra call toward the day
-// (`UsageGate::count_extra`) and a hedge the day cap would refuse is not fired. The log line is
-// `[atlas-hedge] turn=N fired_ms=.. winner=primary|spare first_ms=.. init_seen=0|1`: numbers and
-// codes only.
-//
-// The fake `claude` is one script for every process of the rig. Its processes tell themselves apart by
-// who reads a message first: `mkdir $OUT/first` succeeds once, for the primary (it gets the message
-// first, the spare only after the hedge time). Each process records the messages it got in
-// `stdin.<pid>`; `primary.pid` and `spare.pid` name them.
-// ---------------------------------------------------------------------------------------------------
+// The fake's processes tell themselves apart by who reads a message first: `mkdir $OUT/first` succeeds once,
+// for the primary.
 
 fn roles(primary: &str, spare: &str) -> String {
     format!(
@@ -3545,7 +3394,6 @@ fn after(seconds: &str, reply: &str) -> String {
 
 const NEVER: &str = "    sleep 30";
 
-/// A rig whose port has a data dir holding `settings` (`atlas-settings.json`).
 fn hedged_rig(body: &str, settings: &str, warm_spare: bool) -> Rig {
     seeded_rig(body, settings, warm_spare, |_| {})
 }
@@ -3812,8 +3660,7 @@ fn a_cancel_during_the_race_kills_both_processes_and_dispatches_nothing() {
     );
 }
 
-// The race took the warm spare (it was the hedge's second process) and the task was
-// then cancelled (takeover, a new command, stop). A new warm spare must still boot, or the next task
+// A hedge took the warm spare and the task was cancelled: a new warm spare must still boot, or the next task
 // starts cold.
 #[test]
 fn a_hedged_task_that_is_cancelled_still_leaves_a_new_warm_spare_booting() {
@@ -3835,7 +3682,6 @@ fn a_hedged_task_that_is_cancelled_still_leaves_a_new_warm_spare_booting() {
     );
 }
 
-// The same through the next task: it finds a warm process and does not log "cold".
 #[test]
 fn the_task_after_a_cancelled_hedged_one_does_not_start_cold() {
     let (_logdir, _lock, log_text) = fresh_log();
@@ -3876,34 +3722,6 @@ fn the_task_after_a_cancelled_hedged_one_does_not_start_cold() {
     rig.port().cancel();
 }
 
-// ---------------------------------------------------------------------------------------------------
-// Speculative start, through the port.
-//
-// `PlannerPort::speculate(req)` (the runtime sends it when the speech part's `speculative` event says the
-// utterance is probably over): the worker takes the warm spare of the `claude` backend, writes the first
-// turn's message to it (the message `Job::Turn` would build for `req`) and keeps it as a pending
-// speculation, NOT as the task's process; a new spare starts booting at once. Nothing reaches the runtime
-// meanwhile (no action, no say, no end), whatever the process answers.
-//
-// The `start` of a turn adopts it when ALL of these hold: `req.msg` is the speculated one, `turn.index`
-// is 0, `turn.last_turn` is empty, the snapshot id is the same, the speculation is at most 3000 ms old
-// (by the port's `clock`, and the wall clock: a test moves both) and the process is alive. The adopted
-// process is the turn's process and its output is read as that turn's (lines dispatched once, with the
-// epoch of the request that started the turn); the planner is never sent a second message. Otherwise the
-// speculation is killed, counted as one extra call (`UsageGate::count_extra`, saved to the day file) and
-// logged `... discarded reason=text|snapshot|notes|age|dead|superseded` (a code; never the words), and
-// the turn runs as if there had been none. `superseded`: a newer `speculate` replaced a pending one.
-// The turn itself is counted as usual (`admit_turn`), so an adopted speculation costs 1 call, a discarded
-// one 2.
-//
-// Not speculating (nothing is sent to any process, nothing is counted): `speculative_start` false in the
-// settings file (default true; read at the speculation, `backend::load_speculative_start`); a planner that
-// is not `claude`; no live spare of the wanted model; the day cap: speculating needs room for the
-// speculative call AND the turn (calls + 2 <= `planner_daily_cap`); the breaker: after 4 discards among
-// the last 5 speculations, speculation pauses for 10 minutes of the port's `clock`.
-// `speculate` never blocks the caller. Dropping the port kills a pending speculation with the rest.
-// ---------------------------------------------------------------------------------------------------
-
 /// Every process of the rig: records each message it gets in `stdin.<pid>`, its pid in `asked.pids`
 /// (oldest first), then does `behavior`.
 fn plain(behavior: &str) -> String {
@@ -3912,7 +3730,6 @@ fn plain(behavior: &str) -> String {
     )
 }
 
-/// The first process to be asked anything dies at once; every later one answers `reply`.
 fn first_dies_then(reply: &str) -> String {
     plain(&format!(
         "  if mkdir \"$OUT/first\" 2>/dev/null; then\n    exit 0\n  fi\n{}",
@@ -3978,7 +3795,6 @@ fn spec_rig_with_capture(
     )
 }
 
-/// A request for the same words on a snapshot with another id.
 fn on_another_snapshot(msg: &str) -> PlannerRequest {
     let mut d = FakeDesktop::mail();
     let _ = d.snapshot(1_000);
@@ -4059,10 +3875,8 @@ fn an_adopted_speculation_asks_the_planner_once_and_runs_nothing_before_the_star
     assert!(!log_text().contains("SECRETUTTERANCE"), "{}", log_text());
 }
 
-// The "Screen Recording not granted" warning is the TASK's, said once per task. A speculation runs
-// `prepare` before any task exists, and an adopted speculation skips `prepare` for turn 0. Still there
-// is exactly one Error warning per task, however its first message came about, and a speculation on its
-// own emits nothing.
+// A speculation runs `prepare` before any task exists and an adopted one skips it: still exactly one Screen
+// Recording warning per task.
 
 fn denied_capture() -> Arc<dyn Capturer> {
     Arc::new(FakeCapture(Err(CaptureError::NoPermission)))
@@ -4138,7 +3952,6 @@ fn a_discarded_speculation_and_a_fresh_prepare_still_warn_exactly_once_in_all() 
     assert!(wait_for(|| asked_pids(&rig).len() == 1, 10_000));
     let mut all = rig.collect(800, |_| false);
 
-    // Another message: the speculation is written off and the turn prepares its own message.
     rig.port().start(request("open notes", 0));
     all.extend(rig.until_replan());
     assert_eq!(
@@ -4157,7 +3970,6 @@ fn each_task_gets_its_own_warning_whether_it_was_speculated_or_not() {
         Some(denied_capture()),
     );
     wait_warm(&rig);
-    // Task one: speculated and adopted.
     rig.port().speculate(request("open mail", 0));
     assert!(wait_for(|| asked_pids(&rig).len() == 1, 10_000));
     let mut one = rig.collect(500, |_| false);
@@ -4165,7 +3977,6 @@ fn each_task_gets_its_own_warning_whether_it_was_speculated_or_not() {
     one.extend(rig.until_replan());
     assert_eq!(screen_recording_errors(&one), 1, "task one: {one:?}");
 
-    // Task two: not speculated, a fresh prepare.
     rig.port().start(request("open notes", 0));
     let two = rig.until_replan();
     assert_eq!(
@@ -4191,7 +4002,6 @@ fn a_second_speculated_task_warns_once_more() {
     one.extend(rig.until_replan());
     assert_eq!(screen_recording_errors(&one), 1, "task one: {one:?}");
 
-    // The next spare boots; speculate and adopt the second task.
     assert!(wait_for(|| rig.started().len() >= 2, 10_000));
     rig.port().speculate(request("open notes", 0));
     assert!(wait_for(|| asked_pids(&rig).len() == 2, 10_000));
@@ -4224,8 +4034,6 @@ fn a_speculation_still_thinking_when_the_start_comes_is_adopted_too() {
     assert!(wait_for(|| day_calls(&rig) == 1, 5_000));
 }
 
-/// A speculation that does not match the start: the process is killed, two calls are counted, the code
-/// is logged, and the turn is answered by another process.
 fn discarded_with(
     speculated: PlannerRequest,
     started: PlannerRequest,
@@ -4309,7 +4117,6 @@ fn an_old_speculation_is_discarded() {
         request("SECRETWORDS open mail", 0),
         "age",
         |clock| {
-            // Older than 3 s by the port's clock and by the wall clock alike.
             clock.0.fetch_add(3_100, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(3_200));
         },
@@ -4377,7 +4184,6 @@ fn after_four_discards_in_five_speculation_pauses_for_ten_minutes() {
     let (_logdir, _lock, _log) = fresh_log();
     let (mut rig, clock) = spec_rig(&plain(&answer_with(SPEC_REPLY)), "{}");
     wait_warm(&rig);
-    // Four speculations, each for other words than the turn that follows: four discards.
     for i in 0..4usize {
         rig.port().speculate(request(&format!("open mail {i}"), 0));
         assert!(
@@ -4392,20 +4198,17 @@ fn after_four_discards_in_five_speculation_pauses_for_ten_minutes() {
     }
     assert_eq!(asked_pids(&rig).len(), 8);
 
-    // The fifth is not made: nothing is asked of any process.
     rig.port().speculate(request("open mail 4", 0));
     assert!(
         !wait_for(|| asked_pids(&rig).len() > 8, 1_500),
         "paused: {} asked",
         asked_pids(&rig).len()
     );
-    // The turn that follows is an ordinary one.
     rig.port().start(request("open mail 4", 0));
     let got = rig.until_replan();
     assert!(got.iter().any(is_replan), "{got:?}");
     assert_eq!(asked_pids(&rig).len(), 9);
 
-    // Ten minutes later (the port's clock) it speculates again.
     clock.0.fetch_add(10 * 60 * 1000 + 1, Ordering::SeqCst);
     rig.port().speculate(request("open mail 5", 0));
     assert!(
@@ -4456,7 +4259,6 @@ fn the_day_cap_needs_room_for_the_speculation_and_the_turn() {
     // One rig at a time: each holds the process-test gate.
     drop(rig);
 
-    // Cap 2: room for both.
     let (mut rig, _clock) = spec_rig(
         &plain(&answer_with(SPEC_REPLY)),
         r#"{"planner_daily_cap": 2}"#,
@@ -4508,14 +4310,8 @@ fn dropping_the_port_kills_a_pending_speculation() {
     );
 }
 
-// ---- the day cap and drop, for speculations ---------------------------------------------------------
-//
-// A speculation that replaces a pending one needs room for THREE calls (`room_for(now, 2 +
-// pending.is_some() as u32)`): the pending one is about to be written off (+1), then the new one and
-// the user's own turn. At that cap the newer speculation is not sent; whatever happens to the pending
-// one, the user's real command still gets its turn.
-// A speculation still pending when the port is dropped is discarded like any other: counted as one
-// extra call in the day file and logged `reason=stopped`, besides being killed.
+// A speculation that replaces a pending one needs room for THREE calls: the pending one written off, the new one
+// and the user's own turn.
 
 #[test]
 fn a_superseding_speculation_needs_room_for_the_pending_ones_write_off_too() {
@@ -4539,7 +4335,6 @@ fn a_superseding_speculation_needs_room_for_the_pending_ones_write_off_too() {
         "no room for a third call: {:?}",
         asked_pids(&rig)
     );
-    // The user's real command still runs, and is not refused for the day's cap.
     rig.port().start(request("open mail and reply", 0));
     let got = rig.until_replan();
     let s = mail();
@@ -4619,15 +4414,8 @@ fn a_speculation_adopted_before_the_drop_is_not_counted_as_stopped() {
     assert_eq!(day_calls(&rig), 1);
 }
 
-// ---------------------------------------------------------------------------
-// A planner asked to "open textedit and write a haiku" may answer `wait 300` (to let the app open) and
-// nothing else: no action is dispatched, but that is not a turn that "had nothing to do" with the error
-// bubble "I didn't know what to do with that". A wait is
-// progress (the screen is looked at again: a plain replan, the runtime's turn cap bounds loops). A turn
-// that only `say`s something is an answer, not a failure.
-// ---------------------------------------------------------------------------
+// A `wait` is progress, and a turn that only `say`s is an answer: neither is "nothing to do".
 
-/// The text of the error bubble of a turn that did nothing (`NOTHING_TO_DO` in `port.rs`).
 const NOTHING_TO_DO_TEXT: &str = "I didn't know what to do with that. Try saying it another way.";
 
 #[test]
@@ -4663,7 +4451,6 @@ fn a_wait_in_ms_or_with_prose_around_it_is_progress_too() {
 
 #[test]
 fn the_next_turn_after_a_wait_is_a_normal_turn() {
-    // A wait, then the planner acts: the second turn is judged on its own.
     let script = replies_in_order(&["wait 300\n", "click @2\n"]);
     let mut rig = Rig::with(&script, Limits::default(), false);
     rig.port().start(request("go", 0));
@@ -4709,7 +4496,6 @@ fn a_turn_of_only_a_say_ends_as_answered_without_the_error_bubble() {
 
 #[test]
 fn a_say_with_an_action_still_replans_and_nothing_at_all_is_still_nothing_to_do() {
-    // A say next to a real action changes nothing about that turn.
     let mut rig = Rig::with(
         &replies("say \"opening\"\nclick @2\n"),
         Limits::default(),
@@ -4720,8 +4506,6 @@ fn a_say_with_an_action_still_replans_and_nothing_at_all_is_still_nothing_to_do(
     assert_eq!(actions(&got).len(), 1, "{got:?}");
     assert!(got.iter().any(is_plain_replan), "{got:?}");
 
-    // A turn that is only a sentence the parser ignores (no wait, no say, no command) replans as
-    // "prose ignored" and is not a failure of its own.
     let mut rig = Rig::with(&replies("Sure, I can do that.\n"), Limits::default(), false);
     rig.port().start(request("go", 0));
     let got = rig.until_replan();
@@ -4758,11 +4542,8 @@ fn the_timing_line_names_the_verb_of_the_first_line_and_nothing_else_of_it() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// A missing Screen Recording grant said once per RUN as a plain Say would be replaced by a later bubble,
-// and the user would never learn why the planner is half blind. So it is an Error (it persists), said
-// once per TASK (every new task says it again until the grant is there), and the log says so.
-// ---------------------------------------------------------------------------
+// A missing Screen Recording grant is an Error (it persists), said once per task: a plain Say once per run would
+// be replaced by a later bubble.
 
 fn screen_recording_says(cmds: &[Command]) -> Vec<SayKind> {
     says(cmds)
@@ -4778,7 +4559,6 @@ fn the_missing_screen_recording_grant_is_an_error_said_once_per_task() {
     let denied: Arc<dyn Capturer> = Arc::new(FakeCapture(Err(CaptureError::NoPermission)));
     let mut rig = Rig::with_capture(&replies("click @2\n"), denied);
 
-    // Task 1: turn 0 says it; turn 1 of the same task does not say it again.
     rig.port()
         .start(framed_request_of_task("click reply", 0, 818_101));
     let mut got = rig.until_replan();
@@ -4795,7 +4575,6 @@ fn the_missing_screen_recording_grant_is_an_error_said_once_per_task() {
         "once per task: {got:?}"
     );
 
-    // Task 2 (a new epoch, turn 0): it is said again.
     rig.port()
         .start(framed_request_of_task("click reply", 0, 818_102));
     let got = rig.until_replan();
@@ -4804,7 +4583,6 @@ fn the_missing_screen_recording_grant_is_an_error_said_once_per_task() {
         vec![SayKind::Error],
         "a new task warns again: {got:?}"
     );
-    // The turn still runs on the element table.
     assert_eq!(actions(&got).len(), 1, "{got:?}");
 
     assert!(
@@ -4835,14 +4613,6 @@ fn another_capture_failure_is_not_the_grant_message() {
     assert!(screen_recording_says(&got).is_empty(), "{got:?}");
 }
 
-// ---------------------------------------------------------------------------
-// A planner that is reachable but slow ("first token" or whole-turn timeout) must not say "I couldn't
-// reach my brain. Check your connection": that sends the user looking at the network. It says `TIMEOUT`
-// instead; EOF, a failed result and a spawn failure keep BRAIN
-// (`every_way_the_planner_cannot_run_is_the_one_brain_sentence`).
-// ---------------------------------------------------------------------------
-
-/// A port whose fake `claude` runs `body`, with the given timeouts; the turn's commands arrive on `rx`.
 fn slow_port(
     body: &str,
     first: Duration,
@@ -4940,12 +4710,8 @@ fn a_dead_planner_and_a_failed_result_still_say_the_brain_sentence_not_the_timeo
     drop(port);
 }
 
-// ---------------------------------------------------------------------------
-// A long task gets slower turn by turn (ttft 1.3 s -> 6.3 s, cache_read +~3k per turn) when every replan
-// is asked of the same process, whose conversation keeps every earlier screenshot. So:
-//   - another provider keeps a warm spare too (a local planner keeps none);
-//   - with no spare alive, a process answers at most 3 turns; then it is reaped and a cold one starts.
-// ---------------------------------------------------------------------------
+// A replan asked of the same process gets slower every turn (ttft 1.3 s -> 6.3 s): its conversation keeps every
+// earlier screenshot.
 
 fn started_pids(rig: &Rig) -> Vec<i32> {
     rig.started()
@@ -4954,14 +4720,12 @@ fn started_pids(rig: &Rig) -> Vec<i32> {
         .collect()
 }
 
-/// One turn of `task`, run to its replan (or end).
 fn turn_of(rig: &mut Rig, task: u64, index: u32) -> Vec<Command> {
     rig.port()
         .start(request_in("go", index, Epoch(task), Vec::new()));
     rig.until_replan()
 }
 
-/// The `process <word>` of each turn line of `task`, in turn order, once there are `n` of them.
 fn processes_of(log_text: &impl Fn() -> String, task: u64, n: usize) -> Vec<String> {
     assert!(
         wait_for(|| turn_lines(&log_text(), task).len() == n, 10_000),
@@ -4977,7 +4741,6 @@ fn processes_of(log_text: &impl Fn() -> String, task: u64, n: usize) -> Vec<Stri
         .collect()
 }
 
-/// A local chat server that answers `n` requests with `reply`, one connection each.
 fn local_server(n: usize, reply: &'static str) -> String {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -5185,24 +4948,6 @@ fn atlas_turns_a_cold_start_that_fails_at_the_cap_ends_the_task_and_reaps_the_ol
     assert!(wait_for(|| !alive(old), 5000), "it is reaped");
 }
 
-// ---------------------------------------------------------------------------
-// What a warm spare of another provider must not bring with it.
-//   - the hedge stays `claude` only;
-//   - a spare booted with credentials that have since changed is retired, and that is logged;
-//   - the settings are read when the worker starts, so the first spare is already the right one.
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Long tasks: what would make a multi-step task stop or go wrong half way.
-//   - the rest of a batch runs although an earlier command of it was rejected;
-//   - one slow, dead or failed call ends the whole task;
-//   - an `answer` is taken although a command before it was rejected, or before its result was seen;
-//   - a `say` (or nothing) in the middle of a task ends it;
-//   - `wait` runs while the commands before it are still being carried out;
-//   - nothing the planner learned on one screen survives to a turn ten screens later.
-// ---------------------------------------------------------------------------
-
-/// The user message of the n-th call the rig's fake got.
 fn message(rig: &Rig, n: usize) -> String {
     let stdin = rig.file("stdin");
     let line = stdin
@@ -5242,7 +4987,6 @@ fn prose_and_a_failed_mark_do_not_stop_the_batch() {
     assert_eq!(actions(&got).len(), 2, "{got:?}");
 }
 
-/// A fake whose first process does `first` with its message; every later process answers `reply`.
 fn fails_once(first: &str, reply: &str) -> String {
     format!(
         "while IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> \"$OUT/stdin\"\n  if mkdir \"$OUT/first\" 2>/dev/null; then\n{first}\n  else\n{}  fi\ndone\n",
@@ -5414,7 +5158,6 @@ fn a_remembered_fact_is_shown_in_every_later_turn_and_forgotten_with_the_task() 
     assert!(!message(&rig, 3).contains("48213"), "{}", message(&rig, 3));
 }
 
-/// Else the planner goes back and reads it again.
 #[test]
 fn a_letter_that_is_remembered_is_there_to_its_last_word() {
     let letter = format!(
@@ -5428,7 +5171,6 @@ fn a_letter_that_is_remembered_is_there_to_its_last_word() {
     let mut rig = Rig::with(&script, Limits::default(), false);
     rig.port().start(request("go", 0));
     let got = rig.until_replan();
-    // It is no fault of the turn.
     assert!(got.iter().any(is_plain_replan), "{got:?}");
     rig.port().start(request("go", 1));
     rig.collect(30_000, |g| g.iter().any(is_replan));
@@ -5471,8 +5213,6 @@ fn a_planner_that_thinks_is_given_longer_and_is_not_hedged() {
     );
     assert_eq!(processes_asked(&rig), 1);
 }
-
-// ---- acting like a person at the Mac
 
 #[test]
 fn held_keys_triple_clicks_element_drags_and_point_scrolls_become_actions() {
@@ -5537,7 +5277,6 @@ fn held_keys_triple_clicks_element_drags_and_point_scrolls_become_actions() {
             None
         ))
     );
-    // An element without a place on screen cannot be dragged.
     let why = act(Cmd::DragTo {
         from: Target::Ref(Ref(1)),
         to: Target::Ref(Ref(3)),
@@ -5616,8 +5355,6 @@ fn a_task_is_not_taken_for_another_whose_words_begin_alike() {
     );
 }
 
-// ---- tasks done step by step without the planner (`steps`) ------------------------------------------
-
 /// The speculative start goes on while the model works; a step makes it needless, a refusal leaves it to the turn.
 #[test]
 fn a_first_step_drops_the_speculative_start_and_a_refusal_adopts_it() {
@@ -5662,9 +5399,6 @@ fn a_first_step_drops_the_speculative_start_and_a_refusal_adopts_it() {
         );
     }
 }
-
-// ---- a local planner took a screenshot only to look, lost its lines to a word behind them, and wrote
-// the same menu command for 32 turns
 
 fn shots(got: &[Command]) -> usize {
     actions(got)
@@ -5785,7 +5519,6 @@ fn a_menu_entry_is_refused_once_in_a_task_and_then_goes_out() {
         actions(&got)[0].0.action,
         Action::MenuPath(vec!["file".into(), "delete note\u{2026}".into()])
     );
-    // A new task.
     rig.port().start(request("delete the other note", 0));
     let got = rig.until_replan();
     assert!(actions(&got).is_empty(), "{got:?}");
@@ -5828,7 +5561,6 @@ fn a_menu_entry_goes_out_when_nobody_can_tell_that_it_is_missing() {
     assert_eq!(actions(&got)[0].0.action, wanted("Delete"));
     // One rig at a time: each holds the GATE.
     drop(rig);
-    // Nothing reads the menu bar at all.
     let reply = replies("menu \"File\" > \"Delete Note\"\n");
     let mut rig = Rig::with(&reply, Limits::default(), false);
     rig.port().start(request("delete the note", 0));
@@ -5886,7 +5618,6 @@ fn go_round(
     go_round_on(&replies(reply), max, dark, screen)
 }
 
-/// The same with a planner whose answers are the script `body`.
 fn go_round_on(
     body: &str,
     max: u32,
@@ -5896,7 +5627,6 @@ fn go_round_on(
     go_round_beside(None, body, max, dark, screen)
 }
 
-/// The same with the app's `window` at a place in the picture.
 fn go_round_beside(
     window: Option<crate::atlas::model::Rect>,
     body: &str,
@@ -5912,7 +5642,6 @@ fn go_round_beside(
     go_round_seeing(Arc::new(cap), body, max, screen)
 }
 
-/// The same with the pictures of `cap`.
 fn go_round_seeing(
     cap: Arc<dyn Capturer>,
     body: &str,
@@ -5968,8 +5697,7 @@ fn the_same_command_on_the_same_screen_is_pointed_out_and_then_ends_the_task() {
 #[test]
 fn a_command_that_changes_the_screen_or_does_nothing_goes_on() {
     let menu = "menu \"Moves\" > \"Next\"\n";
-    // The picture changes (a game, whose moves the elements do not show), or an element does: that alone goes on for
-    // six turns, no longer (`the_same_command_on_a_picture_that_stays_ends_the_task_after_six_turns`).
+    // The picture changes (a game, whose moves the elements do not show), or an element does.
     let (sent, said) = go_round(menu, 6, |n| 400 * n as usize, |_, _| ());
     assert_eq!((sent.len(), said.len()), (6, 0));
     assert!(!sent.iter().any(|m| m.contains("did not change")));
@@ -6111,7 +5839,6 @@ fn a_new_value_or_state_of_the_element_a_turn_aimed_at_counts_where_the_picture_
     assert_eq!((sent.len(), said.len()), (6, 1));
 }
 
-/// `Pictures` of the app's front window alone.
 struct WindowOnly(Pictures);
 
 impl Capturer for WindowOnly {
@@ -6161,10 +5888,6 @@ fn select_maps_to_words_of_the_named_text_or_of_the_focused_one() {
     assert_eq!(a.target, None);
 }
 
-// ---------------------------------------------------------------------------
-// Turns without a single command word must not just end the task.
-// ---------------------------------------------------------------------------
-
 /// Turns answered with `seq`, one after another from turn `first` on; `asked`: the turns ask whether the result
 /// is there. What the last one led to, and the messages sent.
 fn turns(seq: &[&str], first: u32, asked: bool) -> (Vec<Command>, Vec<String>) {
@@ -6190,7 +5913,6 @@ fn an_empty_answer_is_asked_for_once_more_and_told_what_was_wrong() {
         let (got, sent) = turns(&["", "click @2\n"], first, false);
         assert_eq!(actions(&got).len(), 1, "{got:?}");
         assert!(!empty(&sent[0]) && empty(&sent[1]), "{sent:?}");
-        // Once.
         let (got, sent) = turns(&["", "", "click @2\n"], first, false);
         assert_eq!(sent.len(), 2);
         assert_eq!(texts(&got), [NOTHING_TO_DO_TEXT]);
@@ -6206,11 +5928,9 @@ fn words_instead_of_a_command_are_no_done_when_the_planner_is_asked_if_it_is_don
         assert!(!got.iter().any(is_said_done), "{got:?}");
         assert_eq!(texts(&got), ["I'm not sure it worked, please check."]);
         assert!(matches!(ended(&got)[0].1, PlannerEnd::Failed(_)));
-        // The command itself still is one.
         let (got, _) = turns(&[words, "done\n"], 3, true);
         assert!(got.iter().any(is_said_done), "{got:?}");
     }
-    // Not when nobody asked, and not after it went on working.
     let words = "It is done now.\n";
     let (got, _) = turns(&[words, words], 3, false);
     assert!(!got.iter().any(is_done), "{got:?}");
@@ -6240,8 +5960,6 @@ fn a_screenshot_that_is_refused_again_and_again_ends_the_task_too() {
         ["I kept doing the same thing and nothing changed, so I stopped."]
     );
 }
-
-// ---- color and alignment of a mark ------------------------------------------------------
 
 /// What the overlay is told of every mark: id, color, align, valign (`-` when the event has none).
 fn ink_styles(cmds: &[Command]) -> Vec<[String; 4]> {
@@ -6342,7 +6060,6 @@ fn the_planner_sees_a_style_that_is_not_the_default_also_with_a_long_text() {
     assert!(second.contains("- k2 note 400 400 160 40"), "{second}");
 }
 
-/// "Make it red" is done when the mark is red, also when the planner writes no `done`.
 #[test]
 fn a_turn_that_only_changes_a_mark_has_done_what_was_asked() {
     for change in ["style k1 red", "move k1 200 200", "delete k1", "clear"] {
@@ -6360,7 +6077,6 @@ fn a_turn_that_only_changes_a_mark_has_done_what_was_asked() {
     }
 }
 
-/// Without that the mark would be missing, and nobody would hear why.
 #[test]
 fn a_done_after_a_refused_alignment_is_not_taken() {
     for line in ["label 400 400 \"x\" yellow center", "box @2 middle"] {

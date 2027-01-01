@@ -4,37 +4,21 @@ import { planFlight, poseAt, type Flight, type Pt } from "./sceneGeometry";
 import { usePulse } from "./usePulse";
 import "./pointer.css";
 
-// Atlas' pointer: the app's mark (ui/Mark.tsx), a pointer that carries a ball. Every part says one thing, and only that:
-//
-// - THE TIP says where. The blue comes to a point with no rounding, exactly on the point of action, and nothing may move
-//   it off: the pointer never turns, tilts, grows or swings. What moves is the ball.
-// - THE RING says which point. It is there, wide, in the first frame of a flight, before the pointer has got anywhere, so
-//   the eye can jump ahead to it. It closes as the pointer comes in and is tight when the pointer lands: a landing is a
-//   ring that closes. A press fills it. Nothing ever spreads out from the point: that would lead the eye away from it.
-// - THE LINE says from where to where. While the pointer is on its way it is the part that is still to go, and it is used
-//   up at the landing. In a drag it is what was pulled, from where it was picked up, and it stays until it is let go.
-// - THE BALL says what Atlas is doing. Carried: it lies still. On the way: it lies back against the direction of travel.
-//   Pressing: it drops into the pointer's hollow. Thinking or waiting: it rolls from side to side, a step at a time.
-// - THE NAME of the thing stands at the goal from the first frame: words that move cannot be read.
-//
-// Leaving, the pointer draws back into its tip, so the last thing seen is the point.
+// The tip is exactly on the point of action and nothing may move it off: the pointer never turns, tilts, grows or
+// swings. The ring and the name are at the goal from the first frame, so that the eye can jump ahead.
 
-/** The pointer stays this long after the last thing it did, then leaves (the next move makes it appear again). */
 export const CURSOR_REST_MS = 5000;
 /** A flight that never gets its `rest` (the action was dropped) must not leave it up forever. */
 export const CURSOR_STALE_MS = 8000;
-/** A press is seen for this long, however quickly the `rest` follows: the eye needs about 200 ms to get there. */
+/** Shown this long however quickly the `rest` follows: the eye needs about 200 ms to get there. */
 const PRESS_SHOWN_MS = 420;
-/** A `rest` this far from the press before it is the end of a drag. */
 const DRAG_FROM = 8;
-/** One step of the ball while Atlas thinks or waits. */
 const ROLL_MS = 800;
-/** Radius of the ring: open at the start of a flight, closed on the point; it starts to close this far from it. */
 const RING = { open: 20, closed: 8, pressed: 10, closesFrom: 150 };
 /** Guiding shows the line on every way longer than this, acting only on one that is not shown in full. */
 const LINE_FROM = 60;
 
-/** The mark's two shapes with the tip at (0, 0), and the two corners behind it rounded as the mark's are. */
+/** The shapes of ui/Mark.tsx, with the tip at (0, 0). */
 const BODY = "M0 0 21.2 7.2Q23.3 8 21.1 8.6A13 13 0 0 0 8.6 21.1Q8 23.3 7.2 21.2Z";
 const BALL = { cx: 18.2, cy: 18.2, r: 4.9 };
 
@@ -47,25 +31,20 @@ export interface CursorCue {
   y: number;
   /** undefined keeps the current chip, null removes it. */
   label?: string | null;
-  /** A `fly`'s duration from the backend, which waits that long before it clicks: the pointer lands as the click
-   *  happens. Without it a fly takes the short time of FLIGHT_MS.act. */
+  /** The backend waits this long before it clicks, so that the pointer lands as the click happens. */
   ms?: number;
-  /** Where a pointer that is not on screen comes from (the pill, global points); without it it appears at its target. */
+  /** Where a pointer that is not on screen comes from (global points). */
   from?: Pt | null;
 }
 
-/** The ring: `open` during a flight, `closed` on the point, filled by a `press`, and while something is `held` in a drag. */
 type Ring = "off" | "open" | "closed" | "press" | "held";
 
 function reducedMotion(): boolean {
   return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
-/** The pointer of one scene window (never the system's own), on its way from where it last was (or out of the pill) to
- *  each cue (sceneGeometry.ts says how), pressing, pulling and resting. While `held` (Atlas is thinking or acting) it
- *  never leaves; once released it rests out after CURSOR_REST_MS. All positions are global points; `origin` is the top
- *  left of this window's screen and `screens` are the frames of all displays, for a way from one to another.
- *  Click-through. Honours Reduce Motion: it is at its goal at once. */
+/** Atlas' own pointer, never the system's. It does not leave while `held`. All positions are global points; `origin`
+ *  is the top left of this window's screen. */
 export default function AtlasCursor({
   cue,
   origin,
@@ -95,12 +74,11 @@ export default function AtlasCursor({
   originRef.current = origin;
   const screensRef = useRef(screens);
   screensRef.current = screens;
-  // Where the pointer is, in global points: null until its first cue (it appears where it is first told to go).
   const pos = useRef<Pt | null>(null);
   // Where the ring and the name are.
   const spot = useRef<Pt | null>(null);
   const flight = useRef<Flight | null>(null);
-  // Where something was picked up: set by a press, so that a rest elsewhere is the end of a drag.
+  // Set by a press, so that a rest elsewhere is the end of a drag.
   const picked = useRef<Pt | null>(null);
   const raf = useRef<number | null>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -131,7 +109,6 @@ export default function AtlasCursor({
     move(nameRef.current, p);
     for (const c of ringRefs.current) c?.setAttribute("r", r.toFixed(1));
   };
-  /** The line from `a` to `b`, short of the ring by `gap`; gone when there is nothing left of it. */
   const drawLine = (a: Pt, b: Pt, gap = 0) => {
     const el = lineRef.current;
     if (!el) return;
@@ -145,7 +122,6 @@ export default function AtlasCursor({
   const dropLine = () => {
     if (lineRef.current) lineRef.current.dataset.on = "false";
   };
-  /** Shows the ring as `kind`; with `ms` it goes after that time. */
   const showRing = (kind: Ring, ms?: number) => {
     if (ringTimer.current) clearTimeout(ringTimer.current);
     ringTimer.current = null;
@@ -201,7 +177,6 @@ export default function AtlasCursor({
     }
     raf.current = requestAnimationFrame(tick);
   };
-  /** Sets off from `from`. The ball lies back against the direction of travel. */
   const setOff = (from: Pt, to: Pt, f: Flight, line: "ahead" | "pulled" | "none") => {
     stopFlight();
     flight.current = f;
@@ -222,7 +197,7 @@ export default function AtlasCursor({
     setVisible(false);
     showRing("off");
     dropLine();
-    // The action the chip named is over: a later cue without a label must not bring the old text back.
+    // A later cue without a label must not bring the old text back.
     setLabel(null);
   };
 
@@ -240,7 +215,6 @@ export default function AtlasCursor({
     if (cue.kind === "fly" || cue.kind === "point") {
       picked.current = null;
       setPhase("fly");
-      // A pointer that has left comes out of the pill when told where it is, else it appears at its target.
       const from = at ?? cue.from ?? null;
       if (!from || reducedMotion() || far(from) < 1) {
         land(to);
@@ -279,10 +253,8 @@ export default function AtlasCursor({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the helpers only touch refs and setters
   }, [cue]);
 
-  // Released: a fade that came due while held happens after a full rest from now.
   useEffect(() => {
-    // Only a real release (held true -> false) ends the chip's action; a pointer that was never held keeps the
-    // plain "undefined keeps the chip" rule.
+    // Only a real release (true -> false) ends the chip's action, not a pointer that was never held.
     if (!held && heldBefore.current) labelEnded.current = true;
     heldBefore.current = held;
     if (held || !fadeDue.current || !visibleRef.current) return;
@@ -292,7 +264,7 @@ export default function AtlasCursor({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- fade only touches refs and setters
   }, [held]);
 
-  // The window's screen can change under a pointer at rest (displays rearranged): keep it where it is globally.
+  // Displays can be rearranged under a pointer at rest.
   useLayoutEffect(() => {
     if (pos.current && !flight.current) apply(pos.current);
     for (const el of [spotRef.current, nameRef.current]) if (spot.current) move(el, spot.current);

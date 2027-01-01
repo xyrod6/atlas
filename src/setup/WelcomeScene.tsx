@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import Mark from "../ui/Mark";
 import { Keys } from "../ui/controls";
 
-/** When each part of the little story appears, in ms. It plays once and stays at its end. */
 const BEATS = [300, 900, 1500, 2300, 3100, 3800, 4500, 5300, 6100];
 const LAST = BEATS.length;
 
@@ -17,8 +16,6 @@ function Done({ on, done, children }: { on: boolean; done: boolean; children: st
   );
 }
 
-/** A picture of how Atlas works: you say it, two models share the work, and it is done in the app. Both are asked at once:
- *  Sleight-2B already does the steps it is sure of while the planner still thinks about the rest. */
 export default function WelcomeScene() {
   const [beat, setBeat] = useState(() => (reducedMotion() ? LAST : 0));
   const [run, setRun] = useState(0);

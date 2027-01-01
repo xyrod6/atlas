@@ -1,5 +1,4 @@
-//! The text with the cursor of an app as `plan::selection` reads it: through accessibility, one call for the focused
-//! element, one for all that is asked of it and one for each piece of the text. Nothing is changed.
+//! Reads the text at an app's cursor through accessibility, for `plan::selection`. Nothing is changed.
 
 use std::ptr::{self, NonNull};
 use std::time::Instant;
@@ -36,13 +35,13 @@ const ATTRS: [&str; 6] = [
 
 pub struct MacText;
 
-/// `el` with what is left of the time; `None`: nothing is.
+/// `None` when no time is left.
 fn in_time(el: &AXUIElement, until: Instant) -> Option<&AXUIElement> {
     (Instant::now() < until).then(|| set_timeout(el, until))?;
     Some(el)
 }
 
-/// A text of at most `WHOLE` units; its length is known without going through it.
+/// At most `WHOLE` units.
 fn text(el: &AXUIElement, name: &str, until: Instant) -> Option<String> {
     let read = copy_attr(in_time(el, until)?, &CFString::from_str(name)).ok()?;
     not_too_long(&read)
@@ -74,7 +73,7 @@ fn rect_of(position: &CFType, size: &CFType) -> Option<Rect> {
     })
 }
 
-/// What a read of several attributes brought for a role, for the decision whether this is a password field.
+/// For the decision whether this is a password field.
 fn probe(v: Option<CFRetained<CFType>>) -> AttrProbe {
     let Some(v) = v else {
         return AttrProbe::Failed;
@@ -193,7 +192,6 @@ mod tests {
         v.unwrap().into()
     }
 
-    /// What several attributes at once bring: a value, or an `AXValue` with the error of that one read.
     #[test]
     fn a_range_and_a_role_are_told_from_the_error_of_a_read() {
         let place = CFRange {

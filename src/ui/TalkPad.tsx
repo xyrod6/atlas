@@ -4,8 +4,7 @@ import { visible } from "../components/atlas/ConfirmSheet";
 import Icon from "./Icon";
 import { Keys } from "./controls";
 
-/** The heart of Atlas: how to talk to it, and the words as they are heard. The drawn keys go down with the real ones; Atlas
- *  that always listens needs none and shows whether the microphone is open. `named`: only with its name first. */
+/** `named`: Atlas reacts only to its name first. */
 export default function TalkPad({ ready, named }: { ready: boolean; named: boolean }) {
   const { live, voice, activity } = useAtlas();
   const hearing = voice?.listening === true;

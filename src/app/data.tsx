@@ -1,4 +1,4 @@
-// Everything the main window knows, in one place: asked once, kept fresh while it is on screen, handed down by context.
+// Everything the main window knows: asked once, kept fresh while it is on screen.
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { atlasPermissions, atlasPlannerGet, type AtlasPermissions, type AtlasPlannerSetting, type AtlasPolicy } from "../lib/atlasIpc";
 import { appInfo, cliProbe, modelStatus, onModel, onVoice, policyGet, providerGet, screenCheck, voiceStatus, type AppInfo, type Cli, type CliProbe, type DownloadState, type ModelStatus, type Provider, type ScreenCheck, type VoiceStatus } from "../lib/appIpc";
@@ -6,21 +6,19 @@ import { useActivity, type Activity } from "./activity";
 import { useLive, type LiveControl } from "./live";
 import { CLI_OF, plannerKind } from "./planner";
 
-/** While something is still missing that the person is just granting in System Settings. */
+/** While the person may just be granting something in System Settings. */
 const SOON_MS = 1500;
 /** Otherwise: a permission can also be taken away. */
 const LATER_MS = 15_000;
 const PROBE_MS = 4000;
-/** While a download waits for room on the disk. */
 const ROOM_MS = 5000;
 
 export interface AtlasData extends LiveControl {
   info: AppInfo | null;
-  /** Why `info` could not be read. */
   infoError: string | null;
   setInfo: (i: AppInfo) => void;
   permissions: AtlasPermissions | null;
-  /** What came of the last look at the screen; "asking" while macOS waits for the person. null: none yet. */
+  /** "asking": while macOS waits for the person. */
   screen: ScreenCheck | "asking" | null;
   checkScreen: () => void;
   planner: AtlasPlannerSetting | null;
@@ -33,7 +31,7 @@ export interface AtlasData extends LiveControl {
   setModel: (m: ModelStatus) => void;
   voice: VoiceStatus | null;
   setVoice: (v: VoiceStatus) => void;
-  /** The app rules. null: not known yet, or `policyError` says why they cannot be read. */
+  /** null: not known yet, or see `policyError`. */
   policy: AtlasPolicy | null;
   policyError: string | null;
   setPolicy: (p: AtlasPolicy) => void;
@@ -135,7 +133,6 @@ export function AtlasProvider({ children }: { children: ReactNode }) {
   usePoll(askPolicy, LATER_MS);
 
   const setProbe = useCallback((cli: Cli, p: CliProbe) => setProbes((old) => ({ ...old, [cli]: p })), []);
-  // Whether the program of the chosen planner is there: Home warns when it is not.
   const kind = planner && plannerKind(planner.planner);
   const cli = kind ? CLI_OF[kind] : undefined;
   useEffect(() => {
@@ -149,7 +146,7 @@ export function AtlasProvider({ children }: { children: ReactNode }) {
   );
 }
 
-/** Looks for `claude` or `codex` again and again until it is there, signed in and a version that Atlas uses, so nobody has to press "check". */
+/** Keeps looking until the program is usable, so nobody has to press "check". */
 export function useProbe(cli: Cli): CliProbe | null {
   const { probes, setProbe } = useAtlas();
   const probe = probes[cli] ?? null;
@@ -158,5 +155,5 @@ export function useProbe(cli: Cli): CliProbe | null {
   return probe;
 }
 
-/** The free space can change while a page with a download that has not begun, or broke off, is open. */
+/** The free space can change while a download has not begun or broke off. */
 export const useRoomPoll = (look: () => void, state: DownloadState | undefined) => usePoll(look, state === "absent" || state === "failed" ? ROOM_MS : null);

@@ -77,7 +77,6 @@ printf 'zebracorp\n' >"$repo/ignored.txt"
 scan_repo
 [ "$status" = 0 ] || fail "allowed samples were reported: $output"
 
-# New files, file names, binary files and symlinks are all looked at.
 printf 'x\n' >"$repo/zebracorp-notes.txt"
 printf '\0\0 /Users%s/x.png\n' "/someone" >"$repo/picture.bin"
 ln -s "/Users""/someone/file" "$repo/link"
@@ -86,7 +85,6 @@ grep -qF "zebracorp-notes.txt (its name): private word" <<<"$output" || fail "fi
 grep -qF "picture.bin:1: home folder" <<<"$output" || fail "binary file not checked"
 grep -qF "link:1: home folder" <<<"$output" || fail "symlink not checked"
 
-# The allow list silences a file, and only with a reason.
 rm "$repo/zebracorp-notes.txt"
 printf 'picture.bin # test\nlink # test\n' >"$repo/scripts/privacy-allow.txt"
 scan_repo

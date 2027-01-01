@@ -1,5 +1,3 @@
-// The planner prompt. The contract is described at the top of `prompt.rs`.
-
 use proptest::prelude::*;
 use sha2::{Digest, Sha256};
 
@@ -73,16 +71,12 @@ fn small() -> Snapshot {
     ])
 }
 
-// ---- the system prompt
-
 /// Pinned: the system prompt is the prompt-cache key, so a change must be deliberate. Update this
 /// hash together with the prompt, and read the diff.
-const PINNED_SHA256: &str = "3554835e1aa48b35a8b7c8b38fb8147d3e07cf8eca05d4802b80a4b5b1b22326";
+const PINNED_SHA256: &str = "cb3e2dc7f78ca96afee4e7a923195cdc50e8e89690bdc5cecc0ddeba5d9f60cc";
 
-// The model wrote tool-call markup as text (`<invoke`, 60% of rejected lines) and a sentence before
-// its first command. So the prompt says it calls no tools and writes no tags, that the first line is a
-// command too, and that a game run needs no waits. A `wait 500` example would prime a wait between
-// moves, each one stalling the reader.
+// The model wrote tool-call markup as text (`<invoke`, 60% of rejected lines). A `wait 500` example would prime
+// a wait between moves, each one stalling the reader.
 #[test]
 fn the_prompt_forbids_markup_and_preambles() {
     assert!(SYSTEM_PROMPT.contains("no XML or tags"), "no tag rule");
@@ -127,18 +121,10 @@ fn the_prompt_names_the_mark_of_what_was_said_meanwhile() {
     assert!(SYSTEM_PROMPT.contains(WHILE_YOU_WORK));
 }
 
-// ---- the planner knows it has a cursor
-//
-// The planner has a body on screen: an AI cursor that flies to every click, with a speech bubble next to it
-// (what `say` writes), and `hover @N` to move the real mouse over something. These tests read the prompt
-// for the facts, not for exact wording. The whole prompt must still fit its budget
-// (`the_system_prompt_fits_its_budget`).
-
 #[test]
 fn the_prompt_says_the_planner_has_its_own_visible_cursor() {
     let p = SYSTEM_PROMPT.to_lowercase();
     assert!(p.contains("own visible cursor"), "no cursor paragraph");
-    // It flies to the clicks: the planner should expect the person to watch it.
     let line = SYSTEM_PROMPT
         .lines()
         .find(|l| l.to_lowercase().contains("own visible cursor"))
@@ -159,8 +145,6 @@ fn the_prompt_says_say_appears_in_a_bubble_at_the_cursor() {
 
 #[test]
 fn the_prompt_teaches_hover_for_menus_and_tooltips_outside_the_command_table() {
-    // The command table lists `hover` (checked against the parser's verbs by
-    // `the_prompt_lists_exactly_the_parsers_verbs`); the rule above it says when to use it.
     let rule = SYSTEM_PROMPT
         .lines()
         .find(|l| !l.starts_with("  ") && l.contains("hover @N"))
@@ -177,7 +161,6 @@ fn the_prompt_teaches_hover_for_menus_and_tooltips_outside_the_command_table() {
 
 #[test]
 fn the_cursor_paragraph_stays_short() {
-    // One short paragraph, not a section: the prompt is a cached prefix with a hard token cap.
     let cursor_lines: usize = SYSTEM_PROMPT
         .lines()
         .filter(|l| {
@@ -192,13 +175,9 @@ fn the_cursor_paragraph_stays_short() {
     );
 }
 
-// ---- fewer turns per task
-
 #[test]
 fn the_prompt_lets_done_follow_the_commands_that_certainly_finish_the_request() {
-    // One rule line (a "- " bullet) carries the permission for `done` in the same turn as the commands.
-    // Its limit is the kind of command (see the ordinary-commands test below): "never when the result
-    // must be checked" cost 42% of multi-turn tasks a whole extra turn only to say done.
+    // "never when the result must be checked" cost 42% of multi-turn tasks a whole extra turn only to say done.
     let line = SYSTEM_PROMPT
         .lines()
         .find(|l| l.starts_with("- ") && l.contains("done") && l.contains("same turn"))
@@ -208,8 +187,6 @@ fn the_prompt_lets_done_follow_the_commands_that_certainly_finish_the_request() 
         "the rule must say which commands it is for: {line}"
     );
 }
-
-// ---- fewer false failures and fewer extra turns. These tests pin only robust substrings.
 
 #[test]
 fn the_prompt_says_every_line_starts_with_a_lowercase_command_word() {
@@ -321,7 +298,6 @@ fn the_prompt_lets_repetitive_work_run_in_a_batch_before_looking_again() {
         !SYSTEM_PROMPT.contains("up to 8 commands"),
         "the old permissive wording is gone"
     );
-    // The run must fit the per-turn cap the prompt states.
     let cap: u32 = SYSTEM_PROMPT
         .split("At most ")
         .nth(1)
@@ -330,8 +306,6 @@ fn the_prompt_lets_repetitive_work_run_in_a_batch_before_looking_again() {
         .expect("the prompt states the per-turn command cap as 'At most N'");
     assert!(8 <= cap, "a run of 8 does not fit a cap of {cap}");
 }
-
-// ---- the legend knows the Spotlight codes; the batch rule does not send by itself
 
 #[test]
 fn the_legend_explains_the_two_spotlight_codes_on_one_line() {
@@ -363,8 +337,6 @@ fn the_batch_rule_presses_return_only_when_the_user_asked_to_send_submit_or_run(
     );
 }
 
-// ---- the refusal codes the planner sees in "--- last turn", and what to do about them
-
 #[test]
 fn the_prompt_names_every_refusal_code_the_planner_can_see() {
     // The receipts under "--- last turn" carry these codes; without a legend the model gives up
@@ -385,9 +357,6 @@ fn the_prompt_names_every_refusal_code_the_planner_can_see() {
 
 #[test]
 fn the_prompt_also_names_the_secure_refusals_the_runtime_can_send() {
-    // `runtime.rs` maps `RefuseReason::SecureField` to `refused_secure_field` and `SecureInput` to
-    // `secure_input`; both reach "--- last turn" and need a line that says what to do (never type into
-    // the field; secure input is the system's pause, not something to retry).
     for code in ["refused_secure_field", "secure_input"] {
         let line = SYSTEM_PROMPT
             .lines()
@@ -415,8 +384,6 @@ fn the_prompt_lists_the_replace_command_line() {
 
 #[test]
 fn the_prompt_prefers_replace_over_set_then_type_for_a_whole_field() {
-    // A whole-field change is one `replace`, not a `set` that may be refused followed by a `type`
-    // that would only append.
     let line = SYSTEM_PROMPT
         .lines()
         .find(|l| l.starts_with("- ") && l.contains("replace") && l.contains("set"))
@@ -433,8 +400,6 @@ fn the_prompt_prefers_replace_over_set_then_type_for_a_whole_field() {
 
 #[test]
 fn the_prompt_says_use_replace_when_set_is_refused_with_attribute_unsupported() {
-    // `set` on a web/Chromium field answers not_performed_attribute_unsupported; the recovery for
-    // that failure is `replace @N`, not the click-then-type recipe for a type that found no focus.
     let line = SYSTEM_PROMPT
         .lines()
         .find(|l| l.contains("not_performed_attribute_unsupported") && l.contains("replace"))
@@ -444,8 +409,6 @@ fn the_prompt_says_use_replace_when_set_is_refused_with_attribute_unsupported() 
 
 #[test]
 fn the_prompt_tells_the_recovery_for_a_type_that_found_no_focus() {
-    // One line has to carry the code and the recovery, so the model reads them together: click into
-    // the field (X Y on its frame), then type.
     for code in ["no_focus", "not_performed_attribute_unsupported"] {
         let line = SYSTEM_PROMPT
             .lines()
@@ -476,7 +439,6 @@ fn the_prompt_says_an_unverified_type_is_not_to_be_repeated_blindly() {
 
 #[test]
 fn the_prompt_only_forbids_typing_into_secure_fields() {
-    // A password field is never typed into.
     let secure_rule = SYSTEM_PROMPT
         .lines()
         .any(|l| l.contains("secure") && (l.contains("do not type") || l.contains("never type")));
@@ -510,7 +472,6 @@ fn the_prompt_tells_words_for_someone_else_from_instructions() {
     );
 }
 
-/// The verbs the prompt lists are the verbs the parser accepts, no more and no fewer.
 #[test]
 fn the_prompt_lists_exactly_the_parsers_verbs() {
     let block: Vec<&str> = SYSTEM_PROMPT
@@ -529,7 +490,6 @@ fn the_prompt_lists_exactly_the_parsers_verbs() {
     assert_eq!(listed, table);
 }
 
-/// Every example in the prompt is a line the parser accepts.
 #[test]
 fn the_prompts_examples_parse() {
     let mut examples = 0;
@@ -597,8 +557,6 @@ fn the_headings_the_rule_names_are_the_ones_the_message_really_has() {
     }
 }
 
-// ---- the turn message
-
 fn turn_message(t: TurnInput) -> WorldText {
     vision_message(t, &VisionInput::default())
 }
@@ -651,7 +609,6 @@ fn long_request(chars: usize) -> String {
     s + end
 }
 
-/// What the message says the user said, oldest first, as it was said.
 fn said(text: &str) -> Vec<String> {
     text.lines()
         .filter_map(|l| l.strip_prefix("user: "))
@@ -737,7 +694,6 @@ fn a_takeover_adds_the_reobserve_note_and_it_is_never_cut() {
     assert!(m.text.contains(USER_INTERACTED_NOTE), "{}", m.text);
     assert!(m.text.contains("old receipt 12"));
     assert!(!m.text.contains("old receipt 1\n"));
-    // Without the flag there is no note.
     assert!(!turn_message(input(small()))
         .text
         .contains(USER_INTERACTED_NOTE));
@@ -771,7 +727,6 @@ fn arb_items() -> impl Strategy<Value = Vec<(String, String)>> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
-    // A request the planner can take is never cut, and the message stays under its cap.
     #[test]
     fn the_newest_request_is_never_cut(
         items in arb_items(),
@@ -790,7 +745,6 @@ proptest! {
         }
     }
 
-    // Whatever the screen, the transcript and the receipts hold, the message fits the turn cap.
     #[test]
     fn every_message_is_within_the_cap(
         items in arb_items(),
@@ -805,15 +759,12 @@ proptest! {
         let m = turn_message(inp);
         prop_assert!(m.tokens <= VISION_TURN_TOKEN_CAP, "{} tokens", m.tokens);
         prop_assert_eq!(m.tokens, est_tokens(&m.text));
-        // Every ref is a number the text shows.
         for n in m.refs.keys() {
             let tag = format!("@{n} ");
             prop_assert!(m.text.lines().any(|l| l.trim_start().starts_with(&tag)));
         }
     }
 }
-
-// ---- the vision turn
 
 fn framed() -> Snapshot {
     let mut s = small();
@@ -828,7 +779,6 @@ fn framed() -> Snapshot {
 
 #[test]
 fn the_vision_message_is_an_element_table_with_mode_and_screenshot_size() {
-    // The header has no `mode:` line, it opens with the size.
     let v = VisionInput {
         shot_px: Some((1280, 800)),
         ink: vec![],
@@ -873,9 +823,7 @@ fn without_a_screenshot_the_message_says_so() {
     );
 }
 
-// The system prompt says "a screenshot of the whole screen", but on a display too large to send whole
-// the picture is the driven app's window alone. The message says so on a header line
-// (`VisionInput.window_only`: the app's name when the shot is its window crop).
+// On a display too large to send whole the picture is the driven app's window alone; the message says so.
 
 const WINDOW_ONLY_LINE: &str =
     "screenshot: the Mail window only (the display is too large to send whole)";
@@ -894,7 +842,6 @@ fn a_window_crop_is_announced_in_the_header_with_the_app_name() {
         "the line is in the header, before the tree: {}",
         m.text
     );
-    // The size line stays: the pixel coordinates still refer to this image.
     assert!(
         m.text.contains("screenshot: 1100x800 px, attached;"),
         "{}",
@@ -932,7 +879,6 @@ fn an_app_name_cannot_fake_a_header_line() {
         ..Default::default()
     };
     let m = vision_message(input(framed()), &v);
-    // No `mode:` line at all, and the name cannot make one.
     assert_eq!(
         m.text.lines().filter(|l| l.starts_with("mode:")).count(),
         0,
@@ -1002,8 +948,6 @@ fn screen_text_cannot_fake_the_mode_or_the_on_screen_section() {
     );
 }
 
-// ---- no code-level guide mode; the prompt carries one rule
-
 #[test]
 fn the_message_has_no_mode_line_whatever_the_request_says() {
     // A keyword list would take "So could you open terminal?" for a question. So nothing in the
@@ -1052,12 +996,10 @@ fn one_rule_says_a_polite_question_is_a_request_to_do() {
         lower.contains("request"),
         "a polite question is a request: {rule}"
     );
-    // The same rule keeps the explain-only case: how-to / where-is / show-me answer instead of act.
     assert!(
         lower.contains("how") && lower.contains("answer"),
         "how/where/show questions are answered, not done: {rule}"
     );
-    // One rule, not two: no other bullet repeats the polite-question wording.
     assert_eq!(
         SYSTEM_PROMPT
             .lines()
@@ -1066,8 +1008,6 @@ fn one_rule_says_a_polite_question_is_a_request_to_do() {
         1
     );
 }
-
-// ---- Spotlight, like a person
 
 #[test]
 fn the_prompt_tells_the_planner_to_open_things_it_cannot_see_with_spotlight() {
@@ -1086,7 +1026,6 @@ fn the_prompt_tells_the_planner_to_open_things_it_cannot_see_with_spotlight() {
         !SYSTEM_PROMPT.contains("cmd+space"),
         "the cmd+space recipe is gone: the planner must not type the name itself"
     );
-    // The example in the rule is a line the parser accepts, so the planner's line is not discarded.
     let from = rule.find("spotlight \"").unwrap();
     let rest = &rule[from..];
     let close = rest[11..].find('"').expect("the example closes its quote") + 12;
@@ -1132,7 +1071,6 @@ fn the_answer_rule_is_about_a_question_about_something_not_any_question() {
         !lower.contains("any question gets an answer"),
         "\"any question\" swallows \"could you open X?\""
     );
-    // The polite-request rule stays.
     assert!(lower.contains("could you"));
 }
 
@@ -1162,14 +1100,9 @@ proptest! {
     }
 }
 
-// ---- the receipt of a `type` aimed at an element that takes no text
-
 #[test]
 fn the_prompt_tells_what_to_do_about_not_a_text_box() {
-    // `actuate` skips the click fallback for a button, a slider and the like and answers
-    // `not_performed_not_a_text_box`. The legend for `not_performed_attribute_unsupported` says "click
-    // X Y on the field's middle": for this code that would press the wrong element by pixel, so it has
-    // a line of its own that says to pick the field's own @N instead.
+    // The recovery for `attribute_unsupported` (click the field's middle) would press the wrong element here.
     let line = SYSTEM_PROMPT
         .lines()
         .find(|l| l.contains("not_a_text_box"))
@@ -1186,16 +1119,12 @@ fn the_prompt_tells_what_to_do_about_not_a_text_box() {
         !line.contains("attribute_unsupported") && !line.contains("no_focus"),
         "it is not the same legend as the click-then-type recovery: {line}"
     );
-    // The line for an unsupported attribute still gives the click recovery.
     let old = SYSTEM_PROMPT
         .lines()
         .find(|l| l.contains("not_performed_attribute_unsupported"))
         .unwrap();
     assert!(old.contains("click") && old.contains("type"), "{old}");
 }
-
-// ---- the planner is told what the session memory is for
-// One short line, exact.
 
 #[test]
 fn the_prompt_tells_the_planner_to_use_the_session_memory_for_follow_ups() {
@@ -1227,9 +1156,6 @@ fn the_prompt_says_that_open_url_is_for_the_web_and_how_to_open_a_settings_page(
     );
 }
 
-// ---- Mac keys: the planner is taught the keyboard vocabulary and the macOS navigation shortcuts.
-// These read the prompt for facts, not for exact wording.
-
 #[test]
 fn mac_keys_the_keys_line_lists_punctuation_function_keys_and_the_modifier_aliases() {
     let line = SYSTEM_PROMPT
@@ -1239,7 +1165,6 @@ fn mac_keys_the_keys_line_lists_punctuation_function_keys_and_the_modifier_alias
     for must in ["forwarddelete", "f1", "f12", "[", "]", ",", "esc"] {
         assert!(line.contains(must), "keys line lacks {must:?}: {line}");
     }
-    // The long modifier names are accepted by the parser; the prompt says so (on this line or the combo one).
     assert!(
         SYSTEM_PROMPT
             .lines()
@@ -1294,7 +1219,6 @@ fn mac_keys_the_prompt_teaches_the_standard_navigation_shortcuts() {
         }),
         "the Mac keys line says to use `menu` for menu bar items"
     );
-    // Opening a named app by name is surer than cycling to it.
     assert!(
         SYSTEM_PROMPT.contains("open"),
         "the prompt prefers open for a named app"

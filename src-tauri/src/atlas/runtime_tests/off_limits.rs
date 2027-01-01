@@ -16,7 +16,6 @@ fn own_app() -> AppRef {
     }
 }
 
-/// Mail was in front, then a window of Atlas came to the front.
 fn atlas_over_mail() -> Sim {
     let mut s = Sim::new();
     s.step(Input::Frontmost(own_app()));
@@ -24,7 +23,6 @@ fn atlas_over_mail() -> Sim {
     s
 }
 
-/// Nothing of the screen is read, and no planner hears of it.
 fn assert_not_looked_at(fx: &[Effect]) {
     let looks = fx.iter().find(|e| {
         matches!(

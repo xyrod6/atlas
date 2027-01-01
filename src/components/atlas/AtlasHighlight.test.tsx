@@ -1,18 +1,3 @@
-// the target outline (default export of ./AtlasHighlight), rendered by the click-through overlay
-// window that covers the screen holding the target. It draws a box around the element Atlas is about to act on.
-//
-// Contract under test:
-// - A `highlight` event draws `atlas-highlight-box` around its rect, padded by 3 px, in the window's own
-//   coordinates: the rect (global AX coordinates) minus the `screen` origin the backend adds (no `screen` = 0, 0).
-// - The window never takes a click: the root and the box carry `pointer-events: none` inline (as well as in CSS).
-// - The outline goes, and `atlasHighlightHide()` is called once so the window can be hidden, when
-//   * the `highlight_clear` or the receipt of the SAME action arrives (events of another action are ignored),
-//     but not before the outline has been up for 300 ms (a fast press must still be seen);
-//   * the state becomes paused or killed (the person took over or pressed Esc-Esc), at once;
-//   * 2 s have passed since it was drawn, whatever else happens.
-// - A newer highlight replaces the outline and restarts the 2 s clock; a clear of the older action is ignored.
-// - Everything stops on unmount.
-
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, screen, act } from "@testing-library/react";
 

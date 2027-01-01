@@ -1,5 +1,4 @@
-/* The look of the main window, light and dark as the Mac is set. Every pair of text and ground keeps a contrast of at
-   least 4.5 to 1. One accent: the blue of the Atlas mark (mark.css). */
+/* Every pair of text and ground keeps a contrast of at least 4.5 to 1. */
 :root {
   color-scheme: light dark;
 

@@ -13,7 +13,6 @@ const STEP: Record<string, string> = {
 /** The backend's sentences about a download that did not get through. */
 const NETWORK = /connection|does not answer|could not be downloaded/i;
 
-/** The measured speed of a running download, in bytes per second. */
 function useSpeed(d: Download): number | null {
   const [samples, setSamples] = useState<Sample[]>([]);
   const running = d.state === "installing" && d.step === "model";
@@ -23,8 +22,6 @@ function useSpeed(d: Download): number | null {
   return speed(samples);
 }
 
-/** Something big that is fetched once: start, progress, stop, go on, what went wrong. A download goes on while the
- *  person looks at other pages. */
 export default function DownloadPanel({
   name,
   size,
@@ -35,14 +32,12 @@ export default function DownloadPanel({
   children,
 }: {
   name: string;
-  /** In words, for before the backend knows the exact size. */
+  /** For before the backend knows the exact size. */
   size: string;
   status: Download;
   onInstall: () => void;
   onCancel: () => void;
-  /** Shows what a failed installation wrote down. */
   onLog: () => void;
-  /** What to show once it is there. */
   children?: React.ReactNode;
 }) {
   const perSecond = useSpeed(status);

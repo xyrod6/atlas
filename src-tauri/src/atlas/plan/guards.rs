@@ -1,5 +1,4 @@
-//! What a planner does that helps nobody: a screenshot file the user never asked for, and the same command
-//! again and again while the screen stays as it is.
+//! Stops a screenshot nobody asked for, and the same command again and again on an unchanged screen.
 
 use crate::atlas::actuate::{anchor_matches, anchor_of};
 use crate::atlas::capture::Shot;
@@ -9,10 +8,7 @@ use crate::atlas::resolver::parse_follow_up;
 
 use super::line::Cmd;
 
-// ---- a screenshot nobody asked for
-
-/// What a saved picture of the screen is called, as `clauses` writes it: anywhere in a word, so its endings and
-/// languages without spaces work.
+/// Matched anywhere in a word, so endings and languages without spaces work.
 const SHOT_NAMES: [&str; 27] = [
     "screenshot",
     "screen shot",
@@ -42,7 +38,6 @@ const SHOT_NAMES: [&str; 27] = [
     "截图",
     "截圖",
 ];
-/// "Capture" as a verb, and "picture" as a noun with the word that joins it to what it shows.
 const CAPTURE: [&str; 2] = ["captur", "cattur"];
 const PICTURE: [&str; 11] = [
     "picture", "photo", "image", "snapshot", "shot", "foto", "bild", "kép", "képet", "imagen",
@@ -51,7 +46,7 @@ const PICTURE: [&str; 11] = [
 const OF: [&str; 10] = [
     "of", "vom", "von", "des", "de", "del", "della", "da", "a", "az",
 ];
-/// How the words for a screen or a window begin.
+/// Word beginnings.
 const SCREEN: [&str; 14] = [
     "screen",
     "window",
@@ -68,7 +63,7 @@ const SCREEN: [&str; 14] = [
     "schermo",
     "tela",
 ];
-/// A request that says no to one, or is about one that is there already.
+/// Says no to one, or is about an existing one.
 const NO: [&str; 14] = [
     "not", "dont", "no", "never", "stop", "without", "kein", "keine", "keinen", "nicht", "ne",
     "nem", "pas", "sans",
@@ -82,18 +77,16 @@ const BETWEEN: [&str; 14] = [
     "das", "die",
 ];
 const PLACE: [&str; 3] = ["folder", "folders", "files"];
-/// Words of a short request that goes on from the one before it.
+/// Mark a short request that goes on from the one before.
 const MORE: [&str; 10] = [
     "again", "same", "another", "more", "other", "too", "also", "nochmal", "auch", "megint",
 ];
-/// A request with more words than this stands on its own.
+/// A longer request stands on its own.
 const MORE_WORDS: usize = 8;
 
-/// Whether the user wants a picture of the screen: the request asks for one, or goes on from an earlier one that
-/// did (the newest line of the session memory, `memory::memory_line`). In doubt no: a file nobody wanted is worse
-/// than a planner that is told why it got none.
+/// In doubt no: a file nobody wanted is worse than a planner that is told why it got none.
 pub fn wants_screenshot(msg: &str, memory: &[String]) -> bool {
-    // Only the user's words of a line: what follows the arrow is what Atlas did.
+    // What follows the arrow is what Atlas did.
     let user = |line: &String| line.split(" → ").next().unwrap_or(line).to_string();
     for said in std::iter::once(msg.to_string()).chain(memory.iter().rev().map(user)) {
         if clauses(&said).iter().any(|c| asks(c)) {
@@ -106,7 +99,6 @@ pub fn wants_screenshot(msg: &str, memory: &[String]) -> bool {
     false
 }
 
-/// Whether a request means nothing without the one before it.
 fn goes_on(said: &str) -> bool {
     let clauses = clauses(said);
     let words: Vec<&str> = clauses.iter().flat_map(|c| c.split(' ')).collect();
@@ -114,7 +106,6 @@ fn goes_on(said: &str) -> bool {
         || (words.len() <= MORE_WORDS && words.iter().any(|w| MORE.contains(w)))
 }
 
-/// The parts of `text` between punctuation: lower case, one space between words, no apostrophes.
 fn clauses(text: &str) -> Vec<String> {
     let plain = text.to_lowercase().replace(['\'', '’'], "");
     plain
@@ -129,7 +120,6 @@ fn clauses(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether a part of the request asks to make a picture of the screen.
 fn asks(clause: &str) -> bool {
     let named = SHOT_NAMES
         .iter()
@@ -153,7 +143,7 @@ fn asks(clause: &str) -> bool {
         })
 }
 
-/// Whether the words before the picture ask to make it: no "not" close by, and no "open the".
+/// No "not" close by, and no "open the".
 fn made(before: &str) -> bool {
     let mut back = before.split(' ').filter(|w| !w.is_empty()).rev();
     !back.clone().take(4).any(|w| NO.contains(&w))
@@ -162,23 +152,19 @@ fn made(before: &str) -> bool {
             .is_some_and(|w| ABOUT.contains(&w))
 }
 
-// ---- going round in circles
-
-/// The same commands without any effect this often: the planner is told (one less), the task ends.
+/// The planner is told one round earlier; the same holds for `MAX_STILL_ROUNDS`.
 pub const MAX_SAME_ROUNDS: u32 = 4;
-/// This many turns in a row whose commands, whichever they were, left the same picture: the planner is told (one
-/// less), the task ends.
+/// Turns in a row, with any commands, that left the same picture.
 pub const MAX_STILL_ROUNDS: u32 = 6;
-/// A turn that waited this long (ms) let something happen: a picture that stays says nothing about it.
+/// ms; after such a wait an unchanged picture says nothing.
 pub const LONG_WAIT_MS: u32 = 1_000;
-/// Pictures whose files differ by more bytes than this, and by more than a tenth, are not alike: they need no look.
+/// Files differing by more than this, and by more than a tenth, are not alike without a look.
 const FAR_BYTES: usize = 4096;
-/// This many pixels may differ on a screen that is still the same: a blinking caret.
+/// A blinking caret.
 const CARET_PX: usize = 40;
-/// A colour value differs when it is this far off (JPEG noise is not).
+/// Above JPEG noise.
 const COLOUR_STEP: u8 = 40;
 
-/// What the planner was looking at.
 #[derive(Debug)]
 pub struct Screen {
     snap: Snapshot,
@@ -193,7 +179,7 @@ impl Screen {
         }
     }
 
-    /// The same elements and the same picture of the app: a game shows its moves only in the picture.
+    /// The picture counts too: a game shows its moves only there.
     fn same(&self, other: &Screen) -> bool {
         self.snap.app.pid == other.snap.app.pid
             && self.snap.nodes == other.snap.nodes
@@ -203,8 +189,7 @@ impl Screen {
             }
     }
 
-    /// Whether the element `id` has another value or state on `now`. Of those there that cannot be told from it, none
-    /// may be as it was.
+    /// Of the elements on `now` that cannot be told from `id`, none may be as it was.
     fn set_anew(&self, id: NodeId, now: &Screen) -> bool {
         let state = |n: &Node| (n.value.clone(), n.selected);
         let was = state(&self.snap.nodes[id.0 as usize]);
@@ -222,18 +207,17 @@ impl Screen {
     }
 }
 
-/// Whether the files of two pictures are too far apart in size for them to be alike.
 fn far_apart(a: &Shot, b: &Shot) -> bool {
     let (a, b) = (a.to_compare().len(), b.to_compare().len());
     a.abs_diff(b) > FAR_BYTES.max(a / 10)
 }
 
-/// Whether two pictures show the app's window alike; what is around it (a clock, another app) does not count.
+/// Only the app's window counts, not a clock or another app around it.
 fn same_picture(a: &Shot, b: &Shot) -> bool {
     a.window == b.window && alike_in(a, b, a.window.unwrap_or(a.bounds()))
 }
 
-/// Whether two pictures are alike in `area` (global points), whatever Atlas itself shows there.
+/// `area` in global points; what Atlas itself shows there does not count.
 fn alike_in(a: &Shot, b: &Shot, area: Rect) -> bool {
     if a.bounds() != b.bounds() {
         return false;
@@ -264,29 +248,22 @@ fn alike_in(a: &Shot, b: &Shot, area: Rect) -> bool {
     x.dimensions() == y.dimensions() && differ.take(CARET_PX + 1).count() <= CARET_PX
 }
 
-/// Counts, over one task, how often the same commands left the same screen as it was. (A command that is refused
-/// is the runtime's to count: `Runtime::count_failure`.)
+/// Refused commands are counted by the runtime, not here.
 #[derive(Debug, Default)]
 pub struct Rounds {
-    /// The commands of the last turn, the elements they were aimed at, the screen they were written on, and whether it
-    /// let something happen by itself.
+    /// Commands, aimed elements, screen, waited.
     last: Option<(Vec<Cmd>, Vec<NodeId>, Screen, bool)>,
-    /// Commands that changed nothing, the screen they were written on, and how often.
     idle: Vec<(Vec<Cmd>, Screen, u32)>,
-    /// That number for the turn before this one.
+    /// The idle count for the turn before this one.
     pub times: u32,
-    /// How many turns in a row sent commands and left the picture that the first of them was written on (`began`), so
-    /// that small steps add up. The elements do not count: a title or a value that changes by itself hid that nothing
-    /// came of any of them. Only a new value or state of one the turn aimed at does: it may be scrolled out of view.
-    /// What is around the window does: Control Centre, the Dock, a panel. A picture without that (`Shot::cropped`)
-    /// tells nothing.
+    /// Turns in a row that left the picture of `began`. Elements do not count (titles and values change by
+    /// themselves), except a new state of one aimed at, which may be scrolled out of view.
     pub still: u32,
     began: Option<Shot>,
 }
 
 impl Rounds {
-    /// The commands a turn sent on `screen` and the elements they were `aimed` at; `waited`: it also waited for
-    /// `LONG_WAIT_MS`.
+    /// `waited`: it also waited for `LONG_WAIT_MS`.
     pub fn wrote(&mut self, cmds: Vec<Cmd>, aimed: Vec<NodeId>, screen: Screen, waited: bool) {
         if cmds.is_empty() || waited {
             (self.still, self.began) = (0, None);
@@ -294,7 +271,6 @@ impl Rounds {
         self.last = (!cmds.is_empty()).then_some((cmds, aimed, screen, waited));
     }
 
-    /// Whether the turn that was `aimed` at these elements of `before` left the picture as it was, for `still`.
     fn count_still(&mut self, aimed: &[NodeId], before: &Screen, now: &Screen) {
         let began = self.began.take().or_else(|| before.shot.clone());
         let stays = match (&began, &now.shot) {
@@ -308,8 +284,7 @@ impl Rounds {
         }
     }
 
-    /// The next turn sees `now`: what to tell the planner, if it is going round in circles. A turn that is asked again
-    /// looks twice: the second time nothing is counted and the same is told.
+    /// A turn that is asked again looks twice: the second time counts nothing and tells the same.
     pub fn look(&mut self, now: Screen) -> Option<String> {
         let last = self.last.take();
         if let Some((_, aimed, before, false)) = &last {
@@ -357,7 +332,7 @@ impl Rounds {
 mod tests {
     use super::*;
 
-    /// Atlas's cursor and cards move by themselves: with them no two pictures were alike.
+    /// Atlas's cursor and cards move by themselves.
     #[test]
     fn what_atlas_draws_itself_does_not_make_two_pictures_differ() {
         let picture = |at: usize| {
@@ -386,11 +361,9 @@ mod tests {
         let began = shot(10, 100);
         assert!(alike_in(&began, &shot(60, 100), began.bounds()));
         assert!(!alike_in(&began, &shot(10, 120), began.bounds()));
-        // Atlas shows nothing: one picture is enough.
         let mut plain = shot(100, 100);
         plain.bare = None;
         assert!(alike_in(&began, &plain, began.bounds()));
-        // The sizes of the files are those of what is compared.
         let mut large = shot(10, 100);
         large.jpeg.extend(vec![0; FAR_BYTES * 2]);
         assert!(!far_apart(&began, &large));
@@ -464,10 +437,8 @@ mod tests {
                 "{msg}"
             );
         }
-        // More than one follow-up in a row.
         let more = "again → Take a screenshot of the screen (done)".to_string();
         assert!(wants_screenshot("again", &[shot.clone(), more]));
-        // A request of its own, and a screenshot the planner took unasked.
         assert!(!wants_screenshot("move the pawn to e4", &[shot]));
         let unasked = "open Chess → Take a screenshot of the screen (done)".to_string();
         assert!(!wants_screenshot("again", &[unasked]));

@@ -1,5 +1,3 @@
-// How fast a download is and how long it still takes, from what was measured, and the words for it.
-
 /** Only the last seconds count, so the estimate follows a line that gets faster or slower. */
 const WINDOW_MS = 12_000;
 /** Less than this is a guess, not a measurement. */
@@ -10,14 +8,14 @@ export interface Sample {
   bytes: number;
 }
 
-/** `samples` with a new one; starts afresh when the count goes back (a new step, or the download began again). */
+/** Starts afresh when the count goes back (a new step, or a download begun again). */
 export function addSample(samples: readonly Sample[], next: Sample): Sample[] {
   const last = samples.at(-1);
   if (last && (next.bytes < last.bytes || next.at < last.at)) return [next];
   return [...samples.filter((s) => next.at - s.at <= WINDOW_MS), next];
 }
 
-/** Bytes per second, or null while there is not enough to tell. */
+/** Bytes per second. */
 export function speed(samples: readonly Sample[]): number | null {
   const first = samples[0];
   const last = samples.at(-1);

@@ -1,12 +1,7 @@
 import "@testing-library/jest-dom";
 
-// Node 26 defines `globalThis.localStorage` itself, as an accessor that yields
-// undefined unless the process was started with --localstorage-file. That
-// native property shadows the working Storage jsdom installs, so every
-// `localStorage.*` call in a component or a test throws on undefined. Swap in
-// an in-memory Storage when the platform's own read is unusable. Scoped per
-// test file (vitest builds a fresh environment per file), matching how jsdom's
-// own localStorage behaved before: writes persist across tests within a file.
+// Node 26 defines its own `globalThis.localStorage`, undefined without --localstorage-file, which shadows the one
+// jsdom installs.
 if (typeof globalThis.localStorage === "undefined") {
   const entries = new Map<string, string>();
   const storage = {
@@ -29,17 +24,12 @@ if (typeof globalThis.localStorage === "undefined") {
   });
 }
 
-// jsdom's `document.hasFocus()` always returns false — it doesn't track real
-// window focus. `usePollingInterval` reads it to seed its blur/focus cadence,
-// so left alone every poller-driven component would start "unfocused" in
-// every test. Default it to true (a normal, focused desktop window, which is
-// what these tests are actually modeling); tests that specifically exercise
-// blur/focus behavior override it with `vi.spyOn(document, "hasFocus")`.
+// jsdom's `document.hasFocus()` is always false; the tests model a focused window.
 if (typeof document !== "undefined" && typeof document.hasFocus === "function") {
   document.hasFocus = () => true;
 }
 
-// jsdom may lack crypto.randomUUID, which the store uses for ids.
+// jsdom may lack crypto.randomUUID.
 try {
   const c = globalThis.crypto as unknown as { randomUUID?: () => string };
   if (c && typeof c.randomUUID !== "function") {

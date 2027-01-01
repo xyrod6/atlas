@@ -12,7 +12,6 @@ use crate::{ffi, SAMPLE_RATE, WINDOW};
 pub trait Detect {
     /// Whether somebody speaks in this window of `WINDOW` samples, the next one of the sound heard so far.
     fn speech(&mut self, window: &[f32]) -> bool;
-    /// What comes next has nothing to do with what was heard before.
     fn reset(&mut self);
 }
 

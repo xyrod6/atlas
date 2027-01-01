@@ -1,7 +1,3 @@
-// the two commands the permission card calls (backend: commands.rs `atlas_permissions` and
-// `atlas_open_privacy`). Same rules as the rest of atlasIpc: arguments by name, a reply that does not
-// have the exact shape is dropped (null / false), and nothing ever rejects.
-
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
 const mockInvoke = vi.fn();

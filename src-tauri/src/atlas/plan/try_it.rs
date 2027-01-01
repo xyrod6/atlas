@@ -18,7 +18,6 @@ use crate::provider::{origin_of, Keys};
 pub struct Tried {
     pub ok: bool,
     pub ms: Option<u64>,
-    /// One plain sentence.
     pub error: Option<String>,
 }
 
@@ -94,7 +93,7 @@ fn turn(choice: &PlannerChoice, mut planner: Box<dyn Planner>) -> Tried {
     }
 }
 
-/// What the user can do about it. The planner's own words are not shown: they may be anything.
+/// The planner's own words are not shown: they may be anything.
 fn explain(choice: &PlannerChoice, error: &str) -> String {
     let class = failure_class(error);
     let program = match choice {

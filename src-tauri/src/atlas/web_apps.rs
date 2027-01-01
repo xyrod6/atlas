@@ -1,6 +1,5 @@
-//! Apps that run in the browser, by the names people say. "Open sheets" opens the address of its line, unless an app of
-//! that name is installed, and the gate does not ask about these addresses (`said::carries_data`): each is fixed, so it
-//! can tell its site nothing. Another app is one more line.
+//! Web apps by the names people say. The gate does not ask about these addresses (`said::carries_data`):
+//! each is fixed, so it can tell its site nothing.
 
 use url::Url;
 
@@ -9,7 +8,7 @@ use super::risky_words::tokens;
 struct WebApp {
     /// In small letters, without accents and signs.
     names: &'static [&'static str],
-    /// The front page. https, no search part, no fragment.
+    /// https, no search part, no fragment.
     address: &'static str,
     /// Other addresses of a page with nothing of the person's in it, as links and models write them.
     also: &'static [&'static str],
@@ -84,7 +83,6 @@ const APPS: &[WebApp] = &[
     app(&["dropbox"], "https://www.dropbox.com/", &["https://www.dropbox.com/home"]),
 ];
 
-/// The front page of the app that is called `name`.
 pub(super) fn address_of(name: &str) -> Option<&'static str> {
     let words: Vec<String> = tokens(name).into_iter().map(|t| t.plain).collect();
     let name = words.join(" ");
@@ -92,8 +90,7 @@ pub(super) fn address_of(name: &str) -> Option<&'static str> {
     called.map(|a| a.address)
 }
 
-/// `address` as the list has it: without a slash at the end of its path, and at Google without the number of the account
-/// ("/u/0").
+/// Drops Google's account number ("/u/0").
 fn plain(address: &Url) -> Url {
     let mut path = address.path().trim_end_matches('/');
     if address.domain().is_some_and(|d| d.ends_with(".google.com")) {
@@ -106,7 +103,6 @@ fn plain(address: &Url) -> Url {
     plain
 }
 
-/// Whether `address` is one of the list, sign by sign.
 pub(super) fn is_front_page(address: &Url) -> bool {
     let here = plain(address);
     let listed = |a: &str| Url::parse(a).is_ok_and(|a| plain(&a) == here);

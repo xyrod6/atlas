@@ -1,5 +1,3 @@
-// Planner usage caps. Contract at the top of `usage.rs`. The clock is an argument.
-
 use crate::atlas::usage::*;
 
 const HOUR: u64 = 3_600_000;
@@ -11,9 +9,7 @@ fn gate() -> UsageGate {
 
 #[test]
 fn the_defaults_let_long_tasks_and_games_run() {
-    // A long task such as a game makes many calls, so Atlas sets no limits of its own here: the
-    // subscription's own limit (record_usage_limit) is the guard, and Esc-Esc and "stop" end a
-    // runaway task.
+    // A long task such as a game makes many calls, so the subscription's own limit is the guard.
     let l = Limits::default();
     assert_eq!(
         (l.max_turns, l.max_steps, l.per_hour, l.per_day),
@@ -73,7 +69,6 @@ fn forty_calls_an_hour_then_the_window_rolls() {
         assert_eq!(g.admit_turn(10_000 + i * 1000), Ok(()), "call {i}");
     }
     assert_eq!(g.admit_turn(10_000 + 41_000), Err(Refusal::HourCap));
-    // The first call leaves the window one hour after it was made.
     assert_eq!(g.admit_turn(10_000 + HOUR - 1), Err(Refusal::HourCap));
     assert_eq!(g.admit_turn(10_000 + HOUR + 1), Ok(()));
 }
@@ -186,8 +181,7 @@ fn refusals_have_a_reason_the_user_can_read() {
     }
 }
 
-// What the user reads. Exact copy for the two limits that the user can hit from outside
-// Atlas's own caps, and never a config name or file name in any of them (those go to the log).
+// Never a config name or file name in what the user reads: those go to the log.
 #[test]
 fn the_two_limits_read_as_plain_sentences() {
     assert_eq!(
@@ -236,11 +230,6 @@ fn saving_into_a_missing_directory_does_not_panic() {
     let store = FileUsageStore::new(std::path::Path::new("/nonexistent-atlas-dir/x"));
     store.save(&DayCount { day: 1, calls: 1 });
 }
-
-// ---- an extra call (the hedge's second process asked the same question) ------------------------------
-// `count_extra(now_ms)` counts one more call toward the day and the rolling hour, and toward nothing
-// else: it is not a turn of the task (`max_turns`) and never refuses (the call was made). A hedge that
-// would be refused by the day cap is not fired in the first place (the port asks `admit`-style first).
 
 #[test]
 fn an_extra_call_counts_toward_the_day_and_the_hour() {
@@ -305,7 +294,6 @@ fn an_extra_call_is_not_a_step() {
 
 #[test]
 fn an_extra_call_is_counted_even_when_the_cap_is_already_reached() {
-    // It was made; the cost is incurred. The count says so, and the next real turn is refused.
     let mut g = UsageGate::new(
         Limits {
             per_day: 1,
@@ -391,13 +379,11 @@ fn a_call_that_can_be_left_out_leaves_a_tenth_of_the_days_calls() {
     for (per_day, most) in [(100, 89), (25, 21), (2, 0)] {
         assert!(used(per_day, most).room_to_spare(now), "{per_day}");
         assert!(!used(per_day, most + 1).room_to_spare(now), "{per_day}");
-        // Yesterday's calls do not count.
         assert!(used(per_day, per_day).room_to_spare(now + DAY));
     }
     for per_day in [0, 1] {
         assert!(!used(per_day, 0).room_to_spare(now), "{per_day}");
     }
-    // No cap is set.
     assert!(used(u32::MAX, 1_000_000).room_to_spare(now));
     let mut g = gate();
     g.record_usage_limit(now);

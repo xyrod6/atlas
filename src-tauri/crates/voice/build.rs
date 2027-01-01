@@ -1,10 +1,5 @@
-//! Links the speech runtime (sherpa-onnx with onnxruntime inside) into the program.
-//!
-//! The libraries are the project's own release, version and SHA-256 pinned below. The archive is checked before it is
-//! unpacked; a wrong one ends the build. They are static, so the finished app carries no dylib that would have to be
-//! bundled or signed. It is the "no-tts" build: the other one contains espeak-ng, which is under the GPL.
-//!
-//! Without a network, put the archive somewhere and name that file in ATLAS_SPEECH_ARCHIVE. It is checked all the same.
+//! Links sherpa-onnx statically, so there is no dylib to bundle or sign. The "no-tts" build: the other one contains
+//! espeak-ng, which is under the GPL. Without a network, name the archive in ATLAS_SPEECH_ARCHIVE; it is checked too.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -13,7 +8,6 @@ use std::{env, fs};
 use sha2::{Digest, Sha256};
 
 const RELEASE: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8";
-/// The name of the archive without its ending, and its fingerprint.
 const STEM: &str = "sherpa-onnx-v1.13.8-osx-arm64-static-no-tts-lib";
 const SHA256: &str = "3d7f9b8a496694af13d9802c33b8133231e397bdef302f543d19468765e83136";
 /// Each one before those it needs.

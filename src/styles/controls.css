@@ -1,7 +1,3 @@
-/* Buttons, fields, rows and notices, shared by every page. */
-
-/* -- Buttons ---------------------------------------------------------------- */
-
 .btn {
   display: inline-flex;
   align-items: center;
@@ -87,8 +83,6 @@
 .link.quiet {
   color: var(--text-2);
 }
-
-/* -- Groups of rows ---------------------------------------------------------- */
 
 .group {
   margin: 0 0 20px;
@@ -181,8 +175,6 @@
   color: var(--good);
   font-weight: 500;
 }
-
-/* -- Fields ------------------------------------------------------------------ */
 
 .input,
 .select {
@@ -353,8 +345,6 @@
   }
 }
 
-/* -- Notices, links to copy, downloads ---------------------------------------- */
-
 .notice {
   display: flex;
   align-items: flex-start;
@@ -453,8 +443,6 @@
   transform-origin: left;
   transition: transform 250ms linear;
 }
-
-/* -- Keys ---------------------------------------------------------------------- */
 
 .keys {
   display: inline-flex;

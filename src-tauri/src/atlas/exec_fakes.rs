@@ -28,7 +28,6 @@ pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// How long a test waits for something another thread must do.
 pub const DEADLINE: Duration = Duration::from_secs(5);
 
 pub fn allowing_mail() -> AppPolicy {
@@ -36,10 +35,6 @@ pub fn allowing_mail() -> AppPolicy {
     p.allow(MAIL_BUNDLE);
     p
 }
-
-// ---------------------------------------------------------------------------------------
-// Clock and trace
-// ---------------------------------------------------------------------------------------
 
 /// Injected clock; the same `Arc<AtomicU64>` stamps the fake desktop's snapshots.
 #[derive(Clone, Debug)]
@@ -61,7 +56,6 @@ impl Clock for ManualClock {
     }
 }
 
-/// One ordered log shared by every fake of a rig: what happened, in which order.
 pub type Trace = Arc<Mutex<Vec<String>>>;
 
 pub fn new_trace() -> Trace {
@@ -73,10 +67,6 @@ fn note(trace: &Option<Trace>, line: impl Into<String>) {
         lock(t).push(line.into());
     }
 }
-
-// ---------------------------------------------------------------------------------------
-// Desk
-// ---------------------------------------------------------------------------------------
 
 #[derive(Clone, Debug)]
 pub struct PerformRec {
@@ -124,7 +114,6 @@ impl Drop for Busy<'_> {
     }
 }
 
-/// Shared cells of one executor under test.
 #[derive(Clone)]
 pub struct Env {
     pub epoch: Arc<EpochCell>,
@@ -148,10 +137,8 @@ impl Env {
     }
 }
 
-/// Changes what the desktop shows.
 pub type ChangesDesk = Box<dyn FnMut(&mut FakeDesktop) + Send>;
 
-/// A desktop that answers from `FakeDesktop` (Mail), stamping snapshots with the injected clock.
 pub struct FakeDeskPort {
     pub log: Arc<DeskLog>,
     pub desk: FakeDesktop,
@@ -159,15 +146,11 @@ pub struct FakeDeskPort {
     pub trace: Option<Trace>,
     /// Runs inside `perform` after the call is recorded (a user pressing Esc mid-action, a panic).
     pub before_perform: Option<Box<dyn FnMut(u64) + Send>>,
-    /// Runs inside `snapshot` (an utterance starting while the app is being read).
     pub before_snapshot: Option<Box<dyn FnMut() + Send>>,
-    /// Runs inside `look` (a page that changes while a trigger stands).
     pub before_look: Option<ChangesDesk>,
     pub snapshot_panics: bool,
-    /// What `perform` returns.
     pub result: Actuation,
     probe: Arc<()>,
-    /// Snapshot ids this desk handed out (its "element tables").
     known: Vec<SnapshotId>,
 }
 
@@ -316,7 +299,6 @@ impl RecordingEmitter {
             .collect()
     }
 
-    /// `type` fields of everything on the channel.
     pub fn types_on(&self, suffix: &str) -> Vec<String> {
         self.on(suffix)
             .iter()
@@ -335,7 +317,6 @@ impl RecordingEmitter {
             .collect()
     }
 
-    /// Block until `pred` holds over the events so far, or `DEADLINE`.
     pub fn wait_for(&self, pred: impl Fn(&[(String, Value)]) -> bool) -> bool {
         let end = Instant::now() + DEADLINE;
         let mut g = lock(&self.events);
@@ -393,9 +374,7 @@ impl UiEmitter for RecordingEmitter {
 pub struct SharedPlanner {
     pub started: Arc<Mutex<Vec<PlannerRequest>>>,
     pub cancels: Arc<AtomicUsize>,
-    /// The epochs `PlannerPort::done_taken` was called with, in order.
     pub done_taken: Arc<Mutex<Vec<Epoch>>>,
-    /// What `PlannerPort::speculate` was asked, in order.
     pub speculated: Arc<Mutex<Vec<PlannerRequest>>>,
     pub panic_on_start: bool,
     pub panic_on_done_taken: bool,
@@ -499,10 +478,6 @@ impl PolicyStore for RecordingStore {
     }
 }
 
-// ---------------------------------------------------------------------------------------
-// Sources
-// ---------------------------------------------------------------------------------------
-
 /// Hands out what the test queued, all of it on the next poll.
 #[derive(Clone, Default)]
 pub struct ScriptedSource(pub Arc<Mutex<VecDeque<Input>>>);
@@ -523,10 +498,6 @@ impl InputSource for ScriptedSource {
     }
 }
 
-// ---------------------------------------------------------------------------------------
-// A synchronous rig: one executor, no thread
-// ---------------------------------------------------------------------------------------
-
 pub struct Rig {
     pub exec: Executor,
     pub env: Env,
@@ -535,9 +506,7 @@ pub struct Rig {
     pub planner_started: Arc<Mutex<Vec<PlannerRequest>>>,
     pub planner_cancels: Arc<AtomicUsize>,
     pub planner_done_taken: Arc<Mutex<Vec<Epoch>>>,
-    /// The requests handed to `PlannerPort::speculate`.
     pub planner_speculated: Arc<Mutex<Vec<PlannerRequest>>>,
-    /// What `PlannerPort::picture_waits` says, call after call.
     pub picture: Arc<Mutex<VecDeque<Option<bool>>>>,
     pub trace: Trace,
 }
@@ -599,7 +568,6 @@ impl Rig {
         }
     }
 
-    /// Frontmost app announced (the loop's `FrontmostSource` does this in production).
     pub fn with_mail_in_front(mut self) -> Rig {
         self.send(Input::Frontmost(mail_app()));
         self
@@ -618,7 +586,6 @@ impl Rig {
         lock(&self.trace).clone()
     }
 
-    /// The trace entries starting with one of the prefixes, in order.
     pub fn trace_of(&self, prefixes: &[&str]) -> Vec<String> {
         self.trace()
             .into_iter()
@@ -627,11 +594,6 @@ impl Rig {
     }
 }
 
-// ---------------------------------------------------------------------------------------
-// A platform for the handle tests (these run the loop on a real thread, with deadlines)
-// ---------------------------------------------------------------------------------------
-
-/// Flips its flag when dropped: "the tap / observer / line to the voice was released".
 pub struct DropFlag(pub Arc<AtomicBool>);
 
 impl Drop for DropFlag {
@@ -652,17 +614,12 @@ pub struct FakePlatform {
     pub guard_dropped: Arc<AtomicBool>,
     pub desk_probe: Mutex<Option<Arc<()>>>,
     pub extra_sources: Mutex<Vec<Box<dyn InputSource>>>,
-    /// The epoch cell and kill flag of the run in progress.
     pub last_env: Mutex<Option<(Arc<EpochCell>, Arc<AtomicBool>)>>,
     pub desk_tweak: Mutex<Option<DeskTweak>>,
-    /// The sound player the next start hands to the executor (`Parts::earcon`); taken by it.
     pub earcon: Mutex<Option<super::executor::EarconPlayer>>,
-    /// The shared "name required" flag the last start's `StartEnv` carried (what a real
-    /// platform hands to `forward_voice_with`).
     pub name_required_flag: Mutex<Option<Arc<AtomicBool>>>,
 }
 
-/// Runs once on the next desk the platform builds.
 pub type DeskTweak = Box<dyn FnOnce(&mut FakeDeskPort) + Send>;
 
 impl FakePlatform {
@@ -690,7 +647,6 @@ impl FakePlatform {
     }
 }
 
-/// `Platform` over a shared `FakePlatform`, so the test keeps a reference.
 pub struct PlatformRef(pub Arc<FakePlatform>);
 
 impl Platform for PlatformRef {

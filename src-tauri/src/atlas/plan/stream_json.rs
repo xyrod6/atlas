@@ -1,26 +1,8 @@
-//! Decoder for `claude -p --output-format stream-json --include-partial-messages`, and the
-//! encoder for the one input line a turn needs. Pure. `stream_json_tests.rs` is the spec.
-//!
-//! One JSON object per line. What the planner cares about:
-//! - `{"type":"system","subtype":"init",..}` -> `Event::Init`;
-//! - `{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta",
-//!   "text":..}}}` -> `Event::TextDelta` (thinking deltas and every other stream event are ignored);
-//! - `{"type":"assistant","message":{"content":[{"type":"text","text":..},..]}}` -> `Event::Assistant`
-//!   with the text blocks concatenated (the fallback when no partial messages were streamed);
-//! - `message_start`, `content_block_start` and deltas that are not text (thinking) -> `Event::Alive`;
-//! - `content_block_stop`, `message_delta` and `message_stop` stream events -> `Event::MessageEnd`;
-//! - `{"type":"result",..}` -> `Event::Result` with `ok` (`!is_error`), the final text, `usage` and, for
-//!   a failed turn, `error` (the result text, or the subtype) and `usage_limit` (the text says the
-//!   plan's usage limit was hit).
-//!
-//! Anything else (an unknown `type`, JSON that is not an object, a known type missing its fields) is
-//! ignored without a trace. A line that is not JSON at all, or longer than `MAX_LINE_BYTES`, is
-//! dropped and counted (`malformed`). A line is decoded when its LF arrives, so chunking (also inside
-//! a multibyte character) never changes the events; `finish` decodes the unterminated tail.
+//! Decoder for `claude -p --output-format stream-json`, and the encoder for a turn's input line.
 
 use serde_json::Value;
 
-/// A line longer than this is dropped; the planner's output lines are far shorter.
+/// A longer line is dropped.
 pub const MAX_LINE_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -34,12 +16,9 @@ pub struct Usage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TurnResult {
     pub ok: bool,
-    /// The final answer text (empty when there is none).
     pub text: String,
     pub usage: Usage,
-    /// Why a failed turn failed; `None` when `ok`.
     pub error: Option<String>,
-    /// The failure is the subscription's usage limit.
     pub usage_limit: bool,
 }
 
@@ -48,15 +27,13 @@ pub enum Event {
     Init,
     TextDelta(String),
     Assistant(String),
-    /// The model's message is complete (`content_block_stop`, `message_delta` or `message_stop`): no more
-    /// text comes, though the `result` event is still to follow.
+    /// No more text comes, though the `result` event is still to follow.
     MessageEnd,
-    /// The model is at work without text yet: its message started, or it is thinking.
+    /// At work without text yet, e.g. thinking.
     Alive,
     Result(TurnResult),
 }
 
-/// The one stdin line that starts a turn: a stream-json user message.
 pub fn user_message(text: &str) -> String {
     let mut line =
         serde_json::json!({"type": "user", "message": {"role": "user", "content": text}})
@@ -65,8 +42,7 @@ pub fn user_message(text: &str) -> String {
     line
 }
 
-/// `user_message` with a screenshot: the content is a list of blocks, the image first (base64 JPEG, the
-/// shape `claude -p --input-format stream-json` accepts), then the text.
+/// The image block goes before the text.
 pub fn user_message_with_image(text: &str, jpeg: &[u8]) -> String {
     use base64::Engine;
     let data = base64::engine::general_purpose::STANDARD.encode(jpeg);
@@ -85,7 +61,7 @@ fn u64_at(v: &Value, key: &str) -> u64 {
     v.get(key).and_then(Value::as_u64).unwrap_or(0)
 }
 
-/// The plan's usage window is used up. A plain "rate limit" (429) is not that: it passes in moments.
+/// A plain "rate limit" (429) is not this: it passes in moments.
 fn is_usage_limit(text: &str) -> bool {
     let t = text.to_lowercase();
     t.contains("usage limit")
@@ -167,7 +143,7 @@ fn decode_value(v: &Value) -> Option<Event> {
 #[derive(Debug, Default)]
 pub struct Decoder {
     buf: Vec<u8>,
-    /// The current line is over the limit: its bytes are dropped until the LF.
+    /// Dropping bytes until the LF.
     overflow: bool,
     malformed: usize,
 }
@@ -177,7 +153,6 @@ impl Decoder {
         Decoder::default()
     }
 
-    /// Lines dropped because they were not JSON or were too long.
     pub fn malformed(&self) -> usize {
         self.malformed
     }
@@ -199,7 +174,7 @@ impl Decoder {
         out
     }
 
-    /// The stream is over: decode the unterminated last line. Idempotent.
+    /// Decodes the unterminated last line. Idempotent.
     pub fn finish(&mut self) -> Vec<Event> {
         let mut out = Vec::new();
         if !self.buf.is_empty() || self.overflow {

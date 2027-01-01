@@ -1,9 +1,5 @@
-//! What a question "with commands" offers: the controls, with some of them named or left out, and at most eight
-//! lines for commands of the menu bar and keys. Only a model that was trained on such questions is asked them (its
-//! atlas.json says `"commands": true`). It matches, byte for byte, the `choices` function that built the training
-//! data: a word changed here means training again. Of a screen with more controls than there are letters for them
-//! that no longer holds: training took the first ones, Atlas takes those of the request (`steps::picked`).
-//! `commands_tests.rs` is the spec.
+//! The choices of a question "with commands". Must match, byte for byte, the `choices` function that built the
+//! training data: a word changed here means training again.
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
@@ -15,15 +11,13 @@ use super::menu::Command;
 use super::steps::{clean, cut, in_order, one_search_field, re, Shown};
 use crate::atlas::model::{AppRef, Node};
 
-/// The most lines for commands and keys.
 const MOST: usize = 8;
-/// The most further commands where there are letters left (`fill`). On 1319 questions the hand's model answered
-/// rightly and surely, these cost 1.2 % of them when listed behind the others, and 2 % among them in menu order.
+/// Measured on 1319 rightly answered questions: these cost 1.2 % of them listed behind the others, 2 % in menu order.
 const EXTRA: usize = 24;
-/// Every app has these, by name or by the keys that are theirs everywhere (hide, hide the others, quit, minimize).
+/// Every app has these.
 const STANDARD: [&str; 3] = ["Enter Full Screen", "Start Dictation", "Emoji & Symbols"];
 const STANDARD_KEYS: [&str; 4] = ["cmd+h", "cmd+alt+h", "cmd+q", "cmd+m"];
-/// The everyday commands, the most wanted first; "New" stands for every "New …".
+/// Most wanted first; "New" stands for every "New …".
 const CORE: [&str; 15] = [
     "Save",
     "New",
@@ -56,22 +50,20 @@ const NEVER: [&str; 13] = [
     "Note List Search",
     "Previous Note",
 ];
-/// Words of a request that no command is offered for.
 const FILLER: &str =
     "a an and are as at be by for from go i in into is it make me my of on one or please so that \
     the then this to up with";
-/// So many text fields named like a cell make the screen a spreadsheet.
+/// Text fields named like a cell that make the screen a spreadsheet.
 const GRID: usize = 20;
 
 pub(super) static CELL: LazyLock<Regex> = LazyLock::new(|| re(r"^[A-Z]{1,2}[0-9]{1,5}\z"));
 static LETTERS: LazyLock<Regex> = LazyLock::new(|| re(r"[\p{L}\p{N}--\p{Nd}]{3,}"));
 static WORD_SIGN: LazyLock<Regex> = LazyLock::new(|| re(r"[\p{L}\p{N}_]"));
-/// What a command is about: `Copy “a.txt”`.
 static QUOTED: LazyLock<Regex> = LazyLock::new(|| re(" [\u{201c}\"].*[\u{201d}\"]"));
 static LINE_BREAK: LazyLock<Regex> =
     LazyLock::new(|| re(r"[\s\x1c-\x1f]*[\r\n\u{2028}\u{2029}]+[\s\x1c-\x1f]*"));
 
-/// The app as the training named it: all of LibreOffice's screens there were spreadsheets.
+/// Named as in the training data, where all of LibreOffice's screens were spreadsheets.
 pub fn app_name(app: &AppRef) -> &str {
     if app.bundle_id == "org.libreoffice.script" {
         "LibreOffice Calc"
@@ -80,12 +72,11 @@ pub fn app_name(app: &AppRef) -> &str {
     }
 }
 
-/// A line break is a space here, where the older questions leave it out.
+/// The older questions leave line breaks out; here they are spaces.
 pub(super) fn on_one_line(s: &str) -> String {
     LINE_BREAK.replace_all(s, " ").into_owned()
 }
 
-/// `nodes` with such values, for `choices`.
 pub fn with_values_on_one_line(nodes: &[Node]) -> Vec<Node> {
     let mut nodes = nodes.to_vec();
     for v in nodes.iter_mut().filter_map(|n| n.value.as_mut()) {
@@ -94,8 +85,7 @@ pub fn with_values_on_one_line(nodes: &[Node]) -> Vec<Node> {
     nodes
 }
 
-/// The controls and the lines for the keyboard, in the order of the question, the controls also beyond the letters.
-/// `nodes`: `with_values_on_one_line` of the screen; `menu` is only asked when no menu is open. `None`: it had no answer.
+/// `nodes` must come from `with_values_on_one_line`. `menu` is only asked when no menu is open.
 pub fn choices<'a>(
     all: Vec<Shown<'a>>,
     nodes: &'a [Node],
@@ -109,8 +99,7 @@ pub fn choices<'a>(
     Some((in_order(all), keyboard))
 }
 
-/// A field without a name is called by what is in it: a file's name in a list. In a spreadsheet the cell of the
-/// Name Box has the cursor, even if none says so.
+/// In a spreadsheet the cell of the Name Box has the cursor, even if none says so.
 pub(super) fn named<'a>(all: Vec<Shown<'a>>, nodes: &'a [Node]) -> Vec<Shown<'a>> {
     let mut all = one_search_field(all);
     for c in &mut all {
@@ -131,7 +120,6 @@ pub(super) fn named<'a>(all: Vec<Shown<'a>>, nodes: &'a [Node]) -> Vec<Shown<'a>
     all
 }
 
-/// The cells of a spreadsheet's screen; none if it is no such screen.
 fn grid<'b, 'a>(all: &'b [Shown<'a>]) -> Vec<&'b Shown<'a>> {
     let cell = |c: &&Shown| c.control.role == "AXTextField" && CELL.is_match(&c.control.name);
     let cells: Vec<_> = all.iter().filter(cell).collect();
@@ -141,7 +129,6 @@ fn grid<'b, 'a>(all: &'b [Shown<'a>]) -> Vec<&'b Shown<'a>> {
     cells
 }
 
-/// The control that holds the address of the cell with the cursor.
 fn name_box<'b, 'a>(all: &'b [Shown<'a>]) -> Option<&'b Shown<'a>> {
     all.iter().find(|c| {
         c.control.role == "AXComboBox"
@@ -150,8 +137,7 @@ fn name_box<'b, 'a>(all: &'b [Shown<'a>]) -> Option<&'b Shown<'a>> {
     })
 }
 
-/// Of a spreadsheet's cells only those whose address or content stands in the request, and the one with the
-/// cursor; then the Name Box, then the other controls.
+/// Keeps only the cells the request names and the one with the cursor, then the Name Box and the rest.
 fn cells_first<'a>(all: Vec<Shown<'a>>, ask: &str) -> Vec<Shown<'a>> {
     let cells = grid(&all);
     if cells.is_empty() {
@@ -179,7 +165,7 @@ fn cells_first<'a>(all: Vec<Shown<'a>>, ask: &str) -> Vec<Shown<'a>> {
     out
 }
 
-/// Whether `text` stands in the request as whole words, the case of its first letter aside.
+/// Whole words; the case of the first letter is ignored.
 fn stands_in(ask: &str, text: &str) -> bool {
     let text = text.trim();
     let Some(first) = text.chars().next() else {
@@ -197,7 +183,6 @@ fn stands_in(ask: &str, text: &str) -> bool {
     })
 }
 
-/// A command's name without the thing it names and the ellipsis.
 pub fn plain(name: &str) -> String {
     QUOTED
         .replace_all(name, "")
@@ -205,7 +190,7 @@ pub fn plain(name: &str) -> String {
         .to_string()
 }
 
-/// The first letters of the words that say what is wanted.
+/// Word beginnings only.
 fn wanted(s: &str) -> HashSet<String> {
     let s = s.to_lowercase();
     LETTERS
@@ -216,8 +201,7 @@ fn wanted(s: &str) -> HashSet<String> {
         .collect()
 }
 
-/// Return and Escape where they apply, and before them the commands that are enabled: first those that share a word
-/// with the request, then the everyday ones, and no others; shown in the order of the menu bar.
+/// Commands sharing a word with the request, then everyday ones, in menu bar order; Return and Escape last.
 fn commands(all: &[Shown], opened: bool, ask: &str, menu: Vec<Command>) -> Vec<Command> {
     let key = |name: &str, shortcut: &str| Command {
         name: name.to_string(),
@@ -248,8 +232,7 @@ fn commands(all: &[Shown], opened: bool, ask: &str, menu: Vec<Command>) -> Vec<C
     fit.into_iter().map(|(_, c)| c).chain(keys).collect()
 }
 
-/// The commands of the menu bar that can be offered at all, each with whether it shares no word with the request,
-/// its place in `CORE` and its place in the bar.
+/// Sort key: shares no word with the request, place in `CORE`, place in the bar.
 fn ranked(menu: Vec<Command>, ask: &str) -> Vec<((bool, usize, usize), Command)> {
     let (mut names, mut shortcuts) = (HashSet::new(), HashSet::new());
     let mut all = Vec::new();
@@ -282,10 +265,8 @@ fn ranked(menu: Vec<Command>, ask: &str) -> Vec<((bool, usize, usize), Command)>
     all
 }
 
-/// Adds to `keyboard`, the lines of `choices`, up to `room` more commands of `menu`, behind the others and before
-/// Return and Escape; returns how many. First those that did not fit although they share a word with the request or
-/// are everyday ones, then those of the app's own menus, then the rest of File and Edit; of those without such a word
-/// none that is `never_filled`. No part of the training's `choices`: the training code has to do the same.
+/// Fills up to `room` more commands and returns how many. Not part of the training's `choices`: the training code
+/// has to do the same.
 pub fn fill(keyboard: &mut Vec<Command>, menu: Vec<Command>, ask: &str, room: usize) -> usize {
     let is_key = |c: &&Command| c.menu.is_empty() && ["return", "escape"].contains(&&*c.shortcut);
     let at = keyboard.len() - keyboard.iter().rev().take_while(is_key).count();
@@ -310,18 +291,17 @@ pub fn fill(keyboard: &mut Vec<Command>, menu: Vec<Command>, ask: &str, room: us
     added
 }
 
-/// At most so many entries without a shortcut.
 const BY_PATH: usize = 4;
 
-/// A menu that hands on or takes away: a title under it says only what, where to or to whom.
+/// Menus that hand on or take away: a title under one says only what or to whom.
 const ASTRAY_UNDER: [&str; 12] = [
     "move", "copy", "share", "revert", "clear", "reset", "delete", "remove", "send", "export",
     "archive", "sign out",
 ];
-/// What the runtime's words do not have, so that nothing else would ask about it.
+/// Not among the runtime's words, so nothing else would ask about these.
 const ASTRAY: [&str; 2] = ["move", "revert"];
 
-/// Whether a title of `path` leads to where something is lost or handed on; the deeds among its words are `press`'s.
+/// Leads to where something is lost or handed on.
 fn leads_astray(path: &[String]) -> bool {
     let says = |title: &String, any: &[&str]| {
         let title = title.to_lowercase();
@@ -334,9 +314,7 @@ fn leads_astray(path: &[String]) -> bool {
     })
 }
 
-/// Adds to `keyboard`, behind all its lines, up to `room` entries of `menu` that have no shortcut and share a word with
-/// the request, those that share the most first chosen; returns how many. For a model that learned them (`menus`).
-/// Without a key nothing but its words says what an entry does, and those can only be judged in English.
+/// Entries without a shortcut. Only their words say what they do, and those can only be judged in English.
 pub fn by_path(keyboard: &mut Vec<Command>, menu: Vec<Command>, ask: &str, room: usize) -> usize {
     if !menu
         .iter()
@@ -376,9 +354,8 @@ pub fn by_path(keyboard: &mut Vec<Command>, menu: Vec<Command>, ask: &str, room:
     added
 }
 
-/// The keys that close, quit, take back, cut, delete, print and eject: whatever a command of these is called, and in
-/// whatever language, it is not filled in for a request that has no word of it. cmd+y looks at a file in Finder and
-/// takes back an undo elsewhere.
+/// Keys that close, quit, undo, cut, delete, print or eject, in any language: never filled in unasked.
+/// cmd+y looks at a file in Finder and takes back an undo elsewhere.
 pub(super) fn never_filled(shortcut: &str) -> bool {
     let (mods, key) = shortcut.rsplit_once('+').unwrap_or(("", shortcut));
     let cmd = mods.split('+').any(|m| m == "cmd");
@@ -396,7 +373,7 @@ pub(super) fn never_filled(shortcut: &str) -> bool {
         .contains(&shortcut)
 }
 
-/// Not plus and minus, nor a letter without cmd, ctrl or alt: that is one with the globe key.
+/// A letter without cmd, ctrl or alt is a globe-key shortcut.
 fn can_be_pressed(shortcut: &str) -> bool {
     let (mods, key) = shortcut.rsplit_once('+').unwrap_or(("", shortcut));
     let held = mods.split('+').any(|m| ["cmd", "ctrl", "alt"].contains(&m));

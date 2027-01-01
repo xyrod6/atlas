@@ -10,8 +10,7 @@ const inTurn = (on: boolean) => {
   return now;
 };
 
-/** Keeps the window beside System Settings while a permission is switched on there, and puts it back when the permission is
- *  there or the page is left. `pane`: the permission it stands there for. */
+/** Keeps the window beside System Settings while the permission `pane` is switched on there. */
 export function useBeside(granted: Record<AtlasPrivacyPane, boolean>) {
   const [pane, setPane] = useState<AtlasPrivacyPane | null>(null);
   const [failed, setFailed] = useState(false);

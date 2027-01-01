@@ -1,31 +1,6 @@
-//! macOS side of `atlas::capture`: the screenshot the planner sees.
-//!
-//! How the picture is taken, out of what ScreenCaptureKit offers from macOS 15 on. It has to be one still, small
-//! enough for the planner, and without the windows that are nobody's business:
-//! - `SCScreenshotManager.captureImageInRect` (15.2) is the shortest call, but it takes no content filter, so nothing
-//!   could be left out of the picture, and it returns every pixel of a Retina display. Out for the first reason alone.
-//! - An `SCStream` that runs all the time has a frame ready, for the price of composing the screen over and over and of
-//!   the recording sign in the menu bar between two requests. A turn needs one frame.
-//! - A filter for one window, or for one app, is clean by itself, but comes without the desktop, the Dock and what
-//!   shines through a translucent window: the planner has to see what the user sees, and text is hard to read there.
-//! - `captureImageWithFilter` with a filter over the display does both. The apps to leave out are named to it as apps
-//!   and not as windows, so a window that they open a moment later is left out too. The size asked for is the size the
-//!   planner gets: the window server scales while it composes, and only the small picture is copied to Atlas.
-//!
-//! What is captured: the whole display that holds most of the driven app's window (Atlas sees
-//! what the user sees), or that window alone when the display is too large to read at one
-//! picture (`capture::capture_region`).
-//!
-//! Privacy: the whole display is sent to the planner as the user sees it, Atlas's own windows
-//! included. Its overlays too (HUD, AI cursor, drawings): asked to draw a house, Atlas has to see
-//! the house. Only the pictures the local model and the text reader look at have the
-//! overlays cut out: they read what the app in front shows. No picture, on either way, has a window of an app
-//! that the user has denied (`MacCapturer::without`), and such an app is not read at a point either.
-//!
-//! Order of work: Screen Recording preflight, the target's window from the window server's front-to-back
-//! list (`CGWindowListCopyWindowInfo`), ScreenCaptureKit, and when ScreenCaptureKit fails for any other
-//! reason than permission, `CGWindowListCreateImageFromArray` over the windows that are on the screen
-//! (deprecated by Apple but still shipped, so it is only the fallback).
+//! The screenshot the planner sees. Privacy: the whole display goes to the planner, Atlas's windows and overlays
+//! included; pictures for the local model and text reader have the overlays cut out. No picture holds a window of
+//! a denied app.
 
 use std::collections::BTreeSet;
 use std::ptr::NonNull;
@@ -66,29 +41,22 @@ use crate::atlas::model::{Node, Rect};
 use crate::atlas::plan::menu::not_in_menu;
 use crate::atlas::Denied;
 
-/// `kCGBitmapByteOrderMask` and `kCGBitmapByteOrder32Little` (the generated constants are deprecated).
+/// Own constants: the generated ones are deprecated.
 const BYTE_ORDER_MASK: u32 = 0x7000;
 const BYTE_ORDER_32_LITTLE: u32 = 2 << 12;
-/// Longest a ScreenCaptureKit call is waited for.
 const SCK_TIMEOUT: Duration = Duration::from_secs(4);
-/// Longest the person is waited for when macOS asks them whether Atlas may take the picture.
+/// For the person to answer macOS when it asks whether Atlas may take the picture.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
-/// How often it is looked whether macOS asks. A picture is there before the first look.
 const LOOK: Duration = Duration::from_millis(250);
-/// Longest an alert of macOS is read for the name of Atlas.
 const ALERT_READ: Duration = Duration::from_millis(150);
-/// What shows that question, "Atlas is requesting to bypass the system private window picker": macOS asks it at the
-/// first picture with a filter that did not come from its own picker, which would ask for every picture, and again
-/// when its last question is 30 days old. The picture is held back until it is answered, or comes at once and shows the
-/// question.
+/// Shows the "bypass the system private window picker" question, asked at the first picture with our own filter and
+/// again 30 days later. The picture is held back until answered, or comes at once with the question in it.
 const ASKS: &str = "com.apple.UserNotificationCenter";
 /// `SCStreamErrorUserDeclined`.
 const DECLINED_CODE: isize = -3801;
-/// The pictures macOS has asked about in this run.
 static ASKED: AtomicU64 = AtomicU64::new(0);
-/// Its question is on the screen now.
 static ASKING: AtomicBool = AtomicBool::new(false);
-/// A window smaller than this (either side, in points) is a helper, not the app's window.
+/// Points. A window smaller on either side is a helper, not the app's window.
 const MIN_WINDOW: f64 = 60.0;
 
 fn bundle_id(pid: i32) -> Option<String> {
@@ -96,15 +64,12 @@ fn bundle_id(pid: i32) -> Option<String> {
     Some(app.bundleIdentifier()?.to_string())
 }
 
-/// A window that counts when an app is read: anyone else's, or one of Atlas's ordinary (layer 0) windows.
-/// Atlas's overlays (HUD, AI cursor, drawings) sit at status level and are no part of any app.
+/// Atlas's overlays sit at status level (not layer 0) and are no part of any app.
 fn in_picture(w: &WinInfo, own_pid: i32) -> bool {
     w.pid != own_pid || w.layer == 0
 }
 
-/// The display the fallback path captures. It knows only the main display's bounds (it does not list
-/// displays, unlike ScreenCaptureKit's most-overlap rule): the whole main display when the window is
-/// on it, else, on any other display, the window itself (that display's bounds are unknown here).
+/// The fallback knows only the main display's bounds: on any other display it captures the window itself.
 fn cg_region(anchor: &Rect, main: &Rect) -> Rect {
     if intersect(anchor, main).is_some() {
         *main
@@ -113,12 +78,10 @@ fn cg_region(anchor: &Rect, main: &Rect) -> Rect {
     }
 }
 
-/// Whether this process may record the screen.
 pub fn has_permission() -> bool {
     CGPreflightScreenCaptureAccess()
 }
 
-/// One window of the window server's list.
 #[derive(Clone, Copy, Debug)]
 struct WinInfo {
     id: u32,
@@ -130,11 +93,11 @@ struct WinInfo {
     private: bool,
 }
 
-/// Layers from here on are the system's covers (the screen saver, the login window), which are there all the time.
+/// From this layer on: the system's covers (screen saver, login window), which are there all the time.
 const COVER_LAYER: i32 = 1_000;
 
-/// Whether the text or the elements in `region` may be read for a click in the app `pid`: not while a password is
-/// typed, nor under a window that keeps itself out of pictures (a password manager, a private window).
+/// Not while a password is typed, nor under a window that keeps itself out of pictures (password manager, private
+/// window).
 fn may_read(list: &[WinInfo], region: &Rect, pid: i32, own_pid: i32, secure_input: bool) -> bool {
     let private = |w: &WinInfo| {
         w.private && in_picture(w, own_pid) && w.alpha > 0.0 && intersect(&w.rect, region).is_some()
@@ -142,7 +105,6 @@ fn may_read(list: &[WinInfo], region: &Rect, pid: i32, own_pid: i32, secure_inpu
     !secure_input && pid != own_pid && !list.is_empty() && !list.iter().any(private)
 }
 
-/// The app whose window is on top at a point.
 fn owner_of(list: &[WinInfo], (x, y): (f64, f64), own_pid: i32) -> Option<i32> {
     let there = |w: &&WinInfo| {
         let r = &w.rect;
@@ -156,7 +118,7 @@ fn number(d: &CFDictionary<CFString, CFType>, key: &CFString) -> Option<f64> {
     d.get(key)?.downcast_ref::<CFNumber>()?.as_f64()
 }
 
-/// On-screen windows of every app, frontmost first.
+/// Frontmost first.
 fn windows() -> Vec<WinInfo> {
     let options =
         CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
@@ -201,7 +163,6 @@ fn windows() -> Vec<WinInfo> {
         .collect()
 }
 
-/// The frontmost ordinary window of `pid`.
 fn target_window(list: &[WinInfo], pid: i32) -> Option<Rect> {
     list.iter()
         .find(|w| {
@@ -214,7 +175,6 @@ fn target_window(list: &[WinInfo], pid: i32) -> Option<Rect> {
         .map(|w| w.rect)
 }
 
-/// The frontmost ordinary window on the screen of the app `bundle`.
 pub fn window_of(bundle: &str) -> Option<Rect> {
     let list = windows();
     let of_it = |w: &&WinInfo| w.layer == 0 && bundle_id(w.pid).as_deref() == Some(bundle);
@@ -236,12 +196,11 @@ fn area(r: &Rect) -> f64 {
     r.w * r.h
 }
 
-/// The pixels of a `CGImage`, BGRA.
+/// BGRA.
 struct Pixels {
     data: CFRetained<CFData>,
     w: u32,
     h: u32,
-    /// Bytes from one row to the next.
     stride: usize,
 }
 
@@ -276,9 +235,7 @@ impl Pixels {
     }
 }
 
-/// Encode `img` as the planner's picture of `region` (global points) of `display`; `window` is the
-/// driven app's window, carried on the shot as it is, and `bare` the same without Atlas's overlays. The
-/// shot is `cropped` when `region` is not the display.
+/// `region` is in global points; `bare` is the same picture without Atlas's overlays.
 fn shot_of(
     img: &CGImage,
     region: &Rect,
@@ -318,18 +275,13 @@ fn shot_of(
     })
 }
 
-/// The error when the person did not allow the picture.
 const DECLINED: &str = "declined";
-/// The error when the question of macOS stood there until `ANSWER_TIMEOUT`.
 const UNANSWERED: &str = "unanswered";
 
-/// What ScreenCaptureKit sends back from a call, once it has it.
 type Answer<T> = Receiver<Result<T, String>>;
 
-/// Passes on what a completion block was called with: the object, or the error in its place.
-///
-/// ScreenCaptureKit calls the block once, on a thread of its own. What goes over to the waiting thread is a list or a
-/// picture that nobody changes any more, and the block keeps nothing of it.
+/// ScreenCaptureKit calls the block once, on its own thread. What crosses to the waiting thread is never changed
+/// again, and the block keeps nothing of it.
 fn pass_on<T>(tx: &Sender<Result<T, String>>, got: Option<T>, err: *mut NSError) {
     // SAFETY: the block's error is null or an object that lives as long as the call.
     let why = || match unsafe { err.as_ref() } {
@@ -340,18 +292,14 @@ fn pass_on<T>(tx: &Sender<Result<T, String>>, got: Option<T>, err: *mut NSError)
     let _ = tx.send(got.ok_or_else(why));
 }
 
-/// How long an answer of ScreenCaptureKit is waited for.
 #[derive(Clone, Copy)]
 struct Patience {
     look: Duration,
-    /// Without a question of macOS.
     quiet: Duration,
-    /// With one.
     asked: Duration,
 }
 
-/// Waits for the answer. The time the person takes for the question of macOS does not count as silence: a look with
-/// `asks` tells whether it is up. `told` hears each change of that.
+/// The time the person takes for the macOS question does not count as silence.
 fn wait_with<T>(
     rx: Answer<T>,
     what: &str,
@@ -407,9 +355,9 @@ fn wait<T>(rx: Answer<T>, what: &str) -> Result<T, String> {
     })
 }
 
-/// Whether macOS asks the person about Atlas now. Its other alerts are none of Atlas' business.
+/// macOS's other alerts are none of Atlas's business.
 fn question_is_up() -> bool {
-    /// The window that was read last, and whether it is about Atlas.
+    /// Last window read, and whether it is about Atlas.
     static READ: Mutex<Option<(u32, bool)>> = Mutex::new(None);
     let mut shown = windows().into_iter().filter(|w| w.alpha > 0.0);
     let mut others = BTreeSet::new();
@@ -432,7 +380,7 @@ fn question_is_up() -> bool {
     about.unwrap_or(true)
 }
 
-/// Whether an alert with these elements names `app`; `None`: it cannot be read.
+/// `None`: it cannot be read.
 fn is_about(app: &str, nodes: &[Node]) -> Option<bool> {
     let app = app.to_lowercase();
     let mut texts = nodes
@@ -445,7 +393,7 @@ fn is_about(app: &str, nodes: &[Node]) -> Option<bool> {
     Some(texts.any(|t| t.to_lowercase().contains(&app)))
 }
 
-/// Whether the app `bundle` came to the front only to ask about a picture of Atlas: no app that is worked with.
+/// True when `bundle` is in front only to ask about a picture: not an app that is worked with.
 pub fn asks_for_atlas(bundle: &str) -> bool {
     is_question(bundle, asked_lately, question_is_up)
 }
@@ -460,17 +408,14 @@ fn asked_lately() -> bool {
         || (lock_last().as_ref()).is_some_and(|at| at.elapsed() < QUESTION_COMES)
 }
 
-/// When the last picture that was waited for came back.
 static LAST: Mutex<Option<Instant>> = Mutex::new(None);
 
 fn lock_last() -> std::sync::MutexGuard<'static, Option<Instant>> {
     LAST.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The pictures that are waited for now.
 static WAITING: AtomicUsize = AtomicUsize::new(0);
 
-/// Counts one in `WAITING` while it lives.
 struct Waiting;
 
 impl Waiting {
@@ -487,13 +432,12 @@ impl Drop for Waiting {
     }
 }
 
-/// The person was asked, and there is no use in asking again.
+/// The person was asked: no use asking again.
 fn is_an_answer(why: &str) -> bool {
     [DECLINED, UNANSWERED].contains(&why)
 }
 
-/// `picture`, and once more when macOS asked in between and got its answer: what was asked for before the
-/// answer may not come back as a picture.
+/// Retries once when macOS asked in between: what was requested before the answer may not come back.
 fn again_if_asked<T>(
     asked: impl Fn() -> u64,
     mut picture: impl FnMut() -> Result<T, String>,
@@ -505,19 +449,15 @@ fn again_if_asked<T>(
     }
 }
 
-/// What a test picture came to (`check`).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct ScreenCheck {
     pub ok: bool,
-    /// macOS asked the person while it was taken.
     pub asked: bool,
-    /// "permission": Screen Recording is off. "declined": the person did not allow it. "unanswered": they did not
-    /// answer within two minutes. "failed": anything else.
+    /// "permission" (Screen Recording off), "declined", "unanswered" or "failed".
     pub error: Option<&'static str>,
 }
 
-/// Takes one picture the way a task does and drops it, so that macOS asks now and not in a task. It is only a corner
-/// of 16 points, without the windows of Atlas.
+/// A test picture, so that macOS asks now and not during a task.
 pub fn check() -> ScreenCheck {
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
@@ -557,8 +497,7 @@ pub fn check() -> ScreenCheck {
     }
 }
 
-/// Takes the test picture. One that came although macOS asks says nothing yet: the next one tells what the person
-/// answered. What went wrong, and whether macOS asked beside the picture.
+/// A picture that came although macOS asks says nothing yet: the next one tells what the person answered.
 fn checked(
     take: impl Fn() -> Result<(), String>,
     answered: impl Fn() -> Option<bool>,
@@ -573,8 +512,7 @@ fn checked(
     }
 }
 
-/// Waits for the question that may come up within `comes`, then for its end. `None`: none came; `Some(false)`: it
-/// stood there longer than `most`.
+/// `None`: no question came within `comes`; `Some(false)`: it stayed longer than `most`.
 fn answered(
     up: impl Fn() -> bool,
     look: Duration,
@@ -601,30 +539,28 @@ struct ListedApp {
     bundle: String,
 }
 
-/// A window on the screen.
 struct ListedWindow {
     id: u32,
     pid: i32,
     layer: isize,
 }
 
-/// What is there to take a picture of.
 struct Listed {
-    /// In global points.
+    /// Global points.
     displays: Vec<Rect>,
     apps: Vec<ListedApp>,
     windows: Vec<ListedWindow>,
 }
 
-/// The apps (pids) without which a picture of a display is taken, and the windows of theirs that stay in it.
+/// Apps (pids) left out of a display picture, except the listed windows of theirs. Apps are named, not windows,
+/// so one they open a moment later is left out too.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct LeftOut {
     apps: Vec<i32>,
     except: Vec<u32>,
 }
 
-/// The denied apps, and the overlays (HUD, AI cursor, drawings) of the process `overlays_of`. Its ordinary windows
-/// (layer 0) are part of what the user sees and stay, unless it is denied itself.
+/// Ordinary (layer 0) windows of `overlays_of` are part of what the user sees and stay, unless it is denied.
 fn left_out(listed: &Listed, denied: &BTreeSet<String>, overlays_of: Option<i32>) -> LeftOut {
     let is_denied = |a: &&ListedApp| denied.contains(&a.bundle);
     let refused: Vec<i32> = listed
@@ -649,13 +585,12 @@ fn left_out(listed: &Listed, denied: &BTreeSet<String>, overlays_of: Option<i32>
     }
 }
 
-/// Where pictures come from: `Sck`, and a fake one in the tests.
 trait Screen {
     type Picture;
 
     fn listed(&self) -> &Listed;
 
-    /// Asks for a picture of `region` (global points) of the display with this index, `out` pixels large.
+    /// `region` in global points, `out` in pixels.
     fn ask(
         &self,
         display: usize,
@@ -674,8 +609,7 @@ struct Sck {
 }
 
 impl Sck {
-    /// `all`: also the desktop and windows that are not on the screen. Only a listed app can be left out, so with
-    /// denied apps the list has to hold those too that have no window yet, or only the icons on the desktop.
+    /// Only a listed app can be left out, so with denied apps `all` also lists those with no window on screen yet.
     fn list(all: bool) -> Result<Sck, String> {
         let (tx, rx) = channel();
         let block = RcBlock::new(move |content: *mut SCShareableContent, err: *mut NSError| {
@@ -764,7 +698,6 @@ impl Screen for Sck {
             config.setHeight(out.1 as usize);
             // The planner would take the person's pointer for a thing on the screen.
             config.setShowsCursor(false);
-            // Unset it is the whole display.
             if *region != whole {
                 // In points from the corner of the display.
                 config.setSourceRect(CGRect::new(
@@ -792,10 +725,10 @@ impl Screen for Sck {
     }
 }
 
-/// A picture of `region` of `display` (global points), and how long taking it took.
+/// Global points.
 struct Frame<P> {
     img: P,
-    /// `Cut::AlsoOverlays`: without the overlays, if there are any.
+    /// Only with `Cut::AlsoOverlays`.
     bare: Option<P>,
     region: Rect,
     display: Rect,
@@ -806,12 +739,11 @@ struct Frame<P> {
 #[derive(Clone, Copy)]
 enum Cut {
     Overlays,
-    /// All that the user sees, and at the same moment a second picture without them.
+    /// All the user sees, plus a second picture without them.
     AlsoOverlays,
 }
 
-/// The picture of what `select` names on the display that holds most of `anchor`: the region (global points)
-/// and the size in pixels.
+/// On the display holding most of `anchor`; `select` gives the region (global points) and the size in pixels.
 fn take<S: Screen>(
     screen: &S,
     own_pid: i32,
@@ -852,12 +784,11 @@ fn take<S: Screen>(
     })
 }
 
-/// The part of the screen around a point that its text is read from (points), and the most pixels a side of a
-/// whole window has for it.
+/// Points around a target that its text is read from.
 const NEAR: (f64, f64) = (600.0, 60.0);
 const MAX_READ_PX: f64 = 2_880.0;
 
-/// What is read for the text around `near`, or of the whole `window`, on `display`; at two pixels a point.
+/// At two pixels a point.
 fn read_region(
     near: Option<(f64, f64)>,
     window: &Rect,
@@ -875,7 +806,7 @@ fn read_region(
     Some((part, (px(part.w), px(part.h))))
 }
 
-/// The windows of the fallback's picture: all that are on the screen but those of the denied apps.
+/// All on-screen windows but those of denied apps.
 fn allowed_windows(
     list: &[WinInfo],
     denied: &BTreeSet<String>,
@@ -888,7 +819,7 @@ fn allowed_windows(
     shown.map(|w| w.id).collect()
 }
 
-/// `CGWindowListCreateImageFromArray` over these windows.
+/// The fallback when ScreenCaptureKit fails: deprecated by Apple but still shipped.
 fn capture_cg(
     region: &Rect,
     display: &Rect,
@@ -923,7 +854,7 @@ fn capture_cg(
         region,
         display,
         window,
-        // Only the fallback: a second picture would take too long here.
+        // A second picture would take too long here.
         None,
         began.elapsed().as_millis() as u32,
     )
@@ -940,8 +871,7 @@ pub struct MacCapturer {
 }
 
 impl MacCapturer {
-    /// `own_pid`: the process whose overlays (HUD, AI cursor, drawings) are left out when an app is read or
-    /// watched; the planner's screenshot has them.
+    /// `own_pid`'s overlays are left out when an app is read or watched; the planner's screenshot has them.
     pub fn new(own_pid: i32) -> MacCapturer {
         MacCapturer {
             own_pid,
@@ -949,7 +879,7 @@ impl MacCapturer {
         }
     }
 
-    /// No window of the apps in `denied` is in any picture, and nothing of them is read.
+    /// No window of a denied app is in any picture, and nothing of them is read.
     pub fn without(self, denied: Denied) -> MacCapturer {
         MacCapturer {
             denied: Some(denied),
@@ -970,7 +900,6 @@ impl MacCapturer {
         may_read(list, region, pid, self.own_pid, hands_off()) && !self.is_denied(pid)
     }
 
-    /// `take` with ScreenCaptureKit, as things are now.
     fn grab(
         &self,
         anchor: &Rect,
@@ -988,18 +917,13 @@ impl MacCapturer {
         )
     }
 
-    /// The display that holds most of `anchor` (the target's window, or the main display when the app has none),
-    /// whole or cropped to `window` (see `capture_region`).
     fn capture_sck(&self, anchor: &Rect, window: Option<Rect>) -> Result<Shot, String> {
-        // The planner sees what the user sees: the whole screen, not one app's window (a crop of a
-        // window behind others would answer "what is on my screen" with an app not on it), unless
-        // the display is too large for that (`capture_region`).
+        // The whole screen: a crop of a window behind others would answer "what is on my screen" wrongly.
         let frame = self.grab(anchor, Cut::AlsoOverlays, |display| {
             let region = capture_region(display, window);
             let (out_w, out_h, _) = fit_size(region.w, region.h);
             Some((region, (out_w, out_h)))
         })?;
-        // ScreenCaptureKit already scaled the frame: it is encoded as it is.
         shot_of(
             &frame.img,
             &frame.region,
@@ -1015,7 +939,6 @@ impl MacCapturer {
     }
 }
 
-/// The point as a region.
 fn spot(x: f64, y: f64) -> Rect {
     Rect {
         x,
@@ -1080,7 +1003,6 @@ impl Capturer for MacCapturer {
             w: b.size.width,
             h: b.size.height,
         };
-        // The target's window picks the display (and is the picture on a display too large to read).
         // A denied app has no window here: the place where it is not must not become the picture.
         let pid = pid.filter(|p| !self.is_denied(*p));
         let window = pid.and_then(|p| target_window(&list, p));
@@ -1195,7 +1117,7 @@ mod tests {
         assert!(is_question(ASKS, yes, no), "a picture was asked for");
         assert!(is_question(ASKS, no, yes), "the person comes back to it");
         assert!(!is_question("com.apple.SecurityAgent", yes, yes));
-        // A picture that came back at once still counts when its question comes. No other test takes a picture.
+        // No other test takes a picture.
         assert!(!asked_lately());
         let waiting = Waiting::new();
         assert!(asked_lately());
@@ -1358,7 +1280,7 @@ mod tests {
         assert!(target_window(&list, 77).is_none());
     }
 
-    /// A display of 1000 x 800 points beside a main one, with a picture that is the list of what it is without.
+    /// Its picture is the list of what it is without.
     struct FakeScreen {
         listed: Listed,
         asked: std::cell::RefCell<Vec<(usize, Rect)>>,
@@ -1510,9 +1432,8 @@ mod tests {
         );
     }
 
-    /// Hardware test (needs Screen Recording for the app running cargo):
-    /// `cargo test --lib atlas::mac::capture::tests::hw_ -- --ignored --nocapture`.
-    /// Opens Calculator, captures its window and saves the JPEG for a look.
+    /// Needs Screen Recording for the app running cargo:
+    /// `cargo test --lib atlas::mac::capture::tests::hw_ -- --ignored --nocapture`
     #[test]
     #[ignore = "needs Screen Recording and a desktop"]
     fn hw_captures_calculator_to_a_jpeg() {

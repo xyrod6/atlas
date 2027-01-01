@@ -1,15 +1,3 @@
-// The ink layer of one scene window (default export of ./AtlasInk).
-//
-// Contract under test (props: `marks` = decoded ink events in global points, `origin` = the window's screen top-left,
-// `screen` {w, h}):
-// - Every mark renders one `atlas-ink` element carrying data-id, data-shape and data-color; boxes, circles,
-//   underlines and arrows are SVG with a wider edge under the coloured stroke; labels are text plates with a ball in the mark's colour.
-// - Geometry is in the window's own coordinates (global minus origin): a box is its rect padded by 3.
-// - A label's text is plain text (never markup) and its plate stands above the anchor, on screen, clear of the other
-//   marks and notes, and stays there while nothing is drawn on it (sceneGeometry.test.ts has the rules).
-// - Marks are drawn in over a frame (data-drawn goes true after ~20 ms) unless `instant`.
-// - Nothing takes a click.
-
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, screen, act } from "@testing-library/react";
 import AtlasInk, { type InkMark } from "./AtlasInk";
@@ -101,7 +89,6 @@ describe("AtlasInk", () => {
     expect([label().style.left, label().style.top]).toEqual(["500px", "264px"]);
     rerender(show(mark({ id: "b", shape: "box", x: 700, y: 250, w: 200, h: 60 })));
     expect([label().style.left, label().style.top]).toEqual(["500px", "264px"]);
-    // A note right on it.
     rerender(show(mark({ id: "n", shape: "note", x: 480, y: 250, w: 300, h: 40, text: "x" })));
     const moved = [label().style.left, label().style.top];
     expect(moved).not.toEqual(["500px", "264px"]);

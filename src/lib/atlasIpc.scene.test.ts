@@ -1,11 +1,3 @@
-// Atlas v2 overlay: the three scene channels of atlasIpc.ts (contract section 3).
-//   atlas://cursor  {"type":"cursor","x","y","action_id":"..","label":"Reply"|null,"phase":"fly"|"press"|"rest"}
-//   atlas://answer  {"type":"answer","text":"..","x","y","w","h"} (anchor all numbers or all null)
-//   atlas://point   {"type":"point","x","y","label":".."}
-// plus the layout the backend adds for the scene windows (`screens`, `pill`, `pill_screen`) and the command a scene
-// window calls when it is empty (`atlas_scene_hide`). Same rules as the rest of atlasIpc: nothing rejects, a
-// payload that is not exactly a known shape is dropped, a string payload is JSON text.
-
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import * as fc from "fast-check";
 

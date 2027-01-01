@@ -1,9 +1,7 @@
-// The parts of a sentence that short pauses cut into finals of their own: what of it is done, begun or still to do, and
-// how the planner (and before it the small model) is told.
+// The parts of a sentence that short pauses cut into finals of their own.
 
 use super::*;
 
-/// The first half `text` ran and was seen to work.
 fn say_and_do(s: &mut Sim, session: u64, text: &str) {
     say(s, session, text);
     let fx = s.snap();
@@ -11,7 +9,6 @@ fn say_and_do(s: &mut Sim, session: u64, text: &str) {
     s.deliver(id, Delivery::Sent, VerifyOutcome::Verified);
 }
 
-/// The last request that the planner was given, and the notes it came with.
 fn last_request(s: &Sim) -> (String, Vec<String>) {
     let r = s.planner.started.last().expect("a planner turn");
     (r.msg.clone(), r.turn.last_turn.clone())
@@ -68,7 +65,6 @@ fn a_part_that_was_cut_off_before_it_did_anything_is_not_called_done() {
     s.advance(500);
     say(&mut s, 2, "then make the title bigger");
     s.snap();
-    // The planner has done nothing yet.
     for (session, more, want) in [
         (
             3,
@@ -181,7 +177,6 @@ fn a_command_the_grammar_knows_does_not_push_aside_the_half_before_it() {
     assert_eq!(msg, "write a mail to Anna then click Reply");
     assert!(notes.is_empty(), "{notes:?}");
 
-    // After a half that is done it is a command of its own, and local.
     let mut s = Sim::new();
     say_and_do(&mut s, 1, "click Reply");
     s.advance(500);

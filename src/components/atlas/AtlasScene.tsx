@@ -32,34 +32,26 @@ import AtlasInk, { type InkMark } from "./AtlasInk";
 import { CARD_MARGIN, INK_MAX_MARKS, clipBubbleText, estimateBubbleSize, placeBubble, type Area, type BubblePlacement, type Pt } from "./sceneGeometry";
 import "./atlas.css";
 
-/** An answer stays until the next utterance or a kill, so that there is time to read it; this is only a backstop. */
+/** Only a backstop: an answer stays until the next utterance or a kill. */
 export const ANSWER_TTL_MS = 600_000;
-/** Answers on one screen at once; a newer one replaces the older (several cards at their own spots read as one
- * answer duplicated around the screen). */
+/** Several cards around the screen read as one answer duplicated. */
 export const MAX_ANSWERS = 1;
-/** A say this soon after an answer with the same words is the answer being spoken: its card already shows it. */
+/** A say this soon after an answer with the same words is the answer being spoken. */
 const ANSWER_ECHO_MS = 5000;
 
-// How long the speech bubble's rows live (see the doc of AtlasScene).
-/** A say fades this long after its task ends (or after it arrives, when no task is running); a longer one stays for as
- *  long as it takes to read. */
 const SAY_FADE_MS = 4000;
 const READ_MS_PER_CHAR = 60;
 const sayFade = (text: string) => Math.max(SAY_FADE_MS, text.length * READ_MS_PER_CHAR);
-/** An error stays this long, so it can be read. */
 const SAY_ERROR_MS = 10_000;
 /** A step whose action never reports a receipt (a crash, a dropped event) must not stay up. */
 const STEP_MAX_MS = 6000;
-/** What it heard is a flash of confirmation, not a transcript: this long, and while Atlas only thinks about it. */
 const HEARD_MS = 2000;
-/** How a task ended that said nothing itself. */
 const OUTCOME_MS: Record<Outcome["kind"], number> = { ok: 1800, unsure: 2500, stopped: 2500, fail: 5000 };
-/** A task that takes this long says how to stop it. */
 const STOP_HINT_MS = 1500;
 const STOP_HINT = "Press Esc twice to stop";
-/** The longest a timer may be set for (a confirm that expires far away is still dropped by the backend). */
+/** The longest a timer may be set for. */
 const MAX_TIMEOUT_MS = 2_147_000_000;
-/** Where the label at the cursor is and about how big (`.atlas-cursor-chip` in pointer.css). */
+/** Must match `.atlas-cursor-chip` in pointer.css. */
 const CHIP = { x: 20, y: 22, h: 27, maxW: 260, perChar: 7.5, pad: 23 };
 
 interface Answer {
@@ -86,14 +78,13 @@ interface BubbleConfirm {
   rect: AtlasRect | null;
   /** It can be approved only in the main window. */
   inWindow: boolean;
-  /** When the backend denies it for lack of an answer (ms since the epoch): the countdown ends here. */
+  /** Epoch ms; the backend then denies it. */
   expiresAt: number;
 }
 
 type BubbleTimer = "say" | "step" | "heard" | "outcome" | "stop";
 
-/** The states in which a task is under way: a say stays up through them. */
-const TASK_LIVE = new Set(["thinking", "acting", "confirming", "paused"]);
+const TASK_LIVE = new Set(["thinking", "acting", "waiting", "confirming", "paused"]);
 
 type Size = { w: number; h: number };
 
@@ -101,9 +92,7 @@ const centerOf = (r: AtlasRect): Pt => ({ x: r.x + r.w / 2, y: r.y + r.h / 2 });
 const sameRect = (a: AtlasRect | null, b: AtlasRect) => a !== null && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
 const inside = (p: Pt, r: AtlasRect) => p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h;
 
-/** One speech bubble: a dark card at `placement`, its tail toward the point it speaks from. Text only, click-through,
- *  read out politely by screen readers: only the say row and the confirm question carry `aria-live`, not the status
- *  or what it heard. It is as big as its words; `onSize` reports that size, so that it is placed by it. */
+/** Only the say row and the confirm question carry `aria-live`, not the status or what it heard. */
 function Bubble({
   role,
   placement,
@@ -146,7 +135,6 @@ function Bubble({
 const SAY_GLYPH: Record<AtlasSayKind, Glyph> = { say: "say", ask: "question", error: "alert" };
 const OUTCOME_GLYPH: Record<Outcome["kind"], Glyph> = { ok: "check", unsure: "question", fail: "alert", stopped: "stop" };
 
-/** A line of the bubble: a shape that says what kind of line it is, and its words. */
 function Line({ glyph, children }: { glyph: Glyph; children: ReactNode }) {
   return (
     <div className="atlas-bubble-line">
@@ -162,30 +150,9 @@ const centerIn = (r: AtlasRect, f: AtlasRect) => {
   return cx >= f.x && cx < f.x + f.w && cy >= f.y && cy < f.y + f.h;
 };
 
-/** One scene window (`atlas-overlay.html?view=scene&idx=N`): the click-through overlay of display N. It draws the
- *  AI cursor, the answer cards and the ink of Atlas on that display. Every scene window hears every event; the
- *  backend adds the frame of every display (`screens`, index-aligned with the windows) and where the pill is (its own on-screen rect, not the HUD box), so
- *  each window knows its own origin and which answers are its own: an anchored answer belongs to the display holding
- *  its anchor's centre, an unanchored one to the display with the pill. Cursor and ink are drawn in global
- *  coordinates by every window and cut off at its edge, so a flight across displays is seen on both.
- *
- *  Answers and pointing ink go with the next utterance (a typed or final transcript, or speech starting); notes and
- *  freehand drawings stay through it. Everything goes when Atlas is killed (Esc-Esc) or on `ink_clear`, one mark on
- *  `ink_remove`, and answers after their TTL. When nothing is left to draw the window asks the
- *  backend to hide it.
- *
- *  The speech bubble: everything Atlas tells the person is drawn in a card beside its own cursor
- *  (or beside the person's real pointer before the cursor has been anywhere), by the one window whose screen holds
- *  that point. It stays where it is when the cursor fades out, and it never covers the control being acted on, the
- *  mic, an answer card or the confirm question. Its rows: what Atlas said (`say`), how a task ended that said nothing,
- *  the live status (the step being done, else "Thinking…", else why it stopped), what it heard, and how to stop a task
- *  that takes a moment. A say stays while its task runs and fades after it ends; an error stays 10 s; a question stays
- *  until the next utterance. A bubble with nothing but a standing notice (stopped, paused, no access) sits by
- *  the mic. A confirm question is a bubble of its own at the target being confirmed, and follows the target's window.
- *  The bubble keeps the window up while it shows.
- *
- *  Being hidden: the backend shows the windows for every event they may have to draw and numbers each show (`shown`). A
- *  window that has nothing to draw hands that number back, so a request to hide that crosses a newer show does nothing. */
+/** The click-through overlay of display `index`. Every window hears every event and draws only what is on its screen.
+ *  The backend numbers each show (`shown`); a hide hands that number back, so one that crosses a newer show does
+ *  nothing. */
 export default function AtlasScene({ index, macos }: { index: number; macos?: string }) {
   const [layout, setLayout] = useState<AtlasSceneLayout>({});
   const [cue, setCue] = useState<CursorCue | null>(null);
@@ -194,12 +161,11 @@ export default function AtlasScene({ index, macos }: { index: number; macos?: st
   const [working, setWorking] = useState(false);
   const [answers, setAnswers] = useState<Answer[]>([]);
   const [ink, setInk] = useState<InkMark[]>([]);
-  // The speech bubble's sources.
   const [cursorAt, setCursorAt] = useState<Pt | null>(null);
   const [pointer, setPointer] = useState<Pt | null>(null);
   const [say, setSay] = useState<BubbleSay | null>(null);
   const [step, setStep] = useState<BubbleStep | null>(null);
-  const [thinking, setThinking] = useState(false);
+  const [thinking, setThinking] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; glyph: Glyph } | null>(null);
   const [heard, setHeard] = useState<string | null>(null);
   const [confirms, setConfirms] = useState<BubbleConfirm[]>([]);
@@ -207,7 +173,6 @@ export default function AtlasScene({ index, macos }: { index: number; macos?: st
   const [stoppable, setStoppable] = useState(false);
   // The frame of the control the current or last step acts on, global points.
   const [target, setTarget] = useState<AtlasRect | null>(null);
-  // The bubbles' real sizes, each for the words it was measured with.
   const [sizes, setSizes] = useState<Partial<Record<"cursor" | "confirm", Size & { key: string }>>>({});
   const [cards, setCards] = useState<AtlasRect[]>([]);
   // A new number starts the cursor afresh (Atlas was turned off).
@@ -223,15 +188,13 @@ export default function AtlasScene({ index, macos }: { index: number; macos?: st
     const timers = answerTimers.current;
     const bt = bubbleTimers.current;
     const ct = confirmTimers.current;
-    // What the handlers need to read between renders.
     let task = "idle";
     let sayNow: BubbleSay | null = null;
     let stepNow: BubbleStep | null = null;
-    // The action of the last step, also after it is done.
+    // Of the last step, also after it is done.
     let stepId: number | null = null;
-    // The newest answer's words and when they came: the backend says an answer right after sending it.
+    // The backend says an answer right after sending it.
     let lastAnswer: { text: string; at: number } | null = null;
-    // The task under way: whether it has said how it ended, and what became of its last action.
     let live = false;
     let spoke = false;
     let last: AtlasReceiptEvent | null = null;
@@ -268,7 +231,7 @@ export default function AtlasScene({ index, macos }: { index: number; macos?: st
       setOutcome(o);
       if (o) after("outcome", OUTCOME_MS[o.kind], () => setOutcome(null));
     };
-    /** Atlas gave words of its own: they are how the task ended. */
+    /** Words of Atlas' own are how the task ended. */
     const spoken = () => {
       spoke = true;
       showOutcome(null);
@@ -294,7 +257,7 @@ export default function AtlasScene({ index, macos }: { index: number; macos?: st
       );
     const noteLayout = (e: AtlasSceneLayout) => {
       const { screens, areas, shown } = e;
-      // The newest show it knows of stays known: a layout that shows nothing has no number.
+      // A layout that shows nothing has no number: keep the newest one.
       if (screens) {
         setLayout((old) => ({
           screens,
@@ -304,7 +267,7 @@ export default function AtlasScene({ index, macos }: { index: number; macos?: st
           pill_screen: e.pill_screen ?? null,
         }));
       }
-      // Where the person's real pointer was when this event went out: where a bubble appears before the cursor has moved.
+      // The person's real pointer: a bubble appears there before the cursor has moved.
       const p = e.pointer;
       if (p) setPointer((old) => (old && old.x === p.x && old.y === p.y ? old : p));
     };
@@ -314,8 +277,7 @@ export default function AtlasScene({ index, macos }: { index: number; macos?: st
       timers.delete(id);
       setAnswers((a) => a.filter((x) => x.id !== id));
     };
-    // `keepNotes`: the next utterance takes answers and pointing marks, but notes and drawings the user asked
-    // for stay until a kill, `clear` or their own removal (so "make the note bigger" has something to change).
+    // `keepNotes`: notes and drawings outlive the next utterance, so "make the note bigger" has something to change.
     const clearAll = (keepNotes = false) => {
       for (const t of timers.values()) clearTimeout(t);
       timers.clear();
@@ -330,7 +292,7 @@ export default function AtlasScene({ index, macos }: { index: number; macos?: st
         const from = e.pill ? { x: e.pill.x + e.pill.w / 2, y: e.pill.y } : null;
         setCursorAt({ x: e.x, y: e.y });
         setCursorVisible(true);
-        // The bubble names this very action already ("Pressing Reply…"): no chip that says it again.
+        // No chip when the bubble names this very action already.
         const named = stepId !== null && String(stepId) === e.action_id;
         setCue({
           seq: ++seq.current,
@@ -376,7 +338,6 @@ export default function AtlasScene({ index, macos }: { index: number; macos?: st
       onAtlasInk((e) => {
         noteLayout(e);
         spoke = true;
-        // The same id replaces the earlier drawing in place; a new one may push the oldest out.
         setInk((marks) => {
           const i = marks.findIndex((m) => m.id === e.id);
           if (i >= 0) return marks.map((m, j) => (j === i ? e : m));
@@ -390,13 +351,10 @@ export default function AtlasScene({ index, macos }: { index: number; macos?: st
       onAtlasTranscript((e) => {
         if (e.type !== "transcript") return;
         noteLayout(e);
-        // Atlas's own lines ("Atlas: Done") are `final` transcripts with no session: they are Atlas talking, not the
-        // next utterance, so they take nothing away and are not "heard". A voice final has a session; a typed
-        // command is stage "typed".
+        // A `final` transcript with no session is Atlas talking, not the next utterance.
         const userFinal = e.stage === "final" && e.session !== null;
         if (e.stage === "final" && e.session === null) spoke = true;
         if (e.stage === "typed" || userFinal) clearAll(true);
-        // A typed command is the next utterance too: what Atlas said before is over.
         if (e.stage === "typed") dropSay();
         if (userFinal) {
           const words = clipBubbleText(e.text);
@@ -417,11 +375,10 @@ export default function AtlasScene({ index, macos }: { index: number; macos?: st
       noteLayout(e);
       task = e.state;
       if (task !== "thinking") releaseHeard();
-      const working = task === "thinking" || task === "acting";
+      const working = task === "thinking" || task === "acting" || task === "waiting";
       if (working) {
         if (!live) spoke = false;
         live = true;
-        // It goes on: what was done before says nothing about how the task will end.
         last = null;
         showOutcome(null);
         if (!bt.stop) after("stop", STOP_HINT_MS, () => setStoppable(true));
@@ -434,15 +391,12 @@ export default function AtlasScene({ index, macos }: { index: number; macos?: st
         showOutcome(null);
         setTarget(null);
       }
-      setWorking(e.state === "thinking" || e.state === "acting");
-      setThinking(e.state === "thinking");
+      setWorking(working);
+      setThinking(e.state === "thinking" ? "Thinking\u2026" : e.state === "waiting" ? "Waiting for the right moment\u2026" : null);
       if (e.state === "listening" || e.state === "killed") clearAll(e.state === "listening");
       if (e.state === "idle" || e.state === "paused" || e.state === "killed") dropStep();
-      // Paused, stopped and "needs access" stand for as long as the state does; any other state clears them.
       const text = standingNotice(e.state, e.reason, macos);
       setNotice(text === null ? null : { text, glyph: e.state === "killed" ? "stop" : e.state === "paused" ? "pause" : "lock" });
-      // A new utterance starts or the task is killed: whatever Atlas said or asked before is over. When the task
-      // ends, a say fades; a question and an error keep their own rules.
       if (e.state === "listening" || e.state === "killed") dropSay();
       else if (e.state === "idle" && sayNow?.kind === "say") after("say", sayFade(sayNow.text), dropSay);
     };
@@ -451,7 +405,7 @@ export default function AtlasScene({ index, macos }: { index: number; macos?: st
       onAtlasSay((e) => {
         noteLayout(e);
         const text = clipBubbleText(e.text);
-        // The answer being spoken: its card already shows these words, so the bubble does not repeat them.
+        // The answer being spoken: its card already shows these words.
         if (e.kind === "say" && lastAnswer && lastAnswer.text === text && Date.now() - lastAnswer.at <= ANSWER_ECHO_MS) return;
         stop("say");
         sayNow = text === "" ? null : { text, kind: e.kind };
@@ -468,7 +422,7 @@ export default function AtlasScene({ index, macos }: { index: number; macos?: st
         const text = clipBubbleText(e.text);
         if (text === "") return;
         stepId = e.action_id;
-        // The frame of what it acts on follows with the outline; one of the step before says nothing about this one.
+        // This step's own frame follows with the highlight.
         setTarget(null);
         releaseHeard();
         stepNow = { id: e.action_id, text: text.endsWith("\u2026") ? text : `${text}\u2026` };
@@ -496,7 +450,7 @@ export default function AtlasScene({ index, macos }: { index: number; macos?: st
           live = heardDue = false;
           stepId = null;
           setTarget(null);
-          setThinking(false);
+          setThinking(null);
           setWorking(false);
           setNotice(null);
           setCue(null);
@@ -513,7 +467,7 @@ export default function AtlasScene({ index, macos }: { index: number; macos?: st
     keep(
       onAtlasReceipt((e) => {
         last = e;
-        // Words said before an action that then went through are not its ending.
+        // Words said before an action that went through are not its ending.
         if (e.disposition !== "not_delivered") spoke = false;
         if (stepNow && stepNow.id === e.action_id) dropStep();
       }),
@@ -529,7 +483,6 @@ export default function AtlasScene({ index, macos }: { index: number; macos?: st
           return;
         }
         noteLayout(e);
-        // Already expired: the backend has denied it, there is nothing to answer.
         const left = e.expires_at_ms - Date.now();
         if (left <= 0) return;
         const item: BubbleConfirm = {
@@ -548,8 +501,7 @@ export default function AtlasScene({ index, macos }: { index: number; macos?: st
         );
       }),
     );
-    // Now it listens. The first State event of a run may have shown this window before that: draw what it said, or let
-    // the number of that show have the window hidden (below).
+    // The run's first State event may have shown this window before it was listening.
     void Promise.all(kept)
       .then(() => Promise.all([atlasSceneLayout(), atlasGetStatus()]))
       .then(([at, st]) => {
@@ -581,20 +533,18 @@ export default function AtlasScene({ index, macos }: { index: number; macos?: st
       anchor: a.anchor ? { x: a.anchor.x - frame.x, y: a.anchor.y - frame.y, w: a.anchor.w, h: a.anchor.h } : null,
     }));
   const pill = layout.pill && ownsPill ? { ...layout.pill, x: layout.pill.x - frame.x, y: layout.pill.y - frame.y } : null;
-  // Where things may be placed on this screen: not under the menu bar, the notch or the Dock.
+  // Not under the menu bar, the notch or the Dock.
   const usable = layout.areas?.[index] ?? frame;
   const area: Area = { x: usable.x - frame.x, y: usable.y - frame.y, w: usable.w, h: usable.h };
 
-  // The speech bubble. Every window knows what is to be said, so that every window agrees on when it is all over (and
-  // hides at the same time); only the window whose screen holds the anchor point draws it.
+  // Every window tracks the bubble, so that all hide at the same time; only the anchor's screen draws it.
   const standing = notice?.text ?? null;
-  const statusText = step ? step.text : thinking ? "Thinking\u2026" : standing;
+  const statusText = step ? step.text : (thinking ?? standing);
   const statusGlyph: Glyph = step ? "cursor" : thinking ? "dots" : (notice?.glyph ?? "stop");
-  const speaking = say !== null || step !== null || thinking || heard !== null || outcome !== null;
+  const speaking = say !== null || step !== null || thinking !== null || heard !== null || outcome !== null;
   const hasCursorBubble = speaking || standing !== null;
   const confirm = confirms[0] ?? null;
   const confirmId = confirm?.id ?? null;
-  // The backend tells it with every opening and closing of the microphone.
   const [talk, setTalk] = useState<HowToTalk | null>(null);
   useEffect(() => {
     let gone = false;
@@ -609,8 +559,7 @@ export default function AtlasScene({ index, macos }: { index: number; macos?: st
     };
   }, []);
   const hint = confirm?.inWindow ? READ_IN_WINDOW : confirmHint(talk);
-  // Re-render once a second while a question is up, so its countdown follows the clock (the seconds themselves are
-  // worked out from the request's own expiry at each render).
+  // The countdown follows the clock.
   const [, setBeat] = useState(0);
   useEffect(() => {
     if (confirmId === null) return;
@@ -619,8 +568,7 @@ export default function AtlasScene({ index, macos }: { index: number; macos?: st
   }, [confirmId]);
   const secondsLeft = confirm ? Math.max(0, Math.ceil((confirm.expiresAt - Date.now()) / 1000)) : 0;
   const fallbackAnchor = layout.pill ? centerOf(layout.pill) : layout.screens?.[0] ? centerOf(layout.screens[0]) : centerOf(frame);
-  // Next to the AI cursor while it is on screen; once it has faded out, a bubble that is still up stays where it was. One
-  // that comes up with no cursor on screen appears next to the person's pointer (and stays there), else near the pill.
+  // A bubble stays where it is when the cursor fades out.
   const anchorNow = useRef<Pt | null>(null);
   const cursorAnchor = cursorVisible && cursorAt ? cursorAt : (anchorNow.current ?? pointer ?? fallbackAnchor);
   const anchored = speaking || confirm !== null;
@@ -634,7 +582,6 @@ export default function AtlasScene({ index, macos }: { index: number; macos?: st
   };
   const toLocal = (p: Pt): Pt => ({ x: p.x - frame.x, y: p.y - frame.y });
   const localRect = (r: AtlasRect): AtlasRect => ({ ...r, ...toLocal(r) });
-  // A little off the edges of the usable area.
   const room: Area = { x: (area.x ?? 0) + CARD_MARGIN, y: (area.y ?? 0) + CARD_MARGIN, w: area.w - 2 * CARD_MARGIN, h: area.h - 2 * CARD_MARGIN };
   const sizeOf = (which: "cursor" | "confirm", texts: string[]) => {
     const key = texts.join("\n");
@@ -653,7 +600,7 @@ export default function AtlasScene({ index, macos }: { index: number; macos?: st
     }
   }
   let cursorBubble: { placement: BubblePlacement; size: Size; key: string } | null = null;
-  // Nothing but a standing notice: that is about Atlas itself, so it sits by the mic and not in the person's way.
+  // A standing notice alone is about Atlas itself: by the mic, not in the person's way.
   const byPill = !speaking && layout.pill;
   const speaksFrom = byPill ? centerOf(layout.pill!) : cursorAnchor;
   if (hasCursorBubble && drawnHere(speaksFrom)) {
@@ -664,7 +611,7 @@ export default function AtlasScene({ index, macos }: { index: number; macos?: st
       const q = confirmBubble.placement.rect;
       avoid.push({ x: q.x - CARD_MARGIN, y: q.y - CARD_MARGIN, w: q.w + 2 * CARD_MARGIN, h: q.h + 2 * CARD_MARGIN });
     }
-    // The label at the cursor (what a point names), below and right of its tip.
+    // Keep off the label at the cursor.
     if (cue?.label && !byPill && cursorVisible) {
       const plate = toLocal(speaksFrom);
       avoid.push({ x: plate.x + CHIP.x, y: plate.y + CHIP.y, w: Math.min(CHIP.maxW, cue.label.length * CHIP.perChar + CHIP.pad), h: CHIP.h });
@@ -679,9 +626,7 @@ export default function AtlasScene({ index, macos }: { index: number; macos?: st
   }
   const measured = (which: "cursor" | "confirm", key: string) => (size: Size) => setSizes((s) => ({ ...s, [which]: { ...size, key } }));
 
-  // Hide the window once there is nothing left to draw, and when it was shown for an event it has nothing to draw of
-  // (another display's answer). A window that was neither busy nor shown does not call the backend. A running task keeps
-  // it: how it ends is still to be said, and a State idle does not show the window again.
+  // A running task keeps the window: how it ends is still to be said, and a State idle does not show it again.
   const busy = working || cursorVisible || mine.length > 0 || ink.length > 0 || hasCursorBubble || confirm !== null;
   const wasBusy = useRef(false);
   const { shown } = layout;

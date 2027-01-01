@@ -1,6 +1,4 @@
-//! The planner: a warm `claude -p` process, or one of the others in `backend`, that reads the text of the
-//! screen and a picture of it and answers in the line grammar. `line` parses the answer as it streams, `stream_json` decodes the process's
-//! output, `prompt` builds what it is told.
+//! The planner: reads the screen's text and picture and answers in the line grammar.
 
 #[cfg(unix)]
 pub mod backend;

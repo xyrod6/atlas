@@ -1,9 +1,6 @@
-//! Where the Python of the small model runs: the installer's check, and the model itself (`plan/model_process.rs`).
-//!
-//! The forty packages behind it were written by many people, so they get what a calculation on the graphics chip needs
-//! and nothing else: they read the system and their own folder, write nothing, reach no other computer, start no other
-//! program, and talk to no other process but the compiler of Metal. Not even to those that would do something on
-//! their behalf, like opening an address in the browser.
+//! The forty Python packages were written by many people: they read the system and their own folder, write nothing,
+//! reach no other computer, start no program and talk to no process but the compiler of Metal, not even to one that
+//! would act for them (like opening an address in the browser).
 
 use std::path::Path;
 use std::process::Command;
@@ -49,17 +46,30 @@ pub fn sandboxed(folder: &Path, exe: &Path) -> Command {
     start(folder, exe, PROFILE)
 }
 
+/// `sandboxed`, and it may read the folder `model` too.
+pub fn sandboxed_with(folder: &Path, exe: &Path, model: &Path) -> Command {
+    let more = r#"(allow file-read-data (subpath (param "MODEL")))"#;
+    let mut define = std::ffi::OsString::from("MODEL=");
+    define.push(model.canonicalize().unwrap_or_else(|_| model.into()));
+    let mut cmd = Command::new("/usr/bin/sandbox-exec");
+    cmd.arg("-D").arg(define);
+    with(cmd, folder, exe, &format!("{PROFILE}{more}\n"))
+}
+
 /// `sandboxed` for the first start after the packages were unpacked.
 pub(crate) fn sandboxed_first(folder: &Path, exe: &Path) -> Command {
     start(folder, exe, &format!("{PROFILE}{COMPILES}"))
 }
 
 fn start(folder: &Path, exe: &Path, profile: &str) -> Command {
+    with(Command::new("/usr/bin/sandbox-exec"), folder, exe, profile)
+}
+
+fn with(mut cmd: Command, folder: &Path, exe: &Path, profile: &str) -> Command {
     // The rules are about real paths.
     let folder = folder.canonicalize().unwrap_or_else(|_| folder.into());
     let mut define = std::ffi::OsString::from("FOLDER=");
     define.push(folder);
-    let mut cmd = Command::new("/usr/bin/sandbox-exec");
     cmd.arg("-D")
         .arg(define)
         .args(["-p", profile])
@@ -94,7 +104,7 @@ mod tests {
         fn bootstrap_look_up(bootstrap: u32, name: *const c_char, port: *mut u32) -> c_int;
     }
 
-    /// Whether LaunchServices looked for a program for an address. Its scheme does not exist, so nothing opens.
+    /// The scheme of the address does not exist, so nothing opens.
     fn opens_addresses() -> bool {
         const NO_PROGRAM_FOR_IT: i32 = -10_814;
         type Create = unsafe extern "C" fn(
@@ -171,7 +181,6 @@ mod tests {
         }
     }
 
-    /// What the child could do, when `start` started it.
     fn routes(start: impl Fn(&Path, &Path) -> Command) -> BTreeMap<String, bool> {
         let tmp = tempfile::tempdir().unwrap();
         let outside = tmp.path().canonicalize().unwrap();
@@ -214,6 +223,9 @@ mod tests {
         let shut = routes(sandboxed);
         assert_eq!(shut.len(), free.len());
         assert_eq!(open(&shut), ["read its own"]);
+        // The other folder is there to be read, and for nothing else.
+        let another = |f: &Path, exe: &Path| sandboxed_with(f, exe, f.parent().unwrap());
+        assert_eq!(open(&routes(another)), ["list", "read", "read its own"]);
         let first = routes(sandboxed_first);
         assert_eq!(first.len(), free.len());
         assert_eq!(open(&first), ["read its own", "write its packages"]);

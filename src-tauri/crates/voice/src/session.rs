@@ -1,18 +1,5 @@
-//! When to listen, where an utterance begins and ends, and what is said about it. No threads, no clock and no devices:
-//! `Listener::hear` takes what happened and when, and gives what to do.
-//!
-//! - Held: an utterance is everything between `Begin` (the key goes down) and `End` (it is let go) and a short tail after
-//!   it. Every sample from the moment the microphone opens belongs to it, so no word is lost to a detector that wakes up
-//!   late.
-//! - Listening: the microphone stays open, and the detector finds the utterances. Each begins half a second before the
-//!   first speech and ends with a pause, which is longer when the words so far go on ("write a mail to").
-//! - The model hears the growing utterance again and again, one look at a time, which makes the partials. When it has
-//!   been quiet since a look, that look is the final text and is not made twice.
-//! - Somebody who speaks for long is heard in parts, each looked at by itself, so a look never takes longer than one at
-//!   the longest part. After three minutes the utterance ends by itself: an `Error` with the code `limit` says so at once,
-//!   and the text of the three minutes comes as ever.
-//! - Nothing was said: no text, however long the key was held. The model sometimes hears a "yeah" in noise, and that
-//!   must not answer a question of Atlas.
+//! Where an utterance begins and ends, with no threads, clock or devices. When nothing was said there is no text: the
+//! model sometimes hears a "yeah" in noise, and that must not answer a question of Atlas.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -59,7 +46,6 @@ const SILENT_DEVICE_MS: u64 = 3_000;
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 
-/// What a look is about: the utterance, and up to where its sound was heard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Look {
     pub utterance: u64,
@@ -70,15 +56,12 @@ pub enum Input {
     /// Hold to talk: the key goes down, and up again.
     Begin,
     End,
-    /// Throw away what is being said.
     Cancel,
     /// Listening on its own, on or off.
     Listen(bool),
     /// The next sound, 16 kHz.
     Sound(Vec<f32>),
-    /// The device went away.
     DeviceLost,
-    /// The microphone that was asked for does not open.
     NoMicrophone {
         code: &'static str,
         message: String,
@@ -90,7 +73,6 @@ pub enum Input {
         look: Look,
         words: Result<String, String>,
     },
-    /// Time has gone by.
     Tick,
     Stop,
 }
@@ -126,7 +108,6 @@ struct Utterance {
     quiet: usize,
     /// Where `sound` has to be cut, once the words before that are known.
     cut: Option<usize>,
-    /// The words of the parts before it.
     parts: Vec<String>,
     partials: Partials,
     last_partial: (String, String),
@@ -215,7 +196,6 @@ impl Utterance {
         self.speech_windows >= least
     }
 
-    /// Whether the newest look heard everything that was said in this part.
     fn is_heard(&self) -> bool {
         self.speech.1 == 0
             || self.heard.as_ref().is_some_and(|(end, _)| {
@@ -223,12 +203,11 @@ impl Utterance {
             })
     }
 
-    /// Whether it has been quiet for a while and a look has heard everything before that.
     fn in_pause(&self) -> bool {
         self.quiet >= PAUSE && self.heard.is_some() && self.is_heard()
     }
 
-    /// What a look at it now would be given: the speech with a little quiet around it.
+    /// The speech with a little quiet around it.
     fn clip(&self) -> (Look, Vec<f32>) {
         let end = self
             .cut
@@ -257,7 +236,6 @@ impl Utterance {
         }
     }
 
-    /// The part that was looked at is over; the sound after it begins the next one.
     fn next_part(&mut self) {
         let Some((end, mut words)) = self.heard.take() else {
             return;
@@ -290,7 +268,6 @@ pub struct Listener<D> {
     talking: bool,
     listening: bool,
     microphone: bool,
-    /// Sound that does not fill a window yet.
     rest: Vec<f32>,
     /// The sound before the next utterance, while listening.
     lead: VecDeque<f32>,
@@ -456,7 +433,7 @@ impl<D: Detect> Listener<D> {
         }
     }
 
-    /// Nobody is meant to speak any more; the microphone stays open for the tail.
+    /// The microphone stays open for the tail.
     fn release(&mut self, now_ms: u64) {
         match &mut self.now {
             Some(u) if u.told => {
@@ -525,7 +502,7 @@ impl<D: Detect> Listener<D> {
         }
     }
 
-    /// Three minutes are over. What was said until now is understood as ever.
+    /// What was said until now is understood as ever.
     fn limit(&mut self, now_ms: u64) {
         self.talking = false;
         self.tail_until = None;
@@ -573,7 +550,7 @@ impl<D: Detect> Listener<D> {
         }
     }
 
-    /// It cannot be listened any more. What was understood so far still counts.
+    /// What was understood so far still counts.
     fn fail_listening(&mut self, code: &str, message: &str, now_ms: u64) {
         let was_on = self.talking || self.listening || self.tail_until.is_some();
         self.talking = false;
@@ -619,7 +596,7 @@ impl<D: Detect> Listener<D> {
         }
     }
 
-    /// Starts the next look, when one is worth it. What is over goes first.
+    /// What is over goes first.
     fn look(&mut self, now_ms: u64) {
         if self.looking.is_some() || !matches!(self.model, Model::Ready) {
             return;
@@ -707,7 +684,6 @@ impl<D: Detect> Listener<D> {
         }
     }
 
-    /// Tells what the newest look heard, if that is news.
     fn partial(&mut self, quiet: bool) {
         let ts_ms = self.unix_ms;
         let Some(utterance) = &mut self.now else {

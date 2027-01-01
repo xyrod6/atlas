@@ -1,5 +1,4 @@
-//! What the runtime, the executor and the planner port tell the frontend: the UI states and the
-//! `UiEvent`s, with their wire form (`to_json`) and the Tauri channel each one goes out on.
+//! What the backend tells the frontend: the UI states and the `UiEvent`s.
 
 use super::*;
 
@@ -10,6 +9,8 @@ pub enum UiState {
     Listening,
     Thinking,
     Acting,
+    /// Nothing is done until a control shows what the planner waits for (`when`).
+    Waiting,
     Confirming,
     Paused,
     Killed,
@@ -69,8 +70,6 @@ pub enum ConfirmOutcome {
     Cancelled,
 }
 
-/// What a `Say` is: the planner talking (`say`, `done`), a question for the user (`ask`), or a
-/// failure to report (`error`: not understood, a planner that could not run, a cap hit).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SayKind {
@@ -79,8 +78,6 @@ pub enum SayKind {
     Error,
 }
 
-/// Where an action is for the AI cursor: it flies before a pointer action, presses right before the OS call
-/// and rests after the receipt (`atlas://cursor`, `phase`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CursorPhase {
@@ -89,7 +86,6 @@ pub enum CursorPhase {
     Rest,
 }
 
-/// What an ink drawing is (`atlas://ink`, `shape`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InkShape {
@@ -104,7 +100,6 @@ pub enum InkShape {
     Path,
 }
 
-/// Ink colour (`atlas://ink`, `color`); `accent` is the app's accent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InkColor {
@@ -119,7 +114,6 @@ pub enum InkColor {
     White,
 }
 
-/// Where a note's text is in its box, across (`atlas://ink`, `align`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InkAlign {
@@ -128,7 +122,6 @@ pub enum InkAlign {
     Right,
 }
 
-/// Where a note's text is in its box, up and down (`atlas://ink`, `valign`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InkValign {
@@ -137,28 +130,15 @@ pub enum InkValign {
     Bottom,
 }
 
-/// The events the windows consume. Wire form (`to_json`, internally tagged by `type`):
-///
-/// | variant | `type` | fields | `channel` |
-/// |-|-|-|-|
-/// | `State` | `state` | `state`, `voice` (snake_case strings), `reason` (string or null), `target_app` (the display name of the app Atlas acts on, or null) | `state` |
-/// | `Transcript` | `transcript` | `session` (number or null), `text`, `stage` | `transcript` |
-/// | `NotUnderstood` | `not_understood` | `text`, `ambiguous` | `transcript` |
-/// | `Say` | `say` | `text`, `kind` (`"say"`, `"ask"` or `"error"`) | `say` |
-/// | `Receipt` | `receipt` | `action_id`, `epoch` (numbers), `disposition`, `retry_safe`, `reason` (string or null), `ms` | `receipt` |
-/// | `Confirm` | `confirm` | the `ConfirmRequest` fields | `confirm` |
-/// | `ConfirmClosed` | `confirm_closed` | `id`, `outcome` | `confirm` |
 #[derive(Clone, Debug, PartialEq)]
 pub enum UiEvent {
     State {
         state: UiState,
         voice: VoiceState,
         reason: Option<String>,
-        /// The app Atlas acts on (the last app in front that is not Atlas).
+        /// The last app in front that is not Atlas.
         target_app: Option<String>,
     },
-    /// What Atlas has to tell the user, for the HUD to show prominently (the transcript lines
-    /// carry the same text with a "Atlas: " prefix, for the log).
     Say {
         text: String,
         kind: SayKind,
@@ -185,57 +165,48 @@ pub enum UiEvent {
         id: String,
         outcome: ConfirmOutcome,
     },
-    /// Emitted by the executor (never the runtime) right before it acts: the on-screen outline goes
-    /// around `rect`, the target's frame in AX screen coordinates.
+    /// `rect` is in AX screen coordinates.
     Highlight {
         rect: Rect,
         action_id: u64,
     },
-    /// The OS call of `action_id` returned (or never started): the outline may go.
     HighlightClear {
         action_id: u64,
     },
-    /// Emitted by the executor right before every action it performs: one line for the pill
-    /// ("Pressing Reply"), see `overlay::step_text`.
     Step {
         action_id: u64,
         text: String,
     },
-    /// The AI cursor. `x`, `y` are global points. The executor emits
-    /// `fly` before every pointer action, `press` right before the OS call and `rest` after the receipt.
+    /// `x`, `y` are global points.
     Cursor {
         x: f64,
         y: f64,
         action_id: u64,
         label: Option<String>,
         phase: CursorPhase,
-        /// A `fly`'s duration in ms (the executor waits it out before the click); `None` on the others.
+        /// A `fly`'s duration: the executor waits it out before the click.
         ms: Option<u32>,
     },
-    /// An answer written on screen next to an anchor rectangle (global points), or near the
-    /// pill when there is none. Emitted by the planner port.
+    /// `anchor` is in global points; without one it is shown near the pill.
     Answer {
         text: String,
         anchor: Option<Rect>,
     },
-    /// The cursor flies there and shows a label chip; nothing is clicked.
+    /// Nothing is clicked.
     Point {
         x: f64,
         y: f64,
         label: String,
     },
-    /// Ink; global points.
     Ink(Ink),
-    /// A note whose text is not at the top left of its box: the same event with `align` and `valign`.
     AlignedNote(Ink, InkAlign, InkValign),
     InkClear,
-    /// One mark goes (`atlas://ink-remove`).
     InkRemove {
         id: String,
     },
 }
 
-/// One drawn item. `x2`/`y2` are the end point of an arrow; `text` belongs to a label.
+/// Global points. `x2`/`y2` are the end point of an arrow; `text` belongs to a label.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ink {
     pub id: String,
@@ -248,9 +219,8 @@ pub struct Ink {
     pub y2: Option<f64>,
     pub text: Option<String>,
     pub color: InkColor,
-    /// Text size of a note, in points; `None`: the overlay's default.
+    /// In points; `None`: the overlay's default.
     pub size: Option<f64>,
-    /// The points of a freehand line, global points.
     pub points: Option<Vec<(f64, f64)>>,
 }
 
@@ -343,7 +313,6 @@ impl UiEvent {
                     "type": "ink", "id": i.id, "shape": i.shape, "x": i.x, "y": i.y, "w": i.w, "h": i.h,
                     "x2": i.x2, "y2": i.y2, "text": i.text, "color": i.color,
                 });
-                // Only the shapes that have them carry these keys.
                 if let Some(size) = i.size {
                     v["size"] = json!(size);
                 }

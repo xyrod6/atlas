@@ -1,32 +1,5 @@
-//! AXObserver run-loop thread.
-//!
-//! The thread attaches an `AXObserver` to the current target pid (`ObserverSet` decides which),
-//! turns each callback into an `AxNotification`, and feeds an `ObserverPipeline` that writes
-//! `DeskEvent`s into the shared `EventLog` (`MacAct::with_event_source` reads it through an
-//! `EventReader`). Public HIServices API only; needs Accessibility. Never observes this app's own pid.
-//!
-//! Registrations on the target:
-//! - every name of `OBSERVED_NOTIFICATIONS` on the application element (apps that do not support a
-//!   name there simply refuse it). That list includes `AXValueChanged` and `AXSelectedTextChanged`,
-//!   so those two are registered on the application element too; whether an app delivers them from
-//!   there varies, and the focused-element registration below is the one that is relied on;
-//! - `AXValueChanged` and `AXSelectedTextChanged` on the focused element, moved on every focus
-//!   change;
-//! - `AXUIElementDestroyed`, `AXResized` and `AXMoved` on each window, tagged in the refcon so a
-//!   destroyed element is known to be a window (a dead element cannot be asked for its role).
-//!
-//! A value change carries no identity: the callback only takes `CFHash` of the changed element (a
-//! local computation, no IPC to the app), which keys the coalescer so two fields never merge.
-//!
-//! Threads: one run-loop thread owns all CF state. Other threads talk to it through an mpsc
-//! channel plus a `CFRunLoopSource` that wakes the loop. A repeating timer, re-armed after every
-//! callback to the coalescer's next deadline, flushes trailing coalesced events.
-//!
-//! A failed attach (a target that has only just come to the front often is not ready) is retried on
-//! that same timer with the `AttachRetry` schedule (100, 200, 400, 800, 1600 ms), only while nothing is
-//! attached and the wanted pid is unchanged; a target command for another pid (or none) cancels the
-//! retry, a success ends it. Without it the failure would be final and every action in that app would
-//! run with no events.
+//! AXObserver run-loop thread writing `DeskEvent`s into the `EventLog`. One thread owns all CF state. A failed
+//! attach is retried: an app that just came to the front often is not ready. Never observes Atlas's own pid.
 
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -48,21 +21,19 @@ use crate::atlas::observe::{
     OBSERVED_NOTIFICATIONS,
 };
 
-/// Per-call timeout for reads on the target while the observer thread is working.
 const TARGET_TIMEOUT_SECS: f32 = 0.25;
 /// "Never": the timer is parked this far in the future while nothing is pending.
 const FAR_SECS: f64 = 1.0e9;
 
 const WINDOW_NOTIFICATIONS: [&str; 3] = ["AXUIElementDestroyed", "AXResized", "AXMoved"];
 const FOCUS_NOTIFICATIONS: [&str; 2] = ["AXValueChanged", "AXSelectedTextChanged"];
-/// Low bit of the refcon: the registration was made on a window. `State` is at least 8-aligned.
+/// Low bit of the refcon (`State` is at least 8-aligned): registered on a window, as a dead element cannot be
+/// asked for its role.
 const WINDOW_TAG: usize = 1;
 
 #[derive(Debug)]
 pub enum ObserverErr {
-    /// `AXIsProcessTrusted()` is false.
     NotTrusted,
-    /// The run-loop thread could not be started.
     Thread(String),
 }
 
@@ -71,7 +42,6 @@ enum Cmd {
     Stop,
 }
 
-/// What other threads use to wake the observer's run loop.
 struct Wake {
     run_loop: CFRetained<CFRunLoop>,
     source: CFRetained<CFRunLoopSource>,
@@ -112,7 +82,7 @@ impl std::fmt::Debug for Cmd {
 }
 
 impl MacObserver {
-    /// Starts the observer thread. Events land in `log`; `own_pid` is never attached.
+    /// `own_pid` is never attached.
     pub fn start(own_pid: i32, log: EventLog) -> Result<MacObserver, ObserverErr> {
         // SAFETY: plain C call without arguments.
         if !unsafe { AXIsProcessTrusted() } {
@@ -143,14 +113,13 @@ impl MacObserver {
         }
     }
 
-    /// Move the observer to `pid` (detaching the old one); `None` detaches.
+    /// `None` detaches.
     pub fn set_target(&self, pid: Option<i32>) {
         if self.cmds.send(Cmd::Target(pid)).is_ok() {
             self.wake.wake();
         }
     }
 
-    /// Stops the thread and joins it.
     pub fn stop(self) {
         drop(self);
     }
@@ -185,7 +154,7 @@ struct Attached {
     focused: Option<CFRetained<AXUIElement>>,
 }
 
-/// Everything the callbacks touch. Lives on the observer thread; callbacks get a raw pointer.
+/// Lives on the observer thread; callbacks get a raw pointer.
 struct State {
     /// Own address, the refcon of every registration.
     me: *const RefCell<State>,
@@ -193,7 +162,7 @@ struct State {
     set: ObserverSet,
     cmds: Receiver<Cmd>,
     attached: Option<Attached>,
-    /// The attach retry in progress and when its next try is due (ms, `now_ms` clock).
+    /// With when its next try is due (ms).
     retry: Option<AttachRetry>,
     retry_due_ms: Option<u64>,
     run_loop: CFRetained<CFRunLoop>,
@@ -242,7 +211,6 @@ impl State {
         }
     }
 
-    /// The retry timer fired: attach again if the pid is still wanted and nothing is attached.
     fn retry_attach(&mut self) {
         let Some(pid) = self.retry.as_ref().map(AttachRetry::pid) else {
             self.retry_due_ms = None;
@@ -252,8 +220,7 @@ impl State {
             return;
         }
         self.retry_due_ms = None;
-        // The set forgot the pid when the attach failed, so it offers the attach again, unless it was
-        // attached meanwhile or the wanted pid moved on (a target command cancels the retry first).
+        // The set forgot the pid when the attach failed, so it offers the attach again unless that happened since.
         let cmds = self.set.set_target(Some(pid));
         self.apply(cmds);
     }
@@ -317,8 +284,7 @@ impl State {
         self.watch_existing_windows();
     }
 
-    /// A failed attach is forgotten by the set, so the next `set_target` for the pid retries, and a
-    /// retry is scheduled (the one already running for this pid goes on with its next delay).
+    /// A retry already running for this pid goes on with its next delay.
     fn attach_failed(&mut self, pid: i32, why: std::fmt::Arguments<'_>) {
         self.set.terminated(pid);
         if self.retry.as_ref().map(AttachRetry::pid) != Some(pid) {
@@ -342,14 +308,11 @@ impl State {
             // SAFETY: reading a CF constant.
             self.run_loop
                 .remove_source(Some(&source), unsafe { kCFRunLoopDefaultMode });
-            // Invalidate before the last reference goes: a source that is released while still valid
-            // can fire into a freed observer.
+            // A source released while still valid can fire into a freed observer.
             source.invalidate();
-            // Dropping `att` releases the observer and with it every registration.
         }
     }
 
-    /// Moves the value/selection registrations to the app's current focused element.
     fn rewire_focus(&mut self) {
         let refcon = self.refcon(false);
         let Some(att) = self.attached.as_mut() else {
@@ -403,8 +366,7 @@ impl State {
         let Some(pid) = self.attached.as_ref().map(|a| a.pid) else {
             return;
         };
-        // The element's CFHash keys the coalescer; no attribute is read (and so no IPC to the app)
-        // per notification. Equal elements hash equal; a collision only merges two values' events.
+        // CFHash keys the coalescer: no IPC to the app per notification.
         let el_hash = if name == "AXValueChanged" {
             CFHash(Some(el.as_ref())) as u64
         } else {
@@ -426,7 +388,6 @@ impl State {
         self.rearm();
     }
 
-    /// Points the timer at the coalescer's next deadline, or parks it.
     fn rearm(&self) {
         let Some(timer) = self.timer.as_ref() else {
             return;
@@ -440,8 +401,7 @@ impl State {
     }
 }
 
-/// Runs `f` on the thread's `State`; a panic or a re-entrant call is swallowed because neither may
-/// cross the FFI boundary.
+/// A panic or a re-entrant call is swallowed: neither may cross the FFI boundary.
 ///
 /// # Safety
 /// `ptr` is the `State` pointer of the observer thread and the call is on that thread.

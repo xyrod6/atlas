@@ -1,21 +1,4 @@
-//! Echo-paced typing plan: short chunks that never split a grapheme, a collapse step first
-//! when text is selected, and never into a secure field.
-//!
-//! Contract:
-//! - `chunks(text)`: concatenating the chunks gives `text` exactly; no chunk is empty; every
-//!   chunk boundary is a grapheme-cluster boundary; each chunk has at most `MAX_CHUNK_CHARS`
-//!   chars, except a single grapheme cluster longer than that, which is its own chunk.
-//!   `chunks("")` is empty. Chunks are filled greedily (each is as long as those rules allow),
-//!   so 100 single-scalar chars make exactly 5 chunks.
-//! - `plan(text, target)`: `Err(SecureTarget)` when `target.secure` (whatever the text); empty
-//!   text gives `Ok(vec![])` (nothing to type, nothing to collapse); otherwise `Collapse` first
-//!   when `target.has_selection` (typing would replace the selection), then one `Chunk` per
-//!   element of `chunks(text)`.
-//! - `plan_over(text)`: `DeleteSelection`, then one `Chunk` per element of `chunks(text)`: the text takes the
-//!   place of what is selected, and the chunks echo against the value without it.
-//! - `plan_replace(text)`: `SelectAll`, then `DeleteSelection`, then one `Chunk` per element of
-//!   `chunks(text)`; empty text gives just the first two (clearing the field). Never `Collapse`:
-//!   the field is cleared first, so the chunks echo against the post-delete value.
+//! Echo-paced typing plan: short chunks that never split a grapheme, and never into a secure field.
 
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -29,11 +12,11 @@ pub struct TypeTarget {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TypingStep {
-    /// Collapse the selection (caret to its end) before typing.
+    /// Caret to the end of the selection, so typing does not replace it.
     Collapse,
-    /// Select the whole field (Cmd+A), before a replace.
+    /// Cmd+A.
     SelectAll,
-    /// Delete the selection (key 51), clearing the field before a replace.
+    /// Key 51.
     DeleteSelection,
     Chunk(String),
 }
@@ -77,14 +60,13 @@ pub fn plan(text: &str, target: &TypeTarget) -> Result<Vec<TypingStep>, TypingBl
     Ok(steps)
 }
 
-/// The plan for text that goes over the selection there is.
 pub fn plan_over(text: &str) -> Vec<TypingStep> {
     let mut steps = vec![TypingStep::DeleteSelection];
     steps.extend(chunks(text).into_iter().map(TypingStep::Chunk));
     steps
 }
 
-/// The `replace` plan: select all, delete, then type. Empty text clears only.
+/// Empty text clears only.
 pub fn plan_replace(text: &str) -> Vec<TypingStep> {
     let mut steps = vec![TypingStep::SelectAll];
     steps.extend(plan_over(text));

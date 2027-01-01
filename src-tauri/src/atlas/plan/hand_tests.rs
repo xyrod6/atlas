@@ -1,5 +1,4 @@
-//! Spec of the fast hand: which requests it takes, what it refuses, and how its picks and the planner's
-//! `then` lines go through the port. The model is a shell script here.
+//! The model is a shell script here.
 
 use crate::atlas::plan::backend::PlannerChoice;
 use crate::atlas::plan::model_process::Engine;
@@ -30,7 +29,6 @@ fn mail() -> Snapshot {
     FakeDesktop::mail().snapshot(1_000)
 }
 
-/// The screen after the first turn: other controls, and Reply still there.
 fn dialog() -> Snapshot {
     let mut s = FakeDesktop::with_items(&[
         ("AXButton", "Export"),
@@ -67,8 +65,6 @@ impl Clock for FixedClock {
     }
 }
 
-/// A data dir with a hand whose every answer is `answer` (a JSON body without the id), and a planner that
-/// says `planner`.
 pub(super) struct Rig {
     pub(super) dir: tempfile::TempDir,
     pub(super) port: PlannerDriver,
@@ -95,7 +91,6 @@ fn rig(answer: &str, planner: &str) -> Rig {
     rig_in(dir, planner)
 }
 
-/// `rig` on a data dir that has its hand already.
 pub(super) fn rig_in(dir: tempfile::TempDir, planner: &str) -> Rig {
     let delta = serde_json::json!({"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":planner}}});
     let result =
@@ -247,7 +242,6 @@ fn then_is_a_command_for_a_named_control_only() {
             cmd: Cmd::Then("Export".to_string())
         }
     );
-    // Anything else after "then" is what it was before there was a `then`.
     for l in ["then type \"x\"", "then click @3"] {
         assert!(
             matches!(
@@ -269,7 +263,7 @@ fn then_is_a_command_for_a_named_control_only() {
     ));
 }
 
-/// The hand presses at once what it finds. A control may be called like a condition.
+/// A control may be called like a condition.
 #[test]
 fn a_then_line_that_waits_for_something_does_not_run() {
     let what = "Catch when the counter shows 5";
@@ -531,6 +525,31 @@ fn two_controls_of_one_name_are_never_guessed_and_the_setting_turns_it_off() {
         hand.find(&mail(), "the thing", Ask::Step, &Seen::default(), &cancel),
         None
     );
+}
+
+#[test]
+fn the_model_of_the_setting_is_used_in_the_place_of_the_installed_one() {
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), "\"pick\": 0, \"p\": 1.0");
+    let settings = |folder: &std::path::Path| {
+        let all = serde_json::json!({ "small_model_folder": folder });
+        std::fs::write(dir.path().join("atlas-settings.json"), all.to_string()).unwrap();
+    };
+    let mut hand = FastHand::new(Some(dir.path()), Engine::FAKE);
+    hand.refresh();
+    assert!(hand.is_on());
+    // It is not there: then there is none, and not the other one in its place.
+    settings(&dir.path().join("nowhere"));
+    crate::atlas::logfile::seen();
+    hand.refresh();
+    hand.refresh();
+    assert!(!hand.is_on());
+    let told = crate::atlas::logfile::seen();
+    let warnings = told.iter().filter(|l| l.contains("WARNING"));
+    assert_eq!(warnings.count(), 1, "{told:?}");
+    std::fs::write(dir.path().join("atlas-settings.json"), "{}").unwrap();
+    hand.refresh();
+    assert!(hand.is_on());
 }
 
 #[test]
@@ -927,7 +946,6 @@ fn a_click_that_only_opens_a_list_of_choices_leaves_the_choice_to_the_planner() 
 /// Whether the control was pressed, and whether that ended the request.
 type Outcome = (bool, bool);
 
-/// The rows of `(request, role, name)` that do not come out as `want` when Atlas's own model picks the control.
 fn not_so(want: Outcome, rows: &[(&str, &str, &str)]) -> Vec<String> {
     not_so_by("\"pick\": 0, \"p\": 0.95, \"sure\": 0.8", want, rows)
 }
@@ -1146,7 +1164,6 @@ fn a_link_that_can_only_be_a_deed_is_no_place() {
     assert_eq!(not_so(FINISHED, &finished), [""; 0], "not finished");
 }
 
-/// A plain press opens a link where it is.
 #[test]
 fn a_new_tab_or_window_is_not_a_plain_press() {
     let refused = [
@@ -1519,8 +1536,6 @@ fn a_name_that_cannot_be_told_from_an_old_one_is_not_looked_for_again() {
     }
 }
 
-/// A `then click "word"` after a hover, on a menu of plain texts with that word, all the way through the
-/// runtime: what comes of it there.
 fn then_click_at_the_runtime(word: &str) -> Vec<Effect> {
     let mut rt = Runtime::new(
         RuntimeConfig {
@@ -1691,7 +1706,6 @@ fn a_menu_that_opens_from_a_menu_is_where_the_name_is_looked_for() {
             ["second"],
             "{lines}"
         );
-        // It did not open.
         assert!(after(lines, old.clone(), old.clone()).is_empty(), "{lines}");
     }
     // A page that comes with a menu of its own is not a menu that opened.
@@ -1699,7 +1713,6 @@ fn a_menu_that_opens_from_a_menu_is_where_the_name_is_looked_for() {
     assert_eq!(after("click @1", self::page(&[]), page), ["Duplicate"]);
 }
 
-/// `s` with an open menu in `up`, at `x`, with these items (name, and what tells them apart here).
 fn with_open_menu(mut s: Snapshot, up: usize, x: f64, items: &[(&str, &str)]) -> Snapshot {
     use crate::atlas::model::{NodeId, Rect};
     let menu = NodeId(s.nodes.len() as u32);
@@ -2070,7 +2083,6 @@ fn the_log_says_at_the_start_whether_the_model_does_whole_tasks_and_why_not() {
         };
         let said = lines();
         assert!(said.len() == 1 && said[0].ends_with(want), "{said:?}");
-        // Switched while it runs.
         let other = settings.contains("true") || settings == "{}";
         let switched = format!(r#"{{"fast_steps": {}}}"#, !other);
         std::fs::write(dir.path().join("atlas-settings.json"), switched).unwrap();
@@ -2082,7 +2094,6 @@ fn the_log_says_at_the_start_whether_the_model_does_whole_tasks_and_why_not() {
 
 #[test]
 fn after_a_hover_a_tooltip_is_not_what_the_name_means_and_a_menu_of_plain_texts_is() {
-    // A text in a group in a box that may be a tooltip.
     let shown = |role: &str, subrole: Option<&str>| {
         let mut s = page(&[
             ("AXGroup", "", 130.0),
@@ -2153,7 +2164,6 @@ fn two_controls_that_look_the_same_to_the_model_are_never_guessed() {
     assert!(!found("Anna  Weekly report", "Anna Weekly report"));
 }
 
-/// A turn in which nothing went out: whether it was only a wait, or its lines were refused.
 #[test]
 fn the_runtime_hears_whether_a_turn_was_only_a_wait() {
     for (lines, want) in [

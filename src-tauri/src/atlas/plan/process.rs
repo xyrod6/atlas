@@ -1,31 +1,6 @@
-//! The planner process: one warm `claude -p` in stream-json mode. Unix only (process groups).
-//! `process_tests.rs` is the spec; it runs a fake `claude` script, never the real one.
-//!
-//! # Contract
-//! - `argv(model, effort, system_prompt)` is exactly the plan's section 4 argv; the turn message goes
-//!   on stdin as one stream-json user line (`stream_json::user_message`) and never on argv.
-//! - The child runs in a fresh `run.<uuid>` directory (mode 0700) under `ProcessConfig::run_base`
-//!   (production: `$HOME/.cache/atlas-planner`, itself 0700), removed when the process is dropped.
-//!   Claude reads `CLAUDE.md` from every ancestor of its cwd, so the base must be a directory nobody
-//!   else can write to: never `/tmp`.
-//!   At the default `low` effort, `MAX_THINKING_TOKENS=0` is set, and `CLAUDE_CODE_EXTRA_BODY` =
-//!   `thinking_off_body(model)` unless the config's `thinking_refused` is set (a result refusing that
-//!   body sets it; see `ProcessConfig`). Higher efforts leave thinking at the chosen level.
-//! - The child leads its own process group (`process_group(0)`). `kill` (and `Drop`, and
-//!   `Killer::kill` from any thread, and `kill_all` for every live planner) sends SIGKILL to the whole
-//!   group, so a helper the planner forked dies with it, then reaps the child. Registered groups are
-//!   forgotten the moment they are killed, so a recycled pid is never signalled.
-//! - Orphans: a SIGKILL of Atlas runs no `Drop`. Every process has a watchdog, a tiny `/bin/sh` in
-//!   the planner's own group that polls Atlas' pid once a second and kills the group when Atlas is
-//!   gone (it can outlive neither the group nor, by design, Atlas). `claude` also exits at stdin EOF,
-//!   which the closed pipe delivers; the watchdog covers a planner stuck mid-turn.
-//! - `run_turn` writes the message, then decodes stdout until the `result` event. Text deltas (or, with
-//!   no partial messages, the assistant text, or the result text) go to `on_text` as they arrive,
-//!   and `MESSAGE_END` (an empty chunk) when the model's message is complete, before the result.
-//!   `cancel` is polled every 20 ms: set, the process is killed and the outcome is `Cancelled`. No
-//!   text and no sign of thinking for `first_delta_timeout`, or no result within `turn_timeout`: the process
-//!   is killed, `TimedOut`. stdout closing early is `Eof` (with the tail of stderr), after which the
-//!   process is killed too. After a `Done` the process is idle and warm for the next turn of the task.
+//! The planner process: one warm `claude -p` in stream-json mode. The message goes on stdin, never argv.
+//! Claude reads `CLAUDE.md` from every ancestor of its cwd, so the run base must be a directory nobody else
+//! can write to, never `/tmp`.
 
 use std::collections::VecDeque;
 use std::io::{Read, Write};
@@ -42,24 +17,17 @@ use crate::support::private_dir;
 
 use super::stream_json::{user_message, user_message_with_image, Decoder, Event, TurnResult};
 
-/// How much of the end of stderr an `Eof` reports.
 const STDERR_TAIL: usize = 2000;
-/// Poll period of `run_turn` (cancel latency).
+/// Cancel latency.
 const POLL: Duration = Duration::from_millis(20);
-/// How long an `Eof` waits for the stderr reader to drain what the dead process wrote.
 const STDERR_GRACE: Duration = Duration::from_millis(300);
 
-/// What `on_text` gets when the model's message is complete, before the `result` event: an empty chunk
-/// (never a real delta, empty deltas are dropped). The port flushes its line parser on it, so an unterminated
-/// last line is acted on at once. It may arrive more than once per turn (block stop, message delta and stop).
+/// `on_text` gets it when the message is complete, possibly more than once, so that an unterminated last
+/// line is acted on at once. Real deltas are never empty.
 pub const MESSAGE_END: &str = "";
 
-/// The request-body override that turns thinking off for `model`, set as `CLAUDE_CODE_EXTRA_BODY`.
-///
-/// Each model takes its own value (measured): Haiku 5.5 `disabled`, Sonnet 5.5
-/// `between_tools`; for them neither `MAX_THINKING_TOKENS=0` nor `--effort low` stops the thinking.
-/// Sonnet 5.6 and Opus 5.6, which the `sonnet` and `opus` aliases mean now, refuse both values with a
-/// 400 and hardly think at `--effort low`, so they get no override (`None`).
+/// Measured: only this stops Haiku 5.5 and Sonnet 5.5 thinking, each with its own value. Sonnet 5.6 and
+/// Opus 5.6 refuse both with a 400 and hardly think at low effort.
 pub fn thinking_off_body(model: &str) -> Option<&'static str> {
     match model {
         "claude-sonnet-5-5" => Some(r#"{"thinking":{"type":"between_tools"}}"#),
@@ -68,19 +36,14 @@ pub fn thinking_off_body(model: &str) -> Option<&'static str> {
     }
 }
 
-/// Whether `r` is the API refusing the thinking-off body (a 400 about `thinking.type`). The CLI reports it
-/// as a result with `is_error` and the API message as its text.
+/// The CLI reports the API's 400 as a failed result with the message as its text.
 pub fn thinking_body_rejected(r: &TurnResult) -> bool {
     let says = |s: &str| s.contains("thinking.type") && s.contains("400");
     !r.ok && (says(&r.text) || r.error.as_deref().is_some_and(says))
 }
 
-/// The argv of the planner process, without the program.
-///
-/// The default effort is `low`, the lowest level the CLI accepts (low, medium, high, xhigh, max),
-/// because speed counts more here than depth. The default model is `sonnet`.
-/// `--fallback-model haiku` only for a model with no thinking-off body: the fallback reuses the
-/// environment, and Haiku refuses Sonnet 5.5's body.
+/// `--fallback-model haiku` only for a model with no thinking-off body: the fallback reuses the environment,
+/// and Haiku refuses Sonnet 5.5's body.
 pub fn argv(model: &str, effort: &str, system_prompt: &str) -> Vec<String> {
     let mut args: Vec<String> = [
         "-p",
@@ -115,24 +78,21 @@ pub fn argv(model: &str, effort: &str, system_prompt: &str) -> Vec<String> {
 
 #[derive(Clone, Debug)]
 pub struct ProcessConfig {
-    /// A full path, or `claude`: the user's own (`programs::find`).
+    /// A full path, or `claude` for the user's own.
     pub program: PathBuf,
     pub model: String,
-    /// Reasoning effort passed to `--effort`; `low` also applies the thinking-off workaround.
+    /// `low` also applies the thinking-off body.
     pub effort: String,
     pub system_prompt: String,
-    /// Where the per-process `run.<uuid>` directories are made.
     pub run_base: PathBuf,
-    /// Silence this long before the first text fails the turn: neither text nor thinking (`Event::Alive`).
+    /// Neither text nor thinking for this long fails the turn.
     pub first_delta_timeout: Duration,
     pub turn_timeout: Duration,
-    /// Seconds between the watchdog's looks at Atlas' pid (a `sleep` argument).
+    /// A `sleep` argument, in seconds.
     pub watchdog_interval: String,
     pub watchdog: bool,
-    /// Set once a planner of this config saw the API refuse the thinking-off body (an alias moved to a
-    /// model that takes another value). Shared by every clone of the config: later processes start
-    /// without the body, and a process still carrying it counts as dead (`is_alive`), so the warm spare
-    /// and a pending speculation are not reused. A wrong value costs one failed turn.
+    /// Set once the API refused the thinking-off body (an alias moved to another model). Shared by all clones:
+    /// a process still carrying the body then counts as dead.
     pub thinking_refused: Arc<AtomicBool>,
 }
 
@@ -153,18 +113,13 @@ impl ProcessConfig {
     }
 }
 
-/// `$HOME/.cache/atlas-planner`. Without `HOME` there is no safe place: the path is relative, so
-/// `spawn` fails when it cannot create it, and never falls back to a shared temp dir.
+/// Without `HOME` there is no safe place: never fall back to a shared temp dir.
 pub fn default_run_base() -> PathBuf {
     std::env::var_os("HOME").map_or_else(
         || PathBuf::from("no-home/.cache/atlas-planner"),
         |h| PathBuf::from(h).join(".cache/atlas-planner"),
     )
 }
-
-// ---------------------------------------------------------------------------------------
-// Registry and killing
-// ---------------------------------------------------------------------------------------
 
 /// Process groups of the live planners.
 static LIVE: Mutex<Vec<i32>> = Mutex::new(Vec::new());
@@ -173,7 +128,6 @@ fn live() -> MutexGuard<'static, Vec<i32>> {
     LIVE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// A planner group is registered (tests).
 pub fn is_registered(pgid: i32) -> bool {
     live().contains(&pgid)
 }
@@ -188,7 +142,6 @@ fn kill_group(pgid: i32) {
     }
 }
 
-/// SIGKILL every live planner's group (Cancel, shutdown, exit hooks).
 pub fn kill_all() {
     let groups: Vec<i32> = live().clone();
     for g in groups {
@@ -196,7 +149,7 @@ pub fn kill_all() {
     }
 }
 
-/// Kills a planner's group from any thread; a no-op once the process was killed.
+/// A no-op once the process was killed.
 #[derive(Clone, Debug)]
 pub struct Killer {
     pgid: i32,
@@ -213,7 +166,7 @@ impl Killer {
     }
 }
 
-/// Registers `child`, the leader of a process group of its own (`process_group(0)`), so that it dies with Atlas.
+/// `child` must lead its own process group (`process_group(0)`).
 pub(super) fn adopt(child: &Child) -> Killer {
     let pgid = child.id() as i32;
     live().push(pgid);
@@ -223,16 +176,11 @@ pub(super) fn adopt(child: &Child) -> Killer {
     }
 }
 
-// ---------------------------------------------------------------------------------------
-// Watchdog
-// ---------------------------------------------------------------------------------------
-
 const WATCHDOG_SCRIPT: &str =
     r#"while kill -0 "$1" 2>/dev/null; do sleep "$3"; done; kill -KILL -- "-$2" 2>/dev/null"#;
 
-/// A `/bin/sh` that joins process group `pgid`, waits until `parent_pid` is gone, then kills the group.
-/// The group must exist (its leader was spawned): it keeps the group id from being reused while the
-/// watchdog sleeps.
+/// A SIGKILL of Atlas runs no `Drop`, so this kills group `pgid` once `parent_pid` is gone. It joins the
+/// group, which keeps the group id from being reused while it sleeps.
 pub fn spawn_watchdog(parent_pid: u32, pgid: i32, interval: &str) -> std::io::Result<Child> {
     Command::new("/bin/sh")
         .args([
@@ -250,14 +198,10 @@ pub fn spawn_watchdog(parent_pid: u32, pgid: i32, interval: &str) -> std::io::Re
         .spawn()
 }
 
-// ---------------------------------------------------------------------------------------
-// Run dir
-// ---------------------------------------------------------------------------------------
-
 /// A fresh folder for one process, deleted with it.
 pub(super) struct RunDir(PathBuf);
 
-/// Deletes the folders in `base` that a crash left behind. Only at the start, before any planner runs.
+/// Removes crash leftovers. Only before any planner runs.
 pub fn sweep(base: &Path) {
     for e in std::fs::read_dir(base).into_iter().flatten().flatten() {
         if e.file_name().to_string_lossy().starts_with("run.") {
@@ -295,10 +239,6 @@ impl Drop for RunDir {
     }
 }
 
-// ---------------------------------------------------------------------------------------
-// The process
-// ---------------------------------------------------------------------------------------
-
 enum Msg {
     Event(Event),
     Eof,
@@ -307,22 +247,19 @@ enum Msg {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TurnReport {
     pub result: TurnResult,
-    /// Write of the message to the first text.
+    /// From the write of the message, as is `total`.
     pub first_delta: Option<Duration>,
-    /// Write of the message to the result.
     pub total: Duration,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum TurnOutcome {
-    /// The turn ended; `result.ok` says whether it succeeded.
+    /// `result.ok` says whether it succeeded.
     Done(TurnReport),
     Cancelled,
-    /// `first_delta` is true when text had started.
     TimedOut {
         first_delta: bool,
     },
-    /// stdout closed before the result.
     Eof {
         stderr: String,
     },
@@ -339,43 +276,33 @@ pub struct PlannerProcess {
     dog: Option<Child>,
     first_delta_timeout: Duration,
     turn_timeout: Duration,
-    /// Write of the last turn's message to claude's `init` event (it acknowledged the message);
-    /// `None` while no `init` came. A diagnostic: it tells a claude that never woke from a model that
-    /// stayed silent.
+    /// Diagnostic: tells a claude that never woke from a model that stayed silent.
     init_after: Option<Duration>,
-    /// When the last turn's message was written to claude's stdin (the base of `first_delta`).
     wrote_at: Option<Instant>,
-    /// Text (a delta, an assistant message or the result's own text) has come in the current turn.
     streamed: bool,
-    /// Events one stream event expands to (`poll` gives one at a time).
     queued: VecDeque<Polled>,
-    /// The model's last sign of work on this turn that was no text (`Event::Alive`).
+    /// Last sign of work that was no text.
     alive_at: Option<Instant>,
-    /// The thinking-off body went into this process's environment.
     thinking_body: bool,
-    /// `ProcessConfig::thinking_refused` of the config it was spawned from.
     thinking_refused: Arc<AtomicBool>,
     // Last: removed after the process is gone.
     _run_dir: RunDir,
 }
 
-/// One event of a turn, as `PlannerProcess::poll` hands it out.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Polled {
-    /// Text of the answer (never empty from a real delta; an empty one still counts as "text came").
+    /// An empty one still counts as "text came".
     Text(String),
-    /// The model's message is complete (`MESSAGE_END` for `on_text`).
     MessageEnd,
     /// claude acknowledged the message.
     Init,
     Result(TurnResult),
-    /// stdout closed before the result.
     Eof,
     /// Nothing came within the wait.
     Idle,
 }
 
-/// Why `program` could not be started, in words for the user ("claude not found").
+/// For the user.
 fn spawn_error(program: &Path, e: &std::io::Error) -> String {
     let name = program
         .file_name()
@@ -388,7 +315,7 @@ fn spawn_error(program: &Path, e: &std::io::Error) -> String {
     }
 }
 
-/// A bare name is the user's own program of that name (`programs::find`), never the first one on a `PATH`.
+/// A bare name is the user's own program, never the first one on a `PATH`.
 fn resolve(program: &Path) -> Result<PathBuf, String> {
     if program.components().count() > 1 {
         return Ok(program.to_path_buf());
@@ -407,9 +334,7 @@ impl PlannerProcess {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        // At low effort a planner picks one line per step: extended thinking only adds silent seconds
-        // that the first-text watchdog counts as a stall (live E2E "took too long" on
-        // "Clip"). Higher efforts are the user asking to spend that time thinking.
+        // At low effort thinking only adds silent seconds that the first-text watchdog counts as a stall.
         let low_effort = cfg.effort == "low";
         if low_effort {
             cmd.env("MAX_THINKING_TOKENS", "0");
@@ -468,7 +393,7 @@ impl PlannerProcess {
                 .name("atlas-planner-err".into())
                 .spawn(move || {
                     let mut buf = [0u8; 4096];
-                    // Bounded: a chatty child cannot grow this beyond its last `STDERR_TAIL` bytes.
+                    // Bounded: a chatty child cannot grow this.
                     while let Ok(n) = err.read(&mut buf) {
                         if n == 0 {
                             break;
@@ -534,8 +459,7 @@ impl PlannerProcess {
         self.killer.clone()
     }
 
-    /// Running, and usable: a process carrying a thinking-off body the API has since refused would fail
-    /// its turn, so it counts as dead (see `ProcessConfig::thinking_refused`).
+    /// A process carrying a since-refused thinking-off body counts as dead.
     pub fn is_alive(&mut self) -> bool {
         let refused = self.thinking_body && self.thinking_refused.load(Ordering::SeqCst);
         !refused
@@ -543,12 +467,12 @@ impl PlannerProcess {
             && matches!(self.child.try_wait(), Ok(None))
     }
 
-    /// Close the child's stdin: `claude` finishes and exits at EOF.
+    /// `claude` finishes and exits at EOF.
     pub fn close_stdin(&mut self) {
         self.stdin = None;
     }
 
-    /// Kill the whole group and reap. Idempotent.
+    /// Idempotent.
     pub fn kill(&mut self) {
         self.stdin = None;
         self.killer.kill();
@@ -558,18 +482,15 @@ impl PlannerProcess {
         }
     }
 
-    /// How long after the last turn's message claude's `init` event came, if it did.
     pub fn init_after(&self) -> Option<Duration> {
         self.init_after
     }
 
-    /// When the last turn's message was written to stdin; `None` before the first turn.
     pub fn wrote_at(&self) -> Option<Instant> {
         self.wrote_at
     }
 
-    /// What claude wrote to stderr (its last `STDERR_TAIL` bytes), once the pipe has drained or
-    /// `STDERR_GRACE` passed.
+    /// Waits up to `STDERR_GRACE` for the pipe to drain.
     pub fn stderr_tail(&self) -> String {
         let end = Instant::now() + STDERR_GRACE;
         while !self.stderr_done.load(Ordering::SeqCst) && Instant::now() < end {
@@ -579,7 +500,6 @@ impl PlannerProcess {
         String::from_utf8_lossy(&tail).trim().to_string()
     }
 
-    /// One turn: write `msg`, stream the answer's text to `on_text`, return how it ended.
     pub fn run_turn(
         &mut self,
         msg: &str,
@@ -589,7 +509,6 @@ impl PlannerProcess {
         self.run_line(user_message(msg), cancel, on_text)
     }
 
-    /// `run_turn` with the screenshot as an image block in front of the text.
     pub fn run_turn_image(
         &mut self,
         msg: &str,
@@ -600,16 +519,14 @@ impl PlannerProcess {
         self.run_line(user_message_with_image(msg, jpeg), cancel, on_text)
     }
 
-    /// Write one stream-json line (a turn's message). `Err` is what `run_turn` returns for a failed
-    /// write: `Eof` when the process is already gone (with its stderr), else `WriteFailed`; the
-    /// process is killed either way.
+    /// The process is killed on `Err`.
     pub fn send_line(&mut self, line: String) -> Result<(), TurnOutcome> {
         let wrote = match self.stdin.as_mut() {
             Some(w) => w.write_all(line.as_bytes()).and_then(|()| w.flush()),
             None => Err(std::io::ErrorKind::BrokenPipe.into()),
         };
         if wrote.is_err() {
-            // A dead process leaves its reason on stdout/stderr: report it as an EOF when it is gone.
+            // A dead process leaves its reason on stderr: report it as an EOF.
             if !self.is_alive() {
                 return Err(self.eof_outcome());
             }
@@ -624,26 +541,22 @@ impl PlannerProcess {
         Ok(())
     }
 
-    /// Silent for too long before the first text: the model neither started nor is it thinking. `start` is
-    /// when the message was written. A model that thinks is only bounded by `turn_timeout`.
+    /// A model that thinks is only bounded by `turn_timeout`.
     fn hung(&self, start: Instant) -> bool {
         self.alive_at.unwrap_or(start).elapsed() > self.first_delta_timeout
     }
 
-    /// The next event is the failed result whose error text `poll` just handed out as text.
     fn failed_result_next(&self) -> bool {
         matches!(self.queued.front(), Some(Polled::Result(r)) if !r.ok)
     }
 
-    /// The process's stream ended: its stderr tail, and it is killed too.
     fn eof_outcome(&mut self) -> TurnOutcome {
         let stderr = self.stderr_tail();
         self.kill();
         TurnOutcome::Eof { stderr }
     }
 
-    /// The next event of the turn sent by `send_line`, waiting at most `wait` for it. Nothing is
-    /// killed here: timeouts, cancels and what to do with an `Eof` are the caller's.
+    /// Kills nothing: timeouts, cancels and `Eof` are the caller's.
     pub fn poll(&mut self, wait: Duration) -> Polled {
         if let Some(p) = self.queued.pop_front() {
             return p;
@@ -654,7 +567,6 @@ impl PlannerProcess {
                 Polled::Text(t)
             }
             Ok(Msg::Event(Event::Assistant(t))) => {
-                // The deltas already delivered this text.
                 if self.streamed {
                     Polled::MessageEnd
                 } else {
@@ -669,8 +581,6 @@ impl PlannerProcess {
                 Polled::Idle
             }
             Ok(Msg::Event(Event::Result(result))) => {
-                // Turn state for the caller's later choices (which process to reuse, what to spawn);
-                // nothing is killed here.
                 if self.thinking_body
                     && thinking_body_rejected(&result)
                     && !self.thinking_refused.swap(true, Ordering::SeqCst)
@@ -711,9 +621,7 @@ impl PlannerProcess {
         self.read_turn(cancel, on_text)
     }
 
-    /// Read the turn whose message `send_line` already wrote (a speculative start writes it
-    /// ahead of the turn that adopts the process). The events that came meanwhile are still queued, so
-    /// they arrive first; the timeouts run from the write. Otherwise exactly the tail of `run_turn`.
+    /// For a message already written (speculative start); the timeouts run from the write.
     pub fn read_turn(&mut self, cancel: &AtomicBool, on_text: &mut dyn FnMut(&str)) -> TurnOutcome {
         let start = self.wrote_at.unwrap_or_else(Instant::now);
         let mut first_delta: Option<Duration> = None;
@@ -736,7 +644,7 @@ impl PlannerProcess {
             match self.poll(POLL) {
                 Polled::Text(t) => {
                     first_delta.get_or_insert(start.elapsed());
-                    // An empty chunk is the message-end marker: a delta must never look like it.
+                    // A delta must never look like `MESSAGE_END`.
                     if !t.is_empty() {
                         on_text(&t);
                     }
@@ -756,11 +664,8 @@ impl PlannerProcess {
     }
 }
 
-// ---------------------------------------------------------------------------------------
 // The time-to-first-token hedge
-// ---------------------------------------------------------------------------------------
 
-/// Which of the two processes of a hedged turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     Primary,
@@ -776,7 +681,7 @@ impl Side {
     }
 }
 
-/// The pure core of the hedge: when to wake the spare, and who is out when one side has text or dies.
+/// The pure core of the hedge.
 pub struct HedgeRace {
     after: Duration,
     fired: bool,
@@ -794,19 +699,16 @@ impl HedgeRace {
         }
     }
 
-    /// The spare should be sent the message now: nobody has won, it has not been sent, hedging is on
-    /// (`after` is not zero) and the primary has been quiet for `after`.
+    /// Never due when `after` is zero.
     pub fn due(&self, elapsed: Duration) -> bool {
         self.winner.is_none() && !self.fired && !self.after.is_zero() && elapsed >= self.after
     }
 
-    /// The spare got the message.
     pub fn fired(&mut self) {
         self.fired = true;
     }
 
-    /// `side` has text. The first call decides the race; the side to kill is returned (`None` when no
-    /// spare is running, and on every later call).
+    /// The first call decides the race and returns the side to kill.
     pub fn first_text(&mut self, side: Side) -> Option<Side> {
         if self.winner.is_some() {
             return None;
@@ -815,8 +717,7 @@ impl HedgeRace {
         self.fired.then(|| side.other())
     }
 
-    /// `side` ended without a result. The side that carries on the turn: only while the race is open,
-    /// the spare is running and the other side has not died already.
+    /// `side` ended without a result; returns the side that carries on, if any.
     pub fn lost(&mut self, side: Side) -> Option<Side> {
         if !self.fired || self.winner.is_some() || self.lost.is_some() {
             return None;
@@ -826,32 +727,25 @@ impl HedgeRace {
     }
 }
 
-/// What a hedged turn did besides its outcome.
 pub struct HedgeReport {
-    /// The spare was sent the message.
     pub fired: bool,
     pub winner: Side,
-    /// Write of the message to the moment the spare was sent it.
     pub fire_ms: Option<u64>,
-    /// The primary's `init` had come by then.
+    /// The primary's `init` had come when the spare fired.
     pub init_seen: bool,
     /// The spare process, when it took the turn (the caller makes it its process).
     pub spare: Option<PlannerProcess>,
 }
 
-/// Wait of one look at a side while the other is polled too.
 const RACE_SLICE: Duration = Duration::from_millis(10);
 
-/// The event that decided the race.
 enum Got {
     Text(String),
     Result(TurnResult),
 }
 
-/// One turn on `primary`; once `after` has passed with no text, the spare (`spare_src`, asked at most
-/// once, never when `after` is zero or text came first) is sent the same `line`. The first text wins:
-/// the loser's process group is killed and only the winner's text reaches `on_text`. A `cancel` kills
-/// both. A side that dies hands the turn to the other once the spare is running.
+/// The first text wins: the loser's group is killed and only the winner's text reaches `on_text`.
+/// `spare_src` is asked at most once.
 pub fn read_turn_hedged(
     primary: &mut PlannerProcess,
     spare_src: &mut dyn FnMut() -> Option<PlannerProcess>,
@@ -889,7 +783,7 @@ pub fn read_turn_hedged(
         if !asked && race.due(elapsed) {
             asked = true;
             if let Some(mut s) = spare_src() {
-                // A failed write killed it; the primary goes on alone.
+                // On a failed write the primary goes on alone.
                 if s.send_line(line.clone()).is_ok() {
                     spare_wrote = s.wrote_at();
                     race.fired();
@@ -900,8 +794,7 @@ pub fn read_turn_hedged(
                 }
             }
         }
-        // The turn waits as long as one of the two is at work; a spare that has shown nothing yet does not
-        // make it wait longer.
+        // A spare that has shown nothing yet does not make the turn wait longer.
         let hung = match (primary_dead, spare.as_ref()) {
             (true, Some(s)) => s.hung(spare_wrote.unwrap_or(start)),
             (false, Some(s)) if s.alive_at.is_some() => primary.hung(start) && s.hung(start),
@@ -920,15 +813,14 @@ pub fn read_turn_hedged(
             return (TurnOutcome::TimedOut { first_delta: false }, report);
         }
         let wait = if spare.is_some() { RACE_SLICE } else { POLL };
-        // The primary is looked at first: a tie within one pass goes to it.
+        // Primary first: it wins a tie.
         let seen = [
             (Side::Primary, (!primary_dead).then(|| primary.poll(wait))),
             (Side::Spare, spare.as_mut().map(|s| s.poll(wait))),
         ];
         let mut decided = None;
         for (side, mut ev) in seen {
-            // Once the hedge is out, the text of a FAILED result (its error message, which `poll` hands
-            // out as text when no delta came) is not an answer: skip to the failure itself.
+            // A failed result's error message, handed out as text, is not an answer.
             if report.fired && matches!(&ev, Some(Polled::Text(t)) if !t.is_empty()) {
                 let proc = match side {
                     Side::Primary => Some(&mut *primary),
@@ -943,9 +835,7 @@ pub fn read_turn_hedged(
                     decided = Some((side, Got::Text(t)));
                     break;
                 }
-                // A side that failed without a word has answered nothing: like an EOF it is out of the
-                // race and the other side carries on. Before the hedge fired, or when the other side is
-                // already out, the failure is the turn's.
+                // Like an EOF: the other side carries on, if there is one.
                 Some(Polled::Result(r)) if !r.ok && report.fired => {
                     if race.lost(side).is_some() {
                         match side {
@@ -978,7 +868,6 @@ pub fn read_turn_hedged(
                 }
                 Some(Polled::Eof) => {
                     if race.lost(side).is_some() {
-                        // The other side carries on.
                         match side {
                             Side::Primary => {
                                 primary.kill();
@@ -1047,8 +936,7 @@ pub fn read_turn_hedged(
     }
 }
 
-/// The rest of a turn after `got` decided the race, on the winner alone (`wrote` is when its message
-/// was written).
+/// The rest of the turn, on the winner alone.
 fn finish_turn(
     w: &mut PlannerProcess,
     wrote: Instant,

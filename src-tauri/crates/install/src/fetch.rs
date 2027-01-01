@@ -1,9 +1,5 @@
-//! Downloads a list of files, each with the address of one fixed version, its size and its fingerprint.
-//!
-//! - A file gets its name only when its size and fingerprint are right. Until then it is called `<name>.part`; a broken
-//!   download goes on from there.
-//! - At most the pinned number of bytes is taken, so a wrong server cannot fill the disk.
-//! - Proxies are not used: neither variables of the environment nor settings of the Mac send the download elsewhere.
+//! A file gets its name only when its size and fingerprint are right. At most the pinned number of bytes is taken, so a
+//! wrong server cannot fill the disk. No proxy of the environment or of the Mac is used.
 
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
@@ -20,7 +16,6 @@ use url::Url;
 use crate::folder::{finish, is_proper, part_of, Folder};
 use crate::Stop;
 
-/// One file to download.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Download {
     /// Names a fixed version, never a branch that moves.
@@ -58,7 +53,6 @@ const HOSTS: &[&str] = &[
     "release-assets.githubusercontent.com",
 ];
 
-/// How the network is used. Only the tests have another one than `REAL`.
 #[derive(Clone, Copy)]
 pub(crate) struct Net {
     scheme: &'static str,
@@ -79,7 +73,6 @@ impl Net {
         pause: Duration::from_secs(1),
     };
 
-    /// For the server of the tests.
     #[cfg(test)]
     pub(crate) const LOCAL: Net = Net {
         scheme: "http",
@@ -105,7 +98,6 @@ impl Net {
     }
 }
 
-/// The number of bytes of `files`, when the list is one that may be downloaded.
 pub(crate) fn checked_total(files: &[Download], net: &Net) -> Result<u64, String> {
     let mut targets = std::collections::BTreeSet::new();
     let mut total = 0u64;
@@ -136,7 +128,6 @@ const CONNECTIONS: u32 = 300;
 const REDIRECTS: usize = 5;
 const CANCEL_POLL: Duration = Duration::from_millis(100);
 
-/// What can be tried again, what may be right from the start, and what cannot.
 enum Broken {
     Line(String),
     /// The fingerprint is wrong, and a part of the file is from an earlier connection.
@@ -192,7 +183,7 @@ impl Fetcher {
         Ok(Fetcher { client, rt, net })
     }
 
-    /// Gets every file of `files` into `folder`. `progress` hears how many bytes of all of them are there.
+    /// `progress` hears how many bytes of all of them are there.
     pub(crate) fn all(
         &self,
         files: &[Download],
@@ -255,7 +246,6 @@ impl Fetcher {
         Ok(())
     }
 
-    /// One connection: from what `part` has to the end of the file, and the check of the whole.
     async fn connect(
         &self,
         f: &Download,
@@ -362,7 +352,6 @@ pub(crate) fn is_file(path: &Path, size: u64) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() == size)
 }
 
-/// SHA-256 of `file`, in lower-case hex.
 pub(crate) fn fingerprint(file: &Path, cancel: &AtomicBool) -> Result<String, Stop> {
     let mut hash = Sha256::new();
     let mut f = OpenOptions::new()

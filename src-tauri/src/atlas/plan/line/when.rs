@@ -7,13 +7,13 @@
 //! steps = step *(";" step)       1 to 4; `click it` or an action line of this grammar that is none of
 //!                                then, screenshot and when
 //! ```
-//! A `;` parts two steps only before a word of the grammar, and never inside of a string: `key cmd+;` is a key.
+//! A `;` parts steps only before a grammar word, never inside a string: `key cmd+;` is a key.
 
 use super::{parse_line, Cmd, Cursor, LineError, Ref, VERBS};
 use crate::atlas::trigger::{Compare, Test};
 
 pub const MAX_STEPS: usize = 4;
-/// Seconds: how long a trigger may stand, and how long it does when the line does not say.
+/// Seconds; also the default.
 pub const MAX_WITHIN: u16 = 300;
 pub const DEFAULT_WITHIN: u16 = 30;
 
@@ -25,13 +25,15 @@ pub enum Who {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Do {
-    /// `click it`: the control that the condition is about.
+    /// The control the condition is about.
     It,
     Cmd(Cmd),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct When {
+    /// Every time, until the time is over; the others end with the first that comes.
+    pub each: bool,
     pub who: Who,
     pub test: Test,
     pub within_s: u16,
@@ -39,7 +41,7 @@ pub struct When {
     pub otherwise: Vec<Do>,
 }
 
-/// The first place outside of a string where `is` says so; it gets the line and the place.
+/// Looks outside of strings only.
 fn find(line: &str, is: impl Fn(&str, usize) -> bool) -> Option<usize> {
     let (mut quoted, mut escaped) = (false, false);
     line.char_indices().find_map(|(i, c)| {
@@ -123,7 +125,7 @@ fn test(c: &mut Cursor) -> Result<Test, LineError> {
             let text = if c.0.starts_with('"') {
                 c.string()?
             } else {
-                // `is 5`, and what one would say instead of `gone` and `enabled`.
+                // Also what one would say instead of `gone` and `enabled`.
                 match c.word().ok_or(LineError::BadWhen)? {
                     w if w.eq_ignore_ascii_case("enabled") => return Ok(Test::Enabled),
                     w if w.eq_ignore_ascii_case("gone") => return Ok(Test::Gone),
@@ -146,12 +148,16 @@ fn test(c: &mut Cursor) -> Result<Test, LineError> {
     }
 }
 
-/// What stands behind the word `when`.
 pub(super) fn parse(c: &mut Cursor) -> Result<When, LineError> {
     let colon = find(c.0, |s, i| s[i..].starts_with(':')).ok_or(LineError::BadWhen)?;
     let (head, body) = (&c.0[..colon], &c.0[colon + 1..]);
     c.0 = "";
     let mut h = Cursor(head);
+    h.skip_ws();
+    let each = first_word(h.0) == "each";
+    if each {
+        let _ = h.word();
+    }
     let who = if h.starts_ref() {
         Who::At(h.reference()?)
     } else {
@@ -193,6 +199,7 @@ pub(super) fn parse(c: &mut Cursor) -> Result<When, LineError> {
         None => (body, Vec::new()),
     };
     Ok(When {
+        each,
         who,
         test,
         within_s,

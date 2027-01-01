@@ -1,13 +1,11 @@
 //! Atlas plain data: ids, the AX snapshot tree, desktop events and user input.
-//! Data only; no behaviour lives here.
 
 use serde::{Deserialize, Serialize};
 
-/// One accessibility snapshot of the target app. Rendered as `s<N>` in the world text.
+/// Rendered as `s<N>` in the world text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SnapshotId(pub u32);
 
-/// Index of a node inside `Snapshot::nodes`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct NodeId(pub u32);
 
@@ -42,13 +40,8 @@ pub struct Identity {
     pub parent_hint: u64,
 }
 
-/// One AX element.
-///
-/// Snapshot invariants (the walker guarantees them, the serializer may rely on them):
-/// - `nodes[i].id == NodeId(i as u32)`;
-/// - `nodes[0]` is the window root (role `AXWindow`, its `title` is the window title);
-/// - `children` is the order the app reports them and `parent` is the inverse of `children`;
-/// - `actions` holds the advertised actions already in short names (`press`, `confirm`, `menu`).
+/// Walker invariants: `nodes[i].id == NodeId(i)`, `nodes[0]` is the window root, `parent` mirrors
+/// `children`, and `actions` holds short names (`press`, `confirm`, `menu`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Node {
     pub id: NodeId,
@@ -96,7 +89,6 @@ pub struct Snapshot {
     /// without `cut`). False with `cut`: all that is missing is taken to be out of view (`walk.rs`).
     #[serde(default = "unknown")]
     pub view_cut: bool,
-    /// The first web page in it, when there is one.
     #[serde(default)]
     pub page: Option<PageState>,
 }

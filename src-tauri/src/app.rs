@@ -10,7 +10,7 @@ use tauri::{AppHandle, Manager, State};
 
 use crate::atlas::commands::By;
 use crate::atlas::logfile;
-use crate::atlas::plan::model_process;
+use crate::atlas::plan::model_process::{self, other_model, OtherModel};
 use crate::atlas::plan::try_it::{self, Tried};
 use crate::atlas::usage::SETTINGS_FILE;
 use crate::programs::{self, Probe};
@@ -18,7 +18,6 @@ use crate::provider::{self, Keys, ProviderView};
 use crate::support::{read_object, write_object};
 use crate::voice::{self, Voice};
 
-/// Where Atlas keeps everything it keeps.
 pub struct DataDir(pub PathBuf);
 
 pub struct FastModelInstaller(pub Installer);
@@ -26,10 +25,6 @@ pub struct FastModelInstaller(pub Installer);
 pub fn logs_dir(data: &Path) -> PathBuf {
     data.join("logs")
 }
-
-// ---------------------------------------------------------------------------------------
-// This Mac, and whether the setup is done
-// ---------------------------------------------------------------------------------------
 
 const ONBOARDING: &str = "onboarding_done";
 
@@ -135,7 +130,6 @@ pub fn app_credits() -> Vec<Credit> {
 /// The file that scripts/licenses.sh writes: every package in the app, with the text of its license.
 const LICENSES: &str = "THIRD-PARTY-LICENSES.txt";
 
-/// Opens it in the program that the person reads text files with.
 #[tauri::command(async)]
 pub fn licenses_open(app: AppHandle) -> Result<(), String> {
     let file = app.path().resource_dir().map(|d| d.join(LICENSES));
@@ -159,10 +153,6 @@ pub fn onboarding_set(
     }
     Ok(info(&dir.0))
 }
-
-// ---------------------------------------------------------------------------------------
-// The planner
-// ---------------------------------------------------------------------------------------
 
 #[tauri::command(async)]
 pub fn claude_probe() -> Probe {
@@ -216,34 +206,47 @@ pub fn planner_test(dir: State<'_, DataDir>, keys: State<'_, Keys>) -> Tried {
     try_it::planner(&dir.0, &keys)
 }
 
-// ---------------------------------------------------------------------------------------
-// The fast model
-// ---------------------------------------------------------------------------------------
+#[derive(Clone, Debug, Serialize)]
+pub struct FastModel {
+    #[serde(flatten)]
+    status: install::Status,
+    other_model: Option<OtherModel>,
+}
 
-#[tauri::command(async)]
-pub fn model_status(model: State<'_, FastModelInstaller>) -> install::Status {
-    model.0.status()
+impl FastModel {
+    pub fn new(data: &Path, status: install::Status) -> FastModel {
+        let settings = read_object(&data.join(SETTINGS_FILE)).unwrap_or_default();
+        let home = model_process::folder(data);
+        FastModel {
+            status,
+            other_model: other_model(&settings.into(), &home),
+        }
+    }
 }
 
 #[tauri::command(async)]
-pub fn model_install(model: State<'_, FastModelInstaller>) -> install::Status {
-    model.0.install()
+pub fn model_status(dir: State<'_, DataDir>, model: State<'_, FastModelInstaller>) -> FastModel {
+    FastModel::new(&dir.0, model.0.status())
 }
 
 #[tauri::command(async)]
-pub fn model_cancel(model: State<'_, FastModelInstaller>) -> install::Status {
-    model.0.cancel()
+pub fn model_install(dir: State<'_, DataDir>, model: State<'_, FastModelInstaller>) -> FastModel {
+    FastModel::new(&dir.0, model.0.install())
 }
 
 #[tauri::command(async)]
-pub fn model_remove(model: State<'_, FastModelInstaller>) -> Result<install::Status, String> {
+pub fn model_cancel(dir: State<'_, DataDir>, model: State<'_, FastModelInstaller>) -> FastModel {
+    FastModel::new(&dir.0, model.0.cancel())
+}
+
+#[tauri::command(async)]
+pub fn model_remove(
+    dir: State<'_, DataDir>,
+    model: State<'_, FastModelInstaller>,
+) -> Result<FastModel, String> {
     model_process::stop_all();
-    model.0.remove()
+    Ok(FastModel::new(&dir.0, model.0.remove()?))
 }
-
-// ---------------------------------------------------------------------------------------
-// The voice
-// ---------------------------------------------------------------------------------------
 
 #[tauri::command(async)]
 pub fn voice_status(voice: State<'_, Arc<Voice>>) -> voice::Status {
@@ -294,11 +297,6 @@ pub fn voice_test(voice: State<'_, Arc<Voice>>, on: bool) -> Result<(), String> 
     voice.test(on)
 }
 
-// ---------------------------------------------------------------------------------------
-// Logs
-// ---------------------------------------------------------------------------------------
-
-/// Shows `args` of `open` in the Finder.
 fn in_finder(args: &[&std::ffi::OsStr]) -> Result<(), String> {
     std::process::Command::new("/usr/bin/open")
         .args(args)
@@ -314,7 +312,6 @@ pub fn logs_open(dir: State<'_, DataDir>) -> Result<(), String> {
     in_finder(&[logs_dir(&dir.0).as_os_str()])
 }
 
-/// Shows what a failed installation into `folder` wrote down, if it did.
 fn show_install_log(folder: &Path) -> Result<(), String> {
     let log = folder.join("install.log");
     if !log.exists() {
@@ -332,10 +329,6 @@ pub fn model_log_open(model: State<'_, FastModelInstaller>) -> Result<(), String
 pub fn voice_log_open(voice: State<'_, Arc<Voice>>) -> Result<(), String> {
     show_install_log(voice.model.dir())
 }
-
-// ---------------------------------------------------------------------------------------
-// The apps on this Mac
-// ---------------------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct InstalledApp {

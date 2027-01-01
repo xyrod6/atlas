@@ -1,9 +1,4 @@
-//! macOS side of `atlas::target`: the real window order, the installed apps, the front-app probe
-//! and the launch. Needs the real desktop, so the end-to-end run is the test
-//! (`hw_tests::hw_open_launches_calculator_by_a_fuzzy_name_and_the_probe_finds_it`); the decisions
-//! live in `target.rs` and are unit-tested there. This file only gathers what they weigh: the folder
-//! scan joined with Spotlight's app list (`mdfind`, once, in the background), the running apps and the
-//! last-used dates (`mdls`, per candidate, cached), each call bounded.
+//! macOS side of `target`, which holds the decisions: window order, installed apps, front app and launch.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -28,7 +23,6 @@ use crate::atlas::target::{
     tier_candidates, InstalledApp, WindowInfo,
 };
 
-/// Longest `/usr/bin/open` is waited on, and the sleep between two checks.
 const OPEN_DEADLINE: Duration = Duration::from_secs(5);
 const OPEN_POLL: Duration = Duration::from_millis(20);
 
@@ -36,7 +30,7 @@ fn number(d: &CFDictionary<CFString, CFType>, key: &CFString) -> Option<f64> {
     d.get(key)?.downcast_ref::<CFNumber>()?.as_f64()
 }
 
-/// On-screen windows of every app, frontmost first (the window server's own order).
+/// Frontmost first.
 pub fn windows_front_to_back() -> Vec<WindowInfo> {
     let options =
         CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
@@ -75,9 +69,7 @@ pub fn windows_front_to_back() -> Vec<WindowInfo> {
         .collect()
 }
 
-/// The app Atlas should drive right now, read synchronously: whatever is in front when it is not
-/// Atlas itself (`own_pid`), else the app of the frontmost ordinary window that is not Atlas's. This is the
-/// runtime's probe, asked when no activation has told it an app yet.
+/// The app in front, or behind Atlas when Atlas itself is in front.
 pub fn front_app(own_pid: i32) -> Option<AppRef> {
     let pid = match front_pid() {
         Some(p) if p != own_pid => p,
@@ -86,9 +78,7 @@ pub fn front_app(own_pid: i32) -> Option<AppRef> {
     NSRunningApplication::runningApplicationWithProcessIdentifier(pid).map(|a| app_ref(&a))
 }
 
-/// The app Atlas acts on right now: `front_app`, except that Atlas itself is the answer when its main
-/// window is the frontmost ordinary one (its overlays are never ordinary windows). This is the runtime's
-/// probe; the seed of the frontmost tracker keeps using `front_app` (the app behind Atlas).
+/// `front_app`, but Atlas itself when its main window is in front (its overlays are never ordinary windows).
 pub fn target_app(own_pid: i32) -> Option<AppRef> {
     let pid = match front_pid() {
         Some(p) if p != own_pid => p,
@@ -97,7 +87,7 @@ pub fn target_app(own_pid: i32) -> Option<AppRef> {
     NSRunningApplication::runningApplicationWithProcessIdentifier(pid).map(|a| app_ref(&a))
 }
 
-/// Folders searched, in priority order: the same app in two of them is the first one.
+/// In priority order: the same app in two folders is the first one.
 fn app_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = [
         "/Applications",
@@ -114,27 +104,20 @@ fn app_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// Longest `mdfind` (every app Spotlight knows) is waited on.
 const MDFIND_DEADLINE: Duration = Duration::from_secs(2);
-/// Longest one `mdls` (the last-used date of one app) is waited on.
 const MDLS_DEADLINE: Duration = Duration::from_secs(1);
 
-/// The apps Spotlight indexes, filled once by a background thread started at the first use of
-/// `installed_apps`; empty until it has finished (or when `mdfind` fails or is too slow).
+/// Spotlight's apps, filled once in the background.
 static INDEXED: Mutex<Vec<InstalledApp>> = Mutex::new(Vec::new());
 static INDEX_STARTED: Once = Once::new();
 
-/// Last-used time of an app by path (`None`: Spotlight has none) and when it was asked, kept for
-/// `LAST_USED_TTL`.
 static LAST_USED: Mutex<Option<HashMap<String, LastUsed>>> = Mutex::new(None);
-/// When the date of one app was asked, and what Spotlight said.
+/// (when asked, last used)
 type LastUsed = (Instant, Option<f64>);
 const LAST_USED_TTL: Duration = Duration::from_secs(10 * 60);
 
-/// `prog` through no shell with its stdout captured, killed when it takes longer than `deadline`.
-/// `None` when it could not start, failed or timed out (the log says which, by code and by the tool's
-/// own name: never what it was asked). A thread drains the pipe, so a big output cannot block the child
-/// on a full pipe while it is waited on.
+/// No shell. The log names the tool, never what it was asked. A thread drains the pipe, so a big output cannot
+/// block the child while it is waited on.
 fn run_captured(prog: &str, argv: &[&str], deadline: Duration) -> Option<String> {
     let tool = Path::new(prog)
         .file_name()
@@ -172,7 +155,7 @@ fn run_captured(prog: &str, argv: &[&str], deadline: Duration) -> Option<String>
                 failed("exit_status")
             }
         }
-        // Too slow: do not leave it running (the drain thread then sees the end of the pipe).
+        // Too slow: do not leave it running.
         Err(_) => {
             let _ = child.kill();
             let _ = child.wait();
@@ -181,7 +164,6 @@ fn run_captured(prog: &str, argv: &[&str], deadline: Duration) -> Option<String>
     }
 }
 
-/// Every app bundle Spotlight lists, by display name; empty when `mdfind` does not answer in time.
 fn spotlight_apps() -> Vec<InstalledApp> {
     let Some(out) = run_captured(
         "/usr/bin/mdfind",
@@ -205,8 +187,7 @@ fn spotlight_apps() -> Vec<InstalledApp> {
         .collect()
 }
 
-/// When the app at `path` was last used, per Spotlight; cached for `LAST_USED_TTL` (an app used since
-/// is more recent than the cache says).
+/// Cached for `LAST_USED_TTL`.
 fn last_used_of(path: &str) -> Option<f64> {
     let cached = LAST_USED
         .lock()
@@ -231,7 +212,6 @@ fn last_used_of(path: &str) -> Option<f64> {
     time
 }
 
-/// The display names of the apps running now.
 fn running_app_names() -> Vec<String> {
     NSWorkspace::sharedWorkspace()
         .runningApplications()
@@ -240,8 +220,7 @@ fn running_app_names() -> Vec<String> {
         .collect()
 }
 
-/// What a person would use to choose between several apps that fit one name: which are running and,
-/// of the candidates that would be compared (the running ones, else all), when each was last used.
+/// Which candidates run, and when each of those (else of all) was last used.
 fn app_signals(name: &str, apps: &[InstalledApp]) -> (Vec<String>, HashMap<String, f64>) {
     let cands = tier_candidates(name, apps);
     if cands.len() < 2 {
@@ -261,10 +240,7 @@ fn app_signals(name: &str, apps: &[InstalledApp]) -> (Vec<String>, HashMap<Strin
     (running, last_used)
 }
 
-/// What decided which app `open` launches, as a code: `exact` (one candidate, named just as spoken), `tier`
-/// (one candidate by a looser match), `running` (one running among several), `recent` (the most recently
-/// used among them), `shortest` (the single shortest name), `none` (nothing fits, or the tie stays). The
-/// order is `target::pick_among`'s. Codes only: no app name goes to the log.
+/// A code for the log, never an app name; the order is `target::pick_among`'s.
 fn pick_signal(
     name: &str,
     apps: &[InstalledApp],
@@ -310,7 +286,6 @@ fn pick_signal(
     (signal, n)
 }
 
-/// One log line per `open`: the deciding signal and how many apps were candidates.
 fn log_pick(
     name: &str,
     apps: &[InstalledApp],
@@ -321,14 +296,14 @@ fn log_pick(
     crate::atlas::logfile::line(&format!("[atlas-launch] open pick {signal} candidates {n}"));
 }
 
-/// Whether the spoken `name` is one installed app, by the same choice `open_app` makes.
+/// The same choice `open_app` makes.
 pub fn knows_app(name: &str) -> bool {
     let apps = installed_apps();
     let (running, last_used) = app_signals(name, &apps);
     match_app(name, &apps, &running, &last_used).is_some()
 }
 
-/// The app that `open_app` starts for `name`, a path too: where it is, and which one.
+/// `name` may be a path.
 pub fn find_app(name: &str) -> Option<FoundApp> {
     let path = if name.starts_with('/') {
         name.to_string()
@@ -345,14 +320,12 @@ pub fn find_app(name: &str) -> Option<FoundApp> {
     })
 }
 
-/// The installed app `name` means clearly enough to open it before the sentence is over (`target::early_app`).
+/// Clear enough to open before the sentence is over.
 pub fn early_app(name: &str, article: bool) -> Option<String> {
     crate::atlas::target::early_app(name, article, &installed_apps()).map(str::to_string)
 }
 
-/// Every `*.app` directly inside the application folders, by display name (the bundle's file name),
-/// then the apps Spotlight indexes elsewhere (`merge_apps`; the Spotlight list joins once its
-/// background lookup has finished).
+/// The application folders, then what Spotlight indexes elsewhere once its lookup has finished.
 pub fn installed_apps() -> Vec<InstalledApp> {
     INDEX_STARTED.call_once(|| {
         std::thread::spawn(|| {
@@ -364,7 +337,6 @@ pub fn installed_apps() -> Vec<InstalledApp> {
     merge_apps(scan_app_folders(), indexed)
 }
 
-/// Every `*.app` directly inside the application folders, in the order of `app_dirs`.
 fn scan_app_folders() -> Vec<InstalledApp> {
     let mut apps = Vec::new();
     for dir in app_dirs() {
@@ -392,10 +364,7 @@ fn scan_app_folders() -> Vec<InstalledApp> {
     apps
 }
 
-/// `/usr/bin/open` through no shell, waited on for `OPEN_DEADLINE` at most, then killed and reaped:
-/// `open` can hang on a broken Launch Services state. `-a <name>` is first resolved against the
-/// installed apps (fuzzy on the display name, so "calculator" opens Calculator.app); a name that
-/// matches nothing is handed to `open -a` as spoken, which does its own lookup.
+/// `open` can hang on a broken Launch Services state, hence the deadline.
 pub fn open_app(argv: &[String]) -> Result<(), i32> {
     let argv = match argv {
         [flag, name] if flag == "-a" && !name.starts_with('/') => {
@@ -409,14 +378,14 @@ pub fn open_app(argv: &[String]) -> Result<(), i32> {
     run_bounded("/usr/bin/open", &argv)
 }
 
-/// The app in front now, Atlas itself too.
+/// Atlas itself too.
 pub fn app_in_front() -> Option<AppRef> {
     let front = NSRunningApplication::runningApplicationWithProcessIdentifier(front_pid()?)?;
     Some(app_ref(&front))
 }
 
-/// The pid of the app in front when it is the one that opens `url`: no activation follows then. Told by the name
-/// of the app's bundle, because Safari's has more than one path.
+/// The app in front when it opens `url` (no activation follows then). Matched by bundle name: Safari has more
+/// than one path.
 pub fn opener_in_front(url: &str) -> Option<i32> {
     let pid = front_pid()?;
     let front = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?.bundleURL()?;
@@ -425,7 +394,6 @@ pub fn opener_in_front(url: &str) -> Option<i32> {
     (front.lastPathComponent()? == opener.lastPathComponent()?).then_some(pid)
 }
 
-/// `prog` through no shell, waited on for `OPEN_DEADLINE` at most, then killed and reaped.
 fn run_bounded(prog: &str, argv: &[String]) -> Result<(), i32> {
     let mut child = Command::new(prog)
         .args(argv)
@@ -440,7 +408,6 @@ fn run_bounded(prog: &str, argv: &[String]) -> Result<(), i32> {
             Ok(Some(status)) if status.success() => return Ok(()),
             Ok(Some(status)) => return Err(status.code().unwrap_or(-1)),
             Ok(None) if Instant::now() < until => std::thread::sleep(OPEN_POLL),
-            // Deadline passed or the wait itself failed: do not leave it running.
             Ok(None) | Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -450,9 +417,8 @@ fn run_bounded(prog: &str, argv: &[String]) -> Result<(), i32> {
     }
 }
 
-/// A picture of `rect` (global points; `None`: the whole screen) saved on the Desktop under the name
-/// macOS gives its own screenshots, and put on the clipboard. `/usr/sbin/screencapture -x` (no
-/// sound); its `-R` takes the same global top-left points. Returns the file.
+/// Saved on the Desktop as macOS names its screenshots, and put on the clipboard. `screencapture -R` takes
+/// global top-left points.
 pub fn screenshot(rect: Option<Rect>) -> Result<PathBuf, i32> {
     let home = std::env::var_os("HOME").ok_or(-1)?;
     let path = Path::new(&home)
@@ -483,7 +449,7 @@ pub fn screenshot(rect: Option<Rect>) -> Result<PathBuf, i32> {
     }
 }
 
-/// "2000-01-31 at 19.04.31", the local time as macOS names screenshots.
+/// Local time, "2000-01-31 at 19.04.31".
 fn local_stamp() -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

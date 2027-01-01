@@ -1,6 +1,3 @@
-// The local resolver. The grammar, matching rules and result mapping are in the contract at the top
-// of `resolver.rs`.
-
 use std::time::Instant;
 
 use proptest::prelude::*;
@@ -8,8 +5,6 @@ use proptest::prelude::*;
 use crate::atlas::action::{Action, KeyCombo, ResolvedAction};
 use crate::atlas::model::*;
 use crate::atlas::resolver::*;
-
-// --- fixtures --------------------------------------------------------------
 
 #[derive(Clone, Debug)]
 struct N {
@@ -132,8 +127,6 @@ fn say(t: &str, s: &Snapshot) -> Resolution {
     resolve_utterance(t, s)
 }
 
-// --- parsing: the utterance table -----------------------------------------
-
 fn tg(label: &str) -> Target {
     Target {
         label: label.into(),
@@ -181,7 +174,6 @@ fn table() -> Vec<(&'static str, Option<Intent>)> {
     use Ordinal::*;
     use RoleClass::*;
     vec![
-        // click and its synonyms
         ("click send", Some(Intent::Click(tg("send")))),
         ("Click Send.", Some(Intent::Click(tg("send")))),
         ("press reply", Some(Intent::Click(tg("reply")))),
@@ -190,7 +182,6 @@ fn table() -> Vec<(&'static str, Option<Intent>)> {
         ("click on send", Some(Intent::Click(tg("send")))),
         ("click reply all", Some(Intent::Click(tg("reply all")))),
         ("click Café", Some(Intent::Click(tg("café")))),
-        // fillers and ASR punctuation
         (
             "please click the send button",
             Some(Intent::Click(tgr("send", Button))),
@@ -202,7 +193,6 @@ fn table() -> Vec<(&'static str, Option<Intent>)> {
         ),
         ("Can you click send?", Some(Intent::Click(tg("send")))),
         ("hey, just click send!", Some(Intent::Click(tg("send")))),
-        // role nouns and ordinals
         (
             "click the second reply button",
             Some(Intent::Click(tgo("reply", Some(Button), Nth(2)))),
@@ -233,13 +223,11 @@ fn table() -> Vec<(&'static str, Option<Intent>)> {
         ),
         ("pick the checkbox", Some(Intent::Click(tgr("", Checkbox)))),
         ("click the button", Some(Intent::Click(tgr("", Button)))),
-        // right click
         ("right click reply", Some(Intent::RightClick(tg("reply")))),
         (
             "right-click the second email",
             Some(Intent::RightClick(tgo("", Some(Row), Nth(2)))),
         ),
-        // typing
         (
             "type hello in search",
             Some(typed("hello", Some(tg("search")))),
@@ -256,7 +244,6 @@ fn table() -> Vec<(&'static str, Option<Intent>)> {
             "type meet me in the park",
             Some(typed("meet me", Some(tg("park")))),
         ),
-        // scrolling
         ("scroll down", Some(scroll(Dir::Down, 1))),
         ("Scroll Down.", Some(scroll(Dir::Down, 1))),
         ("scroll down a lot", Some(scroll(Dir::Down, 5))),
@@ -266,7 +253,6 @@ fn table() -> Vec<(&'static str, Option<Intent>)> {
         ("scroll down three", Some(scroll(Dir::Down, 3))),
         ("scroll down 50", Some(scroll(Dir::Down, 20))),
         ("scroll left", Some(scroll(Dir::Left, 1))),
-        // menus
         (
             "choose New Window from the File menu",
             Some(menu(&["File", "New Window"])),
@@ -275,7 +261,6 @@ fn table() -> Vec<(&'static str, Option<Intent>)> {
             "select save as from the file menu",
             Some(menu(&["file", "save as"])),
         ),
-        // apps
         ("open safari", Some(open_app("safari"))),
         ("Open Safari.", Some(open_app("Safari"))),
         (
@@ -330,7 +315,6 @@ fn table() -> Vec<(&'static str, Option<Intent>)> {
                 url: "https://bbc.co.uk".into(),
             }),
         ),
-        // local control intents
         ("stop", Some(ctl(Stop))),
         ("Stop.", Some(ctl(Stop))),
         ("please stop", Some(ctl(Stop))),
@@ -412,11 +396,7 @@ fn and_then_always_goes_to_the_planner() {
     }
 }
 
-// --- how people really ask -----------------------------------------------------------------------
-// "So could you open terminal?" is a command, not a question for the planner. Spoken lead words
-// ("so", "okay", "now", "and", "well", "alright", "ok") and polite lead-ins ("can we", "could we",
-// "would you mind", "is it possible to") are padding like "please" and "can you"; a trailing "?" is
-// ignored for commands.
+// "So could you open terminal?" is a command, not a question for the planner.
 
 #[test]
 fn conversational_lead_ins_resolve_like_the_bare_command() {
@@ -527,7 +507,6 @@ fn what_joins_a_command_to_the_one_before_it_is_skipped() {
     ] {
         assert_eq!(parse_utterance(said), None, "{said}");
     }
-    // Words that are to be typed stay as they were said.
     let text = "then I want you to open Calculator";
     assert_eq!(
         parse_utterance(&format!("type {text}")),
@@ -537,7 +516,6 @@ fn what_joins_a_command_to_the_one_before_it_is_skipped() {
 
 #[test]
 fn lead_words_do_not_eat_words_of_typed_text() {
-    // Guard: `type` keeps its text as said, whatever the fillers are.
     assert_eq!(
         parse_utterance("type so and so"),
         Some(typed("so and so", None))
@@ -555,8 +533,6 @@ fn typed_text_keeps_its_fillers_and_case() {
         Some(typed("Um, Hello THERE", None))
     );
 }
-
-// --- matching --------------------------------------------------------------
 
 #[test]
 fn an_exact_unique_label_wins_over_longer_labels_that_contain_it() {
@@ -657,8 +633,7 @@ fn a_best_score_under_the_threshold_is_no_match() {
     assert_eq!(say("click zebra", &s), Resolution::NoMatch);
     assert_eq!(say("click quantum entanglement", &s), Resolution::NoMatch);
     assert_eq!(say("click send", &snap(&[])), Resolution::NoMatch);
-    // "mail" against "Get Mail" is a partial label: whether it matches is not pinned, but it must
-    // never pick the unrelated Send button.
+    // Whether a partial label matches is not pinned, but it must never pick the unrelated Send button.
     let two = snap(&[btn("Get Mail", 0.0, 0.0), btn("Send", 0.0, 40.0)]);
     assert_ne!(say("click mail", &two), local(&two, Action::Press, Some(2)));
 }
@@ -689,7 +664,6 @@ fn near_equal_scores_are_ambiguous_but_a_clear_winner_is_not() {
         Resolution::Ambiguous(vec![id(1), id(2)]),
         "both are one edit away"
     );
-    // Only the candidates within the margin are listed.
     let s = snap(&[
         btn("Archive", 0.0, 0.0),
         btn("Archivo", 0.0, 40.0),
@@ -900,8 +874,6 @@ fn typing_goes_to_an_editor_never_to_a_secure_field() {
     assert_eq!(say("type hello in nowhere", &s), Resolution::NoMatch);
 }
 
-// --- the other intents -----------------------------------------------------
-
 #[test]
 fn scroll_menu_and_open_app_resolve_without_a_target() {
     let s = mail();
@@ -962,8 +934,6 @@ fn control_intents_and_unparsed_text_are_routed_not_matched() {
     );
 }
 
-// --- property tests --------------------------------------------------------
-
 const ROLES: [&str; 9] = [
     "AXButton",
     "AXLink",
@@ -1001,7 +971,6 @@ fn is_editor(role: &str) -> bool {
     )
 }
 
-/// What a node must be for the verb: the oracle of the "never returns a non-actionable node" property.
 fn fits(verb: Verb, node: &Node) -> bool {
     match verb {
         Verb::Click => node.actions.iter().any(|a| a == "press") || is_editor(&node.role),
@@ -1064,7 +1033,6 @@ fn utterance() -> impl Strategy<Value = (Verb, String)> {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 256, failure_persistence: None, ..ProptestConfig::default() })]
 
-    /// Whatever the tree and the words, a resolved or ambiguous node is always one the verb can act on.
     #[test]
     fn never_returns_a_node_that_is_non_actionable_for_the_verb(nodes in random_nodes(), (verb, u) in utterance()) {
         let s = snap(&nodes);
@@ -1091,7 +1059,6 @@ proptest! {
         prop_assert_eq!(resolve_utterance(&u, &s), resolve_utterance(&u, &s));
     }
 
-    /// Adding a node whose label shares nothing with a unique exact match never changes the result.
     #[test]
     fn an_unrelated_added_node_never_changes_a_unique_exact_match(
         others in prop::collection::vec(
@@ -1123,7 +1090,6 @@ proptest! {
         prop_assert_eq!(resolve_utterance("click alpha beach", &snap(&nodes)), want);
     }
 
-    /// Fillers around a parsed command do not change its meaning.
     #[test]
     fn fillers_do_not_change_a_command(idx in 0usize..70, lead in prop::sample::select(vec!["please ", "um, ", "hey just ", ""]), trail in prop::sample::select(vec![" please", ".", "!", ""])) {
         let rows: Vec<(&str, Option<Intent>)> = table()
@@ -1144,10 +1110,7 @@ proptest! {
     }
 }
 
-// --- identifiers are exact ---------------------------------------------------
-//
-// A one-edit typo is forgiven in a word only when neither word contains a digit: an invoice,
-// order or version number that differs by one digit is a different thing, not a speech error.
+// An invoice, order or version number that differs by one digit is a different thing, not a speech error.
 
 #[test]
 fn a_one_digit_difference_is_never_a_typo() {
@@ -1244,8 +1207,6 @@ proptest! {
         prop_assert_eq!(say(&format!("click invoice {b}"), &s), local(&s, Action::Press, Some(1)));
     }
 }
-
-// --- spoken numbers and operators vs. digits and symbols -------------------------------------
 
 /// Calculator as the hardware test saw it (`hw_ax_calculator_labels`): title empty,
 /// desc "7" for digits and a word for operators.
@@ -1469,15 +1430,13 @@ fn normalisation_input() -> impl Strategy<Value = String> {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 256, failure_persistence: None, ..ProptestConfig::default() })]
 
-    /// Both sides of a comparison go through `normalize` once; a label that was normalized earlier
-    /// (or an utterance that is the canonical spelling) must come out unchanged.
+    /// A label that was normalized earlier must come out unchanged.
     #[test]
     fn normalisation_is_idempotent(s in normalisation_input()) {
         let once = normalize(&s);
         prop_assert_eq!(normalize(&once), once);
     }
 
-    /// Spoken and written forms of a digit agree.
     #[test]
     fn a_digit_and_its_word_normalise_alike(d in 0usize..=20) {
         const W: [&str; 21] = [
@@ -1488,8 +1447,6 @@ proptest! {
         prop_assert_eq!(normalize(&format!("Item {}", W[d].to_uppercase())), normalize(&format!("item {d}")));
     }
 }
-
-// --- "open X" prefers what is on screen; ordinals count exact matches ---------------------
 
 #[test]
 fn open_x_clicks_a_unique_exact_on_screen_label_instead_of_launching_an_app() {
@@ -1608,8 +1565,6 @@ fn ordinals_count_typo_matches_when_there_is_no_exact_one() {
     );
 }
 
-// --- performance -----------------------------------------------------------
-
 #[test]
 fn a_1500_node_snapshot_resolves_in_under_20_ms() {
     let words = [
@@ -1675,8 +1630,6 @@ fn a_1500_node_snapshot_resolves_in_under_20_ms() {
     );
 }
 
-// --- trivial commands that need no model ----------------------------------------
-
 fn key(k: &str, cmd: bool, shift: bool, ctrl: bool) -> Option<Intent> {
     Some(Intent::Key(KeyCombo {
         key: k.into(),
@@ -1734,7 +1687,6 @@ fn spoken_shortcuts_are_key_combos() {
         ("quit the app", cmd("q")),
         ("scroll to the top", key("home", false, false, false)),
         ("go to the bottom", key("end", false, false, false)),
-        // named keys
         ("press escape", key("escape", false, false, false)),
         ("hit enter", key("enter", false, false, false)),
         ("press the down arrow", key("down", false, false, false)),
@@ -1835,8 +1787,6 @@ fn screenshots_of_the_screen_or_the_window_need_no_model() {
     );
 }
 
-// --- the spoken name: "Atlas, open Calculator" --------------------
-
 #[test]
 fn a_leading_spoken_name_is_not_part_of_the_command() {
     for (said, want) in [
@@ -1896,20 +1846,13 @@ fn just_the_name_is_no_command() {
         "Atlas",
         "hey atlas.",
     ] {
-        // Never a planner turn, never an intent.
         assert_eq!(parse_utterance(said), None, "{said}");
         assert_eq!(say(said, &s), Resolution::NoMatch, "{said}");
     }
 }
 
-// ---- one-word follow-ups -----------------------------------------------------------------------
-// `parse_follow_up(text) -> Option<FollowUp>` is a pure grammar of its own (it is NOT an `Intent`, so
-// `parse_utterance` and `resolve` are unchanged): the whole utterance, after a spoken address, ASR
-// punctuation, case and the filler "please", is one of the words below. Anything longer is no
-// follow-up ("continue reading the article", "click next", "next page" go to the usual paths).
-// `Continue` = continue / carry on / go on / keep going; `Again` = again / repeat / retry / next / undo
-// (and "repeat that", "undo that", "try again"): the runtime hands those to the planner with the
-// session memory, because only the memory says what "again" means.
+// A follow-up is the whole utterance. "again" and its like go to the planner, because only the session memory says
+// what they mean.
 
 #[test]
 fn the_continue_words_are_a_follow_up() {
@@ -1980,9 +1923,7 @@ fn longer_or_different_sentences_are_no_follow_up() {
 
 #[test]
 fn a_follow_up_word_is_not_a_grammar_command_so_nothing_else_changed() {
-    // The follow-up grammar sits beside `parse_utterance`; it must not make "next" a click, nor change
-    // what the local grammar does with them. ("undo" is deliberately left out: it already is the local
-    // shortcut cmd+z, pinned above, and stays that way when there is no session memory to undo.)
+    // "undo" is left out: it already is the local shortcut cmd+z, and stays that without a session memory.
     for said in ["again", "repeat", "retry", "next", "continue", "carry on"] {
         assert_eq!(parse_utterance(said), None, "{said:?}");
     }
@@ -1992,15 +1933,7 @@ fn a_follow_up_word_is_not_a_grammar_command_so_nothing_else_changed() {
     );
 }
 
-// ---- numbered badges on an ambiguous target ---------------------------------------------------------
-// `parse_choice(text, n) -> Option<usize>`: the user's answer to "Which one? Say the number." for `n`
-// badges (1-based). The whole utterance is the answer: after punctuation, case and filler words, a
-// number word or digit, an ordinal ("the second", "second one please"), "number 2", or "first" / "last"
-// (the last badge). The speech model often hears "two" as "to" or "too", so those count for 2. Anything
-// longer or different is no choice (it is a new command), and a number past `n` is none either.
-// `action_for_pick(text, snap, pick) -> Option<ResolvedAction>`: what the original command does on the
-// node the user picked: Click -> Press, RightClick -> ShowMenu, Type-into -> TypeText; any other intent
-// (and a node that is not in the snapshot) is `None`.
+// The speech model often hears "two" as "to" or "too", so those count for 2.
 
 #[test]
 fn words_and_digits_name_a_badge() {
@@ -2123,7 +2056,6 @@ fn pick_action(a: Action, target: u32, s: &Snapshot) -> ResolvedAction {
 #[test]
 fn a_click_becomes_a_press_on_the_picked_node() {
     let s = two_menu_buttons();
-    // "click reply" is ambiguous (nothing to press yet); the user then picks the second badge.
     assert!(matches!(
         resolve_utterance("click reply", &s),
         Resolution::Ambiguous(_)
@@ -2196,11 +2128,8 @@ fn a_node_that_is_not_in_the_snapshot_is_never_picked() {
     }
 }
 
-// --- "open X and <more>" is the planner's ------------------------------------------------------------
-// "open textedit and write a haiku about monday mornings" must not be read as "open the app named
-// 'textedit and write a haiku about monday mornings'": nothing is found and the user gets an error
-// instead of the whole request. An app name that holds the word "and" with more words after it is a compound
-// request, like "and then": it goes to the planner. (Apps with "and" in their name are rare; accepted.)
+// "open textedit and write a haiku" is one request for the planner, not an app of that name. Apps with "and" in
+// their name are rare; accepted.
 
 #[test]
 fn open_x_and_more_goes_to_the_planner() {
@@ -2262,9 +2191,7 @@ fn and_in_a_click_target_or_in_typed_text_is_untouched() {
     );
 }
 
-// The compound rule must hold for a URL too. `parse_url` runs first in the open branch and must not
-// glue "youtube.com and play lofi" into the host "youtube.comandplaylofi": the whole request goes to
-// the planner instead of opening a nonsense URL.
+// "youtube.com and play lofi" must not be glued into the host "youtube.comandplaylofi".
 
 #[test]
 fn open_a_url_and_more_goes_to_the_planner() {
@@ -2442,8 +2369,6 @@ fn what_a_sentence_that_opens_an_app_first_asks_for_besides() {
         assert_eq!(parse_open_first(said), Some(want), "{said}");
     }
 }
-
-// --- names of places ---------------------------------------------------------
 
 use crate::atlas::capture::Word;
 
@@ -2650,7 +2575,6 @@ fn a_question_and_the_last_line_of_a_paragraph_are_no_labels() {
 }
 
 proptest! {
-    /// Whatever is on the screen: the answer is a label that says exactly the name, and the only one.
     #[test]
     fn a_label_found_is_the_only_one_that_says_the_name(
         labels in proptest::collection::vec("[a-c]{1,2}( [a-c]{1,2}){0,2}", 0..8),

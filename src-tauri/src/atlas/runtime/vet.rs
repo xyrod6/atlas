@@ -1,6 +1,4 @@
-//! Vetting a resolved action before it is done: bind it to the snapshot, classify its risk, and either
-//! perform it, refuse it, or park it and ask the user; then act on the user's answer, re-binding an
-//! approved action to a newer snapshot when the screen moved on.
+//! Vetting a resolved action before it is done: perform it, refuse it, or ask the user first.
 
 use super::ending::is_dialog;
 use super::gate::{is_macos_question, Weighed};
@@ -8,7 +6,7 @@ use super::*;
 use crate::atlas::resolver::{is_live, name_in_tree, same_words};
 use crate::atlas::said;
 
-/// What `type` goes over after this action of the planner; `anchor` is the element it was aimed at.
+/// What `type` goes over after this action of the planner.
 pub(super) fn selection_made_by(a: &ResolvedAction, anchor: Option<&Anchor>) -> Option<TypesOver> {
     let anchor = anchor.cloned();
     match &a.action {
@@ -76,7 +74,7 @@ pub(super) fn selection_made_by(a: &ResolvedAction, anchor: Option<&Anchor>) -> 
     }
 }
 
-/// Whether the action only opens a menu: as the last command of a turn it leaves the choice in it to be made.
+/// As the last command of a turn it leaves the choice in the menu to be made.
 pub(super) fn opens_a_menu(action: &Action, role: Option<&str>) -> bool {
     match action {
         Action::ShowMenu => true,
@@ -86,10 +84,8 @@ pub(super) fn opens_a_menu(action: &Action, role: Option<&str>) -> bool {
     }
 }
 
-/// Whether "verified" says that this action did what it was meant to, or only that something changed. Named
-/// controls, menu items and apps are what they say, and a whole value is read back. A point on the picture may be
-/// beside the control unless it has a name, a key says nothing about its effect, and text can land at the wrong
-/// place of a text that was there.
+/// Whether "verified" says the action did what it was meant to, not only that something changed: a point may
+/// be beside the control, a key says nothing of its effect, text can land at the wrong place.
 fn proves_itself(a: &ResolvedAction, snap: &Snapshot, brought: Option<&Anchor>) -> bool {
     let node = a.target.and_then(|t| snap.nodes.get(t.0 as usize));
     match &a.action {
@@ -113,10 +109,8 @@ fn proves_itself(a: &ResolvedAction, snap: &Snapshot, brought: Option<&Anchor>) 
     }
 }
 
-/// Whether it is known what a click on this point hits: the element that was read there says so, or the tree of now
-/// (`snap`, with the name from `add_name`). A name that was `brought` from the tree the planner saw, or from the
-/// picture, has to be in it still. In a box for text the place counts, and of a menu the choice is still to be made.
-/// In a dialog the button beside the one that was meant closes it too.
+/// Never in a text box (the place counts), on a menu (the choice is open), or in a dialog, where the button
+/// beside the meant one closes it too.
 fn is_known_point(snap: &Snapshot, x: f64, y: f64, brought: Option<&Anchor>) -> bool {
     let node = |id: NodeId| snap.nodes.get(id.0 as usize);
     let (Some(top), Some(p)) = (node_at(snap, x, y).and_then(node), name_in_tree(snap, x, y))
@@ -132,7 +126,6 @@ fn is_known_point(snap: &Snapshot, x: f64, y: f64, brought: Option<&Anchor>) -> 
     brought.is_none_or(is_there) && !p.is_box() && !menu && !in_dialog
 }
 
-/// What `text` typed into `target` becomes when it goes over what `over` says; `None`: it does not.
 fn typed_over(
     over: &TypesOver,
     text: &str,
@@ -192,14 +185,14 @@ const MAX_EDITOR_GROUP_H: f64 = 300.0;
 /// Text boxes named in the note about a refused `type`.
 const MAX_NAMED_BOXES: usize = 5;
 
-/// The boxes that take typed text; never a password field.
+/// Never a password field.
 fn text_boxes(snap: &Snapshot) -> impl Iterator<Item = &Node> {
     snap.nodes
         .iter()
         .filter(|n| is_text_role(&n.role) && n.subrole.as_deref() != Some("AXSecureTextField"))
 }
 
-/// The field that `a` only fills: a text with no line break, which could send what is there, for one element.
+/// Only a text without control characters: a line break could send what is there.
 pub(super) fn fills(a: &ResolvedAction) -> Option<NodeId> {
     let (Action::TypeText(t) | Action::ReplaceText(t) | Action::SetValue(t)) = &a.action else {
         return None;
@@ -207,9 +200,8 @@ pub(super) fn fills(a: &ResolvedAction) -> Option<NodeId> {
     a.target.filter(|_| !t.chars().any(char::is_control))
 }
 
-/// The text box a `type` was meant for when what it would go to is none: the nearest one to the planner's
-/// last click (or to the element it named). A box can be 20 points high, and a click beside it gives the focus
-/// to the page. `None`: the target stays.
+/// A box can be 20 points high, and a click beside it gives the focus to the page: then the nearest text box
+/// is meant. `None`: the target stays.
 fn missed_text_box(
     a: &ResolvedAction,
     snap: &Snapshot,
@@ -251,7 +243,7 @@ fn missed_text_box(
 /// Longest ending of a file name ("pages", "sqlite3").
 const MAX_ENDING: usize = 10;
 
-/// The ending of a file name ("txt"). Not everything after a dot is one: "St. Moritz", "2026.12.22".
+/// Not everything after a dot is an ending: "St. Moritz", "2026.12.22".
 fn name_ending(name: &str) -> Option<&str> {
     let (stem, end) = name.rsplit_once('.')?;
     let ok = !stem.is_empty()
@@ -262,7 +254,6 @@ fn name_ending(name: &str) -> Option<&str> {
 }
 
 impl Runtime {
-    /// Bind, classify and act on a resolved action.
     pub(super) fn vet(
         &mut self,
         a: ResolvedAction,
@@ -274,8 +265,7 @@ impl Runtime {
     ) {
         let mut a = a;
         let brought = self.brought.take();
-        // A question of macOS about a permission or a password is no step of a task: the task ends, and the person
-        // is told that it is theirs.
+        // A macOS permission or password question is the person's: the task ends.
         if is_macos_question(&a, snap) {
             self.end_planner(fx);
             return self.refuse(fx, "blocked_macos_question");
@@ -293,8 +283,7 @@ impl Runtime {
             Ok(a) => a,
             Err(reason) => return self.refuse(fx, reason),
         };
-        // `type` never types over a selection the planner did not make; over its own, or in the rename box it
-        // opened, it is meant to.
+        // `type` goes over only a selection the planner itself made, never the user's.
         if let (true, Some(over), Action::TypeText(text)) =
             (self.planner_active, &self.planner_types_over, &a.action)
         {
@@ -323,7 +312,7 @@ impl Runtime {
                 }
             }
         }
-        // It makes a file and takes the clipboard, so it is there only for who asked for it.
+        // A screenshot makes a file and takes the clipboard: only when asked for.
         let shot = matches!(
             (&a.action, &source),
             (Action::Screenshot { .. }, Source::Do(_))
@@ -333,8 +322,7 @@ impl Runtime {
             return self.refuse_with_hint(fx, "not_asked_for", hint);
         }
         self.look(&a, snap);
-        // A key the user says aloud is judged like any other: the only keys that ask (send, log out, Trash, one that
-        // presses a risky control) must ask when spoken too.
+        // A spoken key is judged like any other: send, log out and Trash must ask then too.
         let Weighed { risk, question } = self.weigh(&a, &source, self.words_for(&source), snap);
         match risk {
             Risk::Block(BlockReason::Path) => {
@@ -344,8 +332,6 @@ impl Runtime {
             Risk::Block(r) => self.refuse(fx, block_code(r)),
             Risk::Confirm(why) => self.ask(a, source, (why, question), snap, now, fx),
             Risk::Safe => {
-                // A pointer action has no target node; its anchor is the element under the point, so
-                // the executor can outline it and name it in the step line.
                 let anchor = match &a.action {
                     _ if a.target.is_some() => a.target.map(|t| anchor_of(snap, t)),
                     Action::ClickAt { x, y, .. } => {
@@ -363,7 +349,6 @@ impl Runtime {
         }
     }
 
-    /// The verdict by what the element is called that an action is on, and by the key.
     pub(super) fn risk_by_name(&self, a: &ResolvedAction, snap: &Snapshot) -> Risk {
         let view = AppPolicyView {
             policy: &self.policy,
@@ -372,7 +357,6 @@ impl Runtime {
         // A key goes to whatever has the live focus, whatever target it names.
         let facts_node = match &a.action {
             Action::Key(_) => snap.focus,
-            // A pointer action is judged by the element its point lies in (none: no facts, so it is `Safe`).
             Action::ClickAt { x, y, .. } => node_at(snap, *x, *y),
             Action::DragAt { from, .. } => node_at(snap, from.0, from.1),
             _ => a.target,
@@ -384,17 +368,14 @@ impl Runtime {
         }
         // ... and a drop on a trash deletes, although a click on it only opens it.
         if let (Action::DragAt { to, .. }, Risk::Safe) = (&a.action, &risk) {
-            // Finder shows the Trash in a window like any other, and only the window in front is known: a drop
-            // on a point in nothing known may be on it. In other apps such a point does not ask: only
-            // consequential actions are confirmed.
+            // Only the front window is known, so in Finder a drop on an unknown point may be on the Trash.
             if a.bundle_id == "com.apple.finder" && node_at(snap, to.0, to.1).is_none() {
                 risk = Risk::Confirm(RiskReason::UnknownTarget);
             } else if trash_at(snap, *to).is_some() {
                 risk = Risk::Confirm(RiskReason::Lexicon("trash".to_string()));
             }
         }
-        // A click or drag that names an element (`click @3 cmd`): what lies at its middle may be an
-        // unlabelled icon, so the element itself is judged too, and the stricter decides.
+        // What lies at a named element's middle may be an unlabelled icon: the element is judged too.
         if matches!(a.action, Action::ClickAt { .. } | Action::DragAt { .. }) && a.target.is_some()
         {
             let named = classify(a, facts_of(snap, a.target).as_ref(), &view);
@@ -402,8 +383,7 @@ impl Runtime {
                 risk = named;
             }
         }
-        // A press on an element with no `press` action becomes a click at its frame centre: what is
-        // clicked is the element there, so the stricter of the target and that element decides.
+        // A press without a `press` action becomes a click at the centre: what is there is judged too.
         if let Some((x, y)) = press_click_point(snap, a) {
             let under = classify(a, facts_of(snap, node_at(snap, x, y)).as_ref(), &view);
             if risk_rank(&under) > risk_rank(&risk) {
@@ -413,7 +393,6 @@ impl Runtime {
         risk
     }
 
-    /// Park the action and ask the human, with the question when it is not simply what the action does.
     fn ask(
         &mut self,
         a: ResolvedAction,
@@ -423,11 +402,10 @@ impl Runtime {
         now: u64,
         fx: &mut Vec<Effect>,
     ) {
-        // A question for the human ends the planner's task: the rest of its plan does not run behind an
-        // open sheet, and an approval performs this one action. Once that was delivered a new
-        // planner turn looks at the screen and goes on with the request; it asks again for the next risky one.
+        // A question ends the planner's task: its plan must not run behind an open sheet, and an approval
+        // performs this one action only.
         let summary = question.unwrap_or_else(|| describe(&a, snap));
-        // Whose task this is, before the planner's ends: its words, or the user's own for a local command.
+        // Read before the planner's task ends.
         let user = if self.planner_active {
             self.task_user.clone()
         } else {
@@ -466,13 +444,11 @@ impl Runtime {
             mem_slot,
             carry,
         };
-        // The speech bubble puts the question at the element it is about.
         let rect = pending.anchor.as_ref().and_then(|a| a.frame);
         match self.book.park(pending, now) {
             Err(_) => self.refuse(fx, "too_many_pending"),
             Ok(parked) => {
-                // The code only, never the label (`detail`): a "Delete?" that was asked, answered or
-                // timed out must leave a trace in the log.
+                // Privacy: the code only, never the label (`detail`).
                 crate::atlas::logfile::line(&format!("[atlas] confirm asked reason={code}"));
                 fx.push(Effect::AskConfirm(ConfirmRequest {
                     rect,
@@ -495,7 +471,6 @@ impl Runtime {
         now: u64,
         fx: &mut Vec<Effect>,
     ) {
-        // Unknown, expired, voided or already answered: nothing at all.
         let Some(p) = self.book.take(req, now) else {
             return;
         };
@@ -519,7 +494,6 @@ impl Runtime {
         }
         // One message for a request, also when it was asked about.
         self.gate.sent |= p.detail.as_deref() == Some("send");
-        // Whose words the approved action is remembered under, once it is delivered, refused or stale.
         self.local_user = p.user.clone();
         self.local_slot = p.mem_slot;
         self.local_carry = p.carry.clone();
@@ -529,8 +503,7 @@ impl Runtime {
         }));
         let epoch = self.known_epoch;
         let still_fresh = match (&self.latest, &self.frontmost) {
-            // The snapshot it was asked on: no other turn can have acted since (a new turn voids the ask).
-            // A read name is not in it, and nothing tells that a canvas scrolled.
+            // A read name is not in the snapshot, and nothing tells that a canvas scrolled.
             (Some(l), Some(f)) => {
                 read_name(&p).is_none()
                     && l.id == p.snap_id
@@ -540,7 +513,6 @@ impl Runtime {
             _ => false,
         };
         if self.paused_now() {
-            // The approval waits; the resume re-snapshots.
             self.turn = Some(Turn {
                 work: Work::Approved(Box::new(p)),
                 epoch,
@@ -551,8 +523,7 @@ impl Runtime {
             self.what = Some(p.summary.clone());
             self.perform(p.action, p.anchor, p.snap_id, epoch, now, fx);
         } else {
-            // An approved action belongs to the app it was asked in: that app is snapshotted, whatever
-            // the probe or the tracker say is in front now.
+            // The app it was asked in is snapshotted, whatever is in front now.
             let app = self.approved_app(&p);
             self.turn = Some(Turn {
                 work: Work::Approved(Box::new(p)),
@@ -579,8 +550,7 @@ impl Runtime {
                 Resolution::Local(a) => Some(a),
                 _ => None,
             },
-            // The node id belongs to the snapshot it was asked on: follow the anchor. Typing was settled before it was
-            // asked about: into which box, and over what.
+            // The node id belongs to the old snapshot: follow the anchor. Typing was settled before the question.
             Source::Do(a) => {
                 let typed = matches!(
                     p.action.action,
@@ -597,8 +567,7 @@ impl Runtime {
             Ok(a) => a,
             Err(reason) => return self.refuse(fx, reason),
         };
-        // The same element, not merely one that looks the same: identical labels are told apart by
-        // their place.
+        // The same element, not one that looks the same: identical labels are told apart by place.
         let same_target = match (a.target, &p.anchor) {
             (Some(n), Some(asked)) => anchor_matches(asked, &anchor_of(snap, n)),
             (None, None) => true,
@@ -606,8 +575,8 @@ impl Runtime {
         };
         // What a bare point (a pixel click, the end of a drag) was on must still be there.
         let now_at = point_anchors(&a, snap);
-        // A row can be known only by the text in it, which its anchor does not hold, and a key presses what has the
-        // focus or is the default button now: the words of the question must still be true.
+        // A row's anchor does not hold its text, and a key presses whatever has the focus now: the words of
+        // the question must still be true.
         let tells_more = matches!(
             a.action,
             Action::ClickAt { .. }
@@ -647,7 +616,6 @@ impl Runtime {
         self.perform(a, anchor, snap.id, epoch, now, fx);
     }
 
-    /// What was approved is not on the screen any more: nothing is done, and a planner task looks for another way.
     fn approved_is_gone(&mut self, p: Pending, now: u64, fx: &mut Vec<Effect>) {
         const GONE: &str = "stale_target";
         let goes_on = p.carry.and_then(|t| another_way(*t, &p.summary, GONE));

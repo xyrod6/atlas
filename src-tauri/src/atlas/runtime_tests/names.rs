@@ -21,7 +21,6 @@ fn seen(role: &str, name: &str) -> Anchor {
     .anchor()
 }
 
-/// The same, by the element that was read at the point.
 fn live(role: &str, name: &str) -> Option<Anchor> {
     brought(role, name, By::Element)
 }
@@ -55,7 +54,6 @@ fn canvas() -> Sim {
     s
 }
 
-/// A click at (x, y) that brings `anchor` along, through the snapshot and the vetting.
 fn click(s: &mut Sim, (x, y): (f64, f64), anchor: Option<Anchor>) -> Vec<Effect> {
     let view = s.desk.snapshot(s.now);
     s.step(Input::Action {
@@ -179,8 +177,7 @@ fn an_icon_in_a_risky_button_is_that_button() {
     assert_eq!(asks(&fx)[0].summary, "Click \"Send\"");
 }
 
-/// Asks about a read Send at (700, 500), approves it `after` ms later and answers the new look at the point with
-/// `there`; `change` is what happened to the tree meanwhile.
+/// `there`: what the new look at the point finds. `change`: what happened to the tree meanwhile.
 fn approved(after: u64, there: bool, change: impl FnOnce(&mut Sim)) -> Vec<Effect> {
     approved_in(canvas(), after, there, change)
 }
@@ -307,7 +304,6 @@ fn an_approval_of_what_the_tree_names_reads_nothing_again() {
 
 #[test]
 fn beside_the_text_of_a_row_the_rule_is_that_of_the_text() {
-    // The same sentences as `in_a_list_row_only_a_text_shaped_like_a_command_asks`.
     for (words, want) in [
         ("Delete", 1),
         ("Delete all messages in this chat", 1),
@@ -361,10 +357,7 @@ fn while_a_password_field_is_in_use_a_read_name_asks_but_is_not_shown() {
     assert!(!all.contains("4711"), "{all}");
 }
 
-// ---- a point with a name proves its click like a control (`vet::proves_itself`)
-
-/// The planner makes `act` on `s`, bringing `anchor` along, and says done: whether the readings take that, as they
-/// do where the click proves itself.
+/// Whether a `done` after `act` is taken, as it is where the click proves itself.
 fn taken(mut s: Sim, act: ResolvedAction, anchor: Option<Anchor>) -> bool {
     let pe = planner_task(&mut s);
     named_line(&mut s, act, anchor, pe);
@@ -479,7 +472,6 @@ fn a_click_on_a_point_that_the_tree_names_proves_itself() {
     assert!(taken(s, click_at((180.0, 115.0), 1), None));
     // The window alone is no name.
     assert!(!taken(canvas(), click_at((700.0, 500.0), 1), None));
-    // What the planner saw there is there, or something else is.
     for (name, want) in [("Reply", true), ("Export", false)] {
         let saw = brought("AXButton", name, By::Tree);
         assert_eq!(taken(canvas(), click_at(on_reply, 1), saw), want, "{name}");
@@ -545,7 +537,6 @@ fn a_risky_name_asks_first_also_where_it_proves_the_click() {
     assert!(!has_perform(&fx), "{fx:?}");
 }
 
-/// After a key that proves nothing the screen decides, and a named click at the end is judged by what is around it.
 #[test]
 fn a_named_click_at_the_end_is_judged_by_what_it_changed() {
     let after = |at: (f64, f64), anchor: Option<Anchor>, change: Change| {

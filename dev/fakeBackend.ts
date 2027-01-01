@@ -1,5 +1,4 @@
-// A made-up Atlas backend, for the tests and for `pnpm dev:mock`. It knows the same commands and sends the same events;
-// nothing in it is real, and nothing of it is in the app. All names and texts are invented.
+// A made-up Atlas backend, for the tests and for `pnpm dev:mock`; not in the app. All names and texts are invented.
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import type { AtlasPermissions, AtlasPlannerSetting, AtlasPolicy, AtlasSettings, AtlasStatus } from "../src/lib/atlasIpc";
@@ -24,19 +23,16 @@ export interface Fake {
   policy: AtlasPolicy;
   apps: InstalledApp[];
   credits: Credit[];
-  /** A command that is refused, with its sentence. */
   refuse: Record<string, string>;
 }
 
 const GB = 1e9;
 export const MODEL_BYTES = 2_209_000_000;
 export const VOICE_BYTES = 670_576_784;
-/** The newest Codex that Atlas was checked with. */
 const CODEX_CHECKED = "0.180.0";
 const gone = { step: null, done_bytes: 0, free_bytes: 182 * GB, error: null };
 const SERVICE = { openai: "https://api.openai.com/v1", anthropic: "https://api.anthropic.com/v1", openrouter: "https://openrouter.ai/api/v1" };
 
-/** A Mac on which Atlas was just opened for the first time. */
 export const fresh = (): Fake => ({
   info: { version: "0.1.0", data_dir: "/Users/dev/Library/Application Support/io.github.xyrod6.atlas", macos: "15.5", apple_silicon: true, memory_gb: 16, onboarding_done: false },
   status: { availability: "stopped", state: "idle", voice: "absent", reason: null },
@@ -48,7 +44,7 @@ export const fresh = (): Fake => ({
   claude: { installed: false, path: null, version: null, signed_in: null, supported: null, checked_version: null },
   codex: { installed: false, path: null, version: null, signed_in: null, supported: null, checked_version: CODEX_CHECKED },
   test: { ok: true, ms: 1240, error: null },
-  model: { state: "absent", ...gone, total_bytes: MODEL_BYTES, need_bytes: 3_300_000_000, version: null },
+  model: { state: "absent", ...gone, total_bytes: MODEL_BYTES, need_bytes: 3_300_000_000, version: null, other_model: null },
   voice: { state: "absent", ...gone, total_bytes: VOICE_BYTES, need_bytes: 1_170_000_000, microphone: "undetermined", mode: "hold", shortcut: "ctrl+option+space", listening: false },
   policy: { allow: [], deny: [] },
   apps: [
@@ -63,7 +59,6 @@ export const fresh = (): Fake => ({
   refuse: {},
 });
 
-/** A Mac on which everything is set up. */
 export const settled = (): Fake => {
   const f = fresh();
   f.info.onboarding_done = true;
@@ -79,16 +74,14 @@ export const settled = (): Fake => {
 
 export interface Backend {
   state: Fake;
-  /** Every command in the order it came, with its arguments. */
   calls: { cmd: string; args: Record<string, unknown> }[];
   called: (cmd: string) => Record<string, unknown>[];
   emit: (event: string, payload: unknown) => Promise<void>;
-  /** The state of a download, also as its event. */
   setModel: (patch: Partial<ModelStatus>) => Promise<void>;
   setVoice: (patch: Partial<VoiceStatus>) => Promise<void>;
 }
 
-/** Puts the backend behind Tauri's interface. Downloads only begin; `setModel` and `setVoice` move them on. */
+/** Downloads only begin; `setModel` and `setVoice` move them on. */
 export function startFake(state: Fake): Backend {
   const b: Backend = {
     state,

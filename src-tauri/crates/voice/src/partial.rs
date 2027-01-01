@@ -1,22 +1,13 @@
-//! Which of the words heard so far can be relied on.
-//!
-//! The model hears the growing utterance again and again, and each time may read its last word otherwise: of
-//! "calculator" it first hears "cap", then "calcul". So:
-//! - the last word is left out until a second look hears it too, or it is quiet after it;
-//! - a word is committed when two looks in a row agree on it and on every word before it, and it is not the last of
-//!   either. What is committed is never taken back: when a later look disagrees, its words go on where the committed
-//!   ones end, and the final text, which is made of one look at everything, sets it right.
-//!
-//! Case and punctuation do not count: "seven." becomes "seven, then" as the sentence goes on.
+//! Which words heard so far can be relied on: each look may read the last word otherwise ("cap", then "calculator"). A
+//! word is committed when two looks in a row agree on it and all before it and it is not the last of either; that is
+//! never taken back. Case and punctuation do not count.
 
 use std::ops::Range;
 
 #[derive(Debug, Default)]
 pub struct Partials {
     committed: String,
-    /// The committed words of this part, for comparing.
     agreed: Vec<String>,
-    /// What the last look heard.
     last: Vec<String>,
 }
 
@@ -70,8 +61,7 @@ fn same_words(agreed: &[String], heard: &[Word]) -> usize {
 }
 
 impl Partials {
-    /// Takes in what a look at the whole part heard; `quiet` when nothing has been said since its last word. Gives
-    /// `committed` and `tentative`.
+    /// `quiet`: nothing has been said since its last word. Gives `committed` and `tentative`.
     pub fn hear(&mut self, text: &str, quiet: bool) -> (String, String) {
         let heard = words(text);
         let shown = match heard.last() {
@@ -146,7 +136,6 @@ const GOES_ON: [&str; 44] = [
     "erm", "hmm", "ah", "like",
 ];
 
-/// Whether a sentence may be over after these words.
 pub fn may_end(text: &str) -> bool {
     let text = text.trim_end_matches(|c: char| c.is_whitespace() || ".!?…".contains(c));
     !text.ends_with(',')

@@ -1,24 +1,14 @@
-//! What the crate tells its user.
-
-/// Why an utterance ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EndReason {
-    /// Its `Final` was sent.
     Final,
-    /// It was thrown away.
     Cancel,
-    /// Nothing was said.
     Empty,
     /// It could not be understood; an `Error` was sent.
     Error,
 }
 
-/// One utterance is a `session`: its events carry the same number, a later utterance a higher one, also after Atlas'
-/// listening was switched off and on. `seq` counts the events of a session from 0, without a gap. Every session begins
-/// with `SpeechStart` and ends with exactly one `End`, and nothing of it comes after that. `ts_ms` is the time since
-/// 1970.
-///
-/// A new utterance may begin before the `Final` of the one before it has come.
+/// A later `session` has a higher number; `seq` counts its events from 0 without a gap, from `SpeechStart` to exactly
+/// one `End`. A new one may begin before the `Final` of the one before it has come. `ts_ms` is the time since 1970.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     SpeechStart {

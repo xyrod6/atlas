@@ -1,51 +1,5 @@
-//! CGEventTap thread feeding the takeover decision.
-//!
-//! Mode is `TAP_MODE` (active but pass-through, Accessibility only; the callback returns the
-//! event it was given, except NULL for the key of a confirmation answer). The raw event fields
-//! (and, for a key, its flags and character) go through `TapBrain::on_key_event`, which runs
-//! `TapCore` and the `Takeover` state machine INSIDE the callback with the event's own timestamp, and
-//! publishes the result to a shared `TakeoverCell`. `Reenable` calls
-//! `CGEventTapEnable(tap, true)` and then `TapBrain::reenabled`.
-//!
-//! # Events posted with `CGEventPostToPid` are invisible to this tap
-//! Measured on hardware: a session tap sees real input and anything posted with
-//! `CGEventPost(kCGHIDEventTap / kCGSessionEventTap)`, but NOT `CGEventPostToPid`, which is what the
-//! actuator uses. The agent's own events therefore never reach the callback; the tag filter in
-//! `tap.rs` is a second line only. The hardware tests simulate "the user" with a HID-level post while
-//! the scratch document is frontmost. Such a post made by the tap's own process carries that process's
-//! pid as its source pid, so the hardware tests start the tap with `own_pid` 0 (rule 2 of `tap.rs`
-//! would drop it); real hardware events have source pid 0.
-//!
-//! # Starting
-//! `MacInputTap::start_takeover(own_pid)` is what the runtime uses: it returns the tap, the
-//! `Arc<TakeoverCell>` (authoritative pause/kill/blind state) and a `Receiver<Signal>` carrying only
-//! the rare `Pause`/`Resume`/`Kill` transitions (a full queue drops a signal, never state: the cell
-//! holds it). The runtime never sees raw input.
-//!
-//! `MacInputTap::start(own_pid)` is the raw variant: every forwarded `UserInput` goes on a bounded
-//! queue with no takeover decision. It exists only for the hardware tests (`hw_tests.rs`), which
-//! observe what the tap sees; production code must not use it.
-//!
-//! # Clock
-//! `CGEvent` timestamps are `mach_absolute_time` ticks on Apple Silicon (the header says ns; the two
-//! are the same only on Intel). Both are converted to ms of "nanoseconds since boot" with the mach
-//! timebase; which of the two readings the OS uses is decided from the first event (the one that
-//! lands closer to `mach_absolute_time()` now), so a wrong assumption cannot skew the Esc pair or the
-//! idle resume. `tick()` runs on the same clock (`now_ms()` below).
-//!
-//! # The slice loop
-//! Every `SLICE_SECS` the run-loop thread (QoS `USER_INTERACTIVE`, so the callback is never queued
-//! behind background work) calls `TapBrain::tick` (idle resume), retries a failed re-enable, publishes
-//! `blind_state(os_disabled, IsSecureEventInputEnabled())` to the cell and prints the
-//! `[atlas-tap]` lines of `TapLogger`.
-//!
-//! The callback is on the system's input path, so it stays O(1) and never allocates per event. It
-//! makes no OS query for the confirm key answer: which app is in front comes from the cell, published
-//! by `MacFrontmost` from the NSWorkspace activation notifications. The only lock it can take is
-//! the uncontended one of the cell's answer slot, when a Return / Esc actually answers a
-//! confirmation. It runs on this module's own run-loop thread only; the thread-confined cells below
-//! rely on that. `RefCell::try_borrow_mut` is used so a re-entrant call skips an event instead of panicking
-//! (the build aborts on panic, so a `catch_unwind` could not save it).
+//! CGEventTap thread feeding the takeover decision. The callback is on the system's input path: O(1), no allocation,
+//! no OS query. Events posted with `CGEventPostToPid` (what the actuator uses) never reach this tap: measured.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -70,41 +24,33 @@ use crate::atlas::tap::{
     TapCore, TapLogger, TapMode, TapStatus, Verdict, TAP_EVENT_MASK, TAP_MODE,
 };
 
-// CGEventType values of the key events (CGEventTypes.h); the same numbers as in `tap.rs`.
+// CGEventType values (CGEventTypes.h).
 const KEY_DOWN: u32 = 10;
 const KEY_UP: u32 = 11;
 
-/// Inputs queued for the raw consumer (hardware tests). A human cannot produce this many between two
-/// reads; a stalled consumer loses the newest input instead of stalling the system's event delivery.
+/// Bounded: a stalled consumer loses input instead of stalling the system's event delivery.
 const QUEUE_CAPACITY: usize = 1024;
-/// Takeover transitions queued for the runtime: a handful per user action, so this is generous.
 const SIGNAL_CAPACITY: usize = 64;
-/// The run loop wakes at least this often to notice `stop`, tick the brain, retry a failed re-enable
-/// and publish the blind state.
 const SLICE_SECS: f64 = 0.25;
 
 #[link(name = "Carbon", kind = "framework")]
 extern "C" {
-    /// HIToolbox, public API: true while some process has Secure Event Input on (a password field is
-    /// focused, `EnableSecureEventInput`), in which case the tap receives no key events at all.
+    /// While Secure Event Input is on (a password field), the tap receives no key events at all.
     fn IsSecureEventInputEnabled() -> u8;
 }
 
-/// Live read of Secure Event Input (the executor's `MacAct` gate calls it on every
-/// check, next to `cell.may_act()`, instead of trusting the slice loop's last published value).
+/// A live read: the act gate does not trust the slice loop's last published value.
 pub fn secure_input_enabled() -> bool {
     // SAFETY: plain C call without arguments.
     unsafe { IsSecureEventInputEnabled() != 0 }
 }
 
-/// When Atlas neither reads nor touches anything, whatever it was told before: while a password is typed, and while the
-/// screen is locked.
+/// A password being typed or the screen locked: Atlas then neither reads nor touches anything.
 pub fn hands_off() -> bool {
     secure_input_enabled() || nobody_is_here()
 }
 
-/// `mach_timebase_info_data_t`. (`libc` marks its binding deprecated in favour of `mach2`, which is
-/// not a dependency here; both calls are stable libSystem API.)
+/// Own binding: `libc` deprecates its one in favour of `mach2`, which is not a dependency.
 #[repr(C)]
 struct MachTimebase {
     numer: u32,
@@ -116,7 +62,7 @@ extern "C" {
     fn mach_timebase_info(info: *mut MachTimebase) -> i32;
 }
 
-/// `mach_timebase_info` as (numer, denom): `ticks * numer / denom` = ns.
+/// (numer, denom): `ticks * numer / denom` = ns.
 fn timebase() -> (u64, u64) {
     let mut tb = MachTimebase { numer: 0, denom: 0 };
     // SAFETY: `tb` is a valid out-pointer for the call.
@@ -134,12 +80,12 @@ fn now_ns(tb: (u64, u64)) -> u64 {
     (u128::from(ticks) * u128::from(tb.0) / u128::from(tb.1)) as u64
 }
 
-/// ms since boot on the clock `tick()` and the event timestamps share.
+/// ms since boot, the clock of the event timestamps.
 fn now_ms(tb: (u64, u64)) -> u64 {
     now_ns(tb) / 1_000_000
 }
 
-/// How an event timestamp becomes ns: as `mach_absolute_time` ticks (timebase) or already as ns.
+/// `CGEvent` timestamps are mach ticks on Apple Silicon although the header says ns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TsUnit {
     Ticks,
@@ -158,14 +104,11 @@ fn pick_unit(ts: u64, now_ns: u64, tb: (u64, u64)) -> TsUnit {
 
 #[derive(Debug)]
 pub enum TapErr {
-    /// `AXIsProcessTrusted()` is false.
     NotTrusted,
-    /// `CGEventTapCreate` returned NULL.
     CreateFailed,
     Thread(String),
 }
 
-/// A run loop handle that other threads use only for `CFRunLoopStop`.
 struct StopHandle(CFRetained<CFRunLoop>);
 
 // SAFETY: `CFRunLoopStop`, the only call made through this handle off the owning thread, is
@@ -187,11 +130,9 @@ pub struct MacInputTap {
     thread: Option<JoinHandle<()>>,
 }
 
-/// What the callback feeds events into.
 enum Sink {
-    /// Production: the takeover decision is made here, state goes to the cell.
     Brain(TapBrain),
-    /// Hardware tests: raw forwarded inputs, no decision.
+    /// Hardware tests only.
     Raw {
         core: TapCore,
         tx: SyncSender<UserInput>,
@@ -240,22 +181,21 @@ impl Sink {
     }
 }
 
-/// Everything the callback touches. Owned by the tap thread; the callback gets a raw pointer.
+/// Owned by the tap thread; the callback gets a raw pointer.
 struct TapCtx {
     sink: RefCell<Sink>,
-    /// Set right after `CGEventTapCreate`, before the run loop can deliver anything.
+    /// Set before the run loop can deliver anything.
     port: Cell<*const CFMachPort>,
     blind: Arc<AtomicBool>,
     timebase: (u64, u64),
-    /// Decided on the first real event, see "Clock" in the module doc.
+    /// Decided from the first real event, so a wrong assumption cannot skew the Esc pair.
     unit: Cell<Option<TsUnit>>,
-    /// The chosen unit was written to the log (once, from `slice`: never from the event callback).
+    /// Logged from `slice`, never from the event callback.
     unit_logged: Cell<bool>,
 }
 
 impl TapCtx {
-    /// `event` is `None` for the disable notices, which carry no usable event. `Swallow`: the callback
-    /// returns NULL, so the event reaches no app (only the key of a confirmation answer, see `tap.rs`).
+    /// `event` is `None` for the disable notices.
     fn on_event(&self, kind: u32, event: Option<&CGEvent>) -> Verdict {
         let raw = event.map_or_else(|| RawTapEvent::new(kind), |ev| read_raw(kind, ev));
         let details = match event {
@@ -263,7 +203,7 @@ impl TapCtx {
             _ => KeyDetails::default(),
         };
         let ts_ms = event.map_or_else(|| now_ms(self.timebase), |ev| self.event_ms(ev));
-        // A re-entrant call (the borrow is held) skips the event: never panic into the event path.
+        // A re-entrant call skips the event: the build aborts on panic.
         let verdict = match self.sink.try_borrow_mut() {
             Ok(mut sink) => sink.on_event(&raw, details, ts_ms),
             Err(_) => Verdict::PassThrough,
@@ -275,7 +215,7 @@ impl TapCtx {
         verdict
     }
 
-    /// The event's own time in ms. A zero timestamp (not stamped) falls back to now.
+    /// A zero timestamp falls back to now.
     fn event_ms(&self, ev: &CGEvent) -> u64 {
         let ts = CGEvent::timestamp(Some(ev));
         if ts == 0 {
@@ -298,7 +238,7 @@ impl TapCtx {
         ns / 1_000_000
     }
 
-    /// Turns the tap back on after an OS disable; only a confirmed enable ends the blind state.
+    /// Only a confirmed enable ends the blind state.
     fn reenable(&self) {
         let port = self.port.get();
         if port.is_null() {
@@ -335,8 +275,7 @@ fn read_raw(kind: u32, ev: &CGEvent) -> RawTapEvent {
     }
 }
 
-/// The modifier flags of a key event, for the confirm key answer. The character the key types is not
-/// read: only Return, keypad Enter and Esc answer, and they go by keycode.
+/// The typed character is not read: the answer keys go by keycode.
 fn read_key_details(ev: &CGEvent) -> KeyDetails {
     KeyDetails {
         flags: CGEvent::flags(Some(ev)).0,
@@ -364,8 +303,7 @@ unsafe extern "C-unwind" fn tap_callback(
     } else {
         ctx.on_event(ty.0, Some(unsafe { event.as_ref() }))
     };
-    // The tap observes and never edits input; the one thing it swallows is the key that answers a
-    // confirmation: returning NULL drops the event.
+    // Input is never edited; only the key that answers a confirmation is swallowed (NULL).
     match verdict {
         Verdict::PassThrough => event.as_ptr(),
         Verdict::Swallow => std::ptr::null_mut(),
@@ -380,8 +318,7 @@ fn tap_options() -> CGEventTapOptions {
 }
 
 impl MacInputTap {
-    /// Production start: the takeover decision runs in the callback; see "Starting" in the module doc.
-    /// The cell is authoritative for pause/kill/keyboard-blind, the receiver carries transitions only.
+    /// The cell is authoritative; the receiver carries transitions only, so a full queue loses no state.
     pub fn start_takeover(
         own_pid: i32,
     ) -> Result<(MacInputTap, Arc<TakeoverCell>, Receiver<Signal>), TapErr> {
@@ -392,7 +329,7 @@ impl MacInputTap {
         Ok((tap, cell, rx))
     }
 
-    /// Raw start for the hardware tests: every forwarded `UserInput` on a bounded queue.
+    /// Raw input for the hardware tests only.
     pub fn start(own_pid: i32) -> Result<(MacInputTap, Receiver<UserInput>), TapErr> {
         let (tx, rx) = sync_channel(QUEUE_CAPACITY);
         let tap = Self::start_with(
@@ -445,7 +382,6 @@ impl MacInputTap {
         self.blind.load(Ordering::Acquire)
     }
 
-    /// Stops the thread and joins it.
     pub fn stop(self) {
         drop(self);
     }
@@ -533,18 +469,16 @@ fn run_tap(
     drop(ctx);
 }
 
-/// One pass of the slice loop: idle resume, re-enable retry, blind publication, log lines.
 fn slice(ctx: &TapCtx, cell: Option<&TakeoverCell>, logger: &mut TapLogger) {
     let (os_disabled, dropped) = match ctx.sink.try_borrow_mut() {
         Ok(mut sink) => {
             sink.tick(now_ms(ctx.timebase));
             (sink.is_blind(), sink.signals_dropped())
         }
-        // Cannot happen off the callback, which runs on this very thread between slices.
+        // Cannot happen: the callback runs on this thread, between slices.
         Err(_) => return,
     };
-    // The OS stops delivering to a disabled tap, so a re-enable that failed inside the callback can
-    // only be retried from here.
+    // A disabled tap gets no events, so a re-enable that failed in the callback can only be retried here.
     let os_disabled = if os_disabled {
         ctx.reenable();
         ctx.sink.try_borrow().map_or(os_disabled, |s| s.is_blind())
@@ -564,7 +498,7 @@ fn slice(ctx: &TapCtx, cell: Option<&TakeoverCell>, logger: &mut TapLogger) {
     }) {
         crate::atlas::logfile::line(&line);
     }
-    // The first event decided the unit; say which one, once, so a wrong reading is visible in the log.
+    // Logged once, so a wrong reading is visible.
     if let Some(unit) = ctx.unit.get() {
         if !ctx.unit_logged.replace(true) {
             crate::atlas::logfile::line(&format!("[atlas-tap] event timestamps read as {unit:?}"));

@@ -1,18 +1,11 @@
-// Typed wrappers over the Atlas Tauri commands (src-tauri/src/atlas/commands.rs) and the
-// `atlas://*` event channels (runtime.rs `UiEvent::to_json`, confirm.rs). A refusal is an ordinary
-// answer here: no wrapper rejects.
-//
-// `atlasConfirmRespond` resolves the backend's own boolean (false = no longer pending).
-//
-// Results and event payloads are validated against the exact known shapes. Anything else (unknown enum string,
-// wrong type, missing field, wrong `type` tag for the channel, JSON that does not parse) is dropped: the
-// listener is not called and nothing throws. Parsed values keep the wire field names (snake_case).
+// No wrapper rejects, and a reply or event payload that is not exactly a known shape is dropped. Parsed values keep
+// the wire field names.
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 export type AtlasAvailability = "unsupported" | "needs_permission" | "stopped" | "running" | "failed";
-export type AtlasUiState = "idle" | "listening" | "thinking" | "acting" | "confirming" | "paused" | "killed" | "needs_permission";
+export type AtlasUiState = "idle" | "listening" | "thinking" | "acting" | "waiting" | "confirming" | "paused" | "killed" | "needs_permission";
 export type AtlasVoice = "absent" | "connected";
 export type AtlasDecision = "once" | "deny";
 export type AtlasPolicyStatus = "allow" | "deny" | "ask";
@@ -22,7 +15,6 @@ export interface AtlasStatus {
   state: AtlasUiState;
   voice: AtlasVoice;
   reason: string | null;
-  /** The app Atlas would act on (shown as "Listening… → Calculator"). Absent when it is not known. */
   target_app?: string | null;
 }
 
@@ -41,8 +33,7 @@ export interface AtlasStateEvent extends AtlasSceneLayout {
 
 export type AtlasSayKind = "say" | "ask" | "error";
 
-/** What Atlas tells the person: an answer (`say`), a question it waits on (`ask`) or a failure (`error`).
- *  Untrusted text (it may quote speech or an app label). */
+/** Untrusted text: it may quote speech or an app label. */
 export interface AtlasSayEvent extends AtlasSceneLayout {
   type: "say";
   text: string;
@@ -83,11 +74,10 @@ export interface AtlasConfirmEvent extends AtlasSceneLayout {
   app: string;
   reason: string;
   detail: string | null;
-  /** The text is too long for the speech bubble: it can be approved only in the main window, which shows all of it. */
+  /** Too long for the speech bubble: it can be approved only in the main window. */
   in_window?: true;
   expires_at_ms: number;
-  /** The frame of the target being confirmed (global points), where the speech bubble puts the question; null or
-   *  absent: no frame known. */
+  /** The target's frame, global points. */
   rect?: AtlasRect | null;
 }
 
@@ -106,14 +96,13 @@ export interface AtlasRect {
   h: number;
 }
 
-/** The target's frame in AX screen coordinates (points, top-left origin). `screen` is the frame of the screen
- *  the outline window covers, added by the backend on its way to that window. */
+/** Global points. The backend adds `screen` on the way to the outline window. */
 export interface AtlasHighlightEvent {
   type: "highlight";
   rect: AtlasRect;
   action_id: number;
   screen?: AtlasRect;
-  /** The number of this show of the outline window; its page hands it back with `atlasHighlightHide`. */
+  /** The page hands it back with `atlasHighlightHide`. */
   shown?: number;
 }
 
@@ -122,7 +111,7 @@ export interface AtlasHighlightClearEvent {
   action_id: number;
 }
 
-/** One line for the pill right before an action ("Pressing Reply"). Untrusted text (an app's own label). */
+/** Untrusted text (an app's own label). */
 export interface AtlasStepEvent extends AtlasSceneLayout {
   type: "step";
   action_id: number;
@@ -131,8 +120,7 @@ export interface AtlasStepEvent extends AtlasSceneLayout {
 
 export type AtlasCursorPhase = "fly" | "press" | "rest";
 
-/** The AI cursor (`atlas://cursor`). Global points, top-left origin (the AX space).
- *  `action_id` is the wire's string; a number is kept as its decimal string. */
+/** Global points. `action_id`: a number is kept as its decimal string. */
 export interface AtlasCursorEvent extends AtlasSceneLayout {
   type: "cursor";
   x: number;
@@ -144,8 +132,7 @@ export interface AtlasCursorEvent extends AtlasSceneLayout {
   ms?: number;
 }
 
-/** An on-screen answer (`atlas://answer`). The anchor rect is global points; it is all-or-nothing, and
- *  null means "near the pill". Untrusted text. */
+/** The anchor is global points, all or nothing; null: near the pill. Untrusted text. */
 export interface AtlasAnswerEvent extends AtlasSceneLayout {
   type: "answer";
   text: string;
@@ -155,7 +142,7 @@ export interface AtlasAnswerEvent extends AtlasSceneLayout {
   h: number | null;
 }
 
-/** The cursor flies to (x,y), shows `label`, and does not click (`atlas://point`). Untrusted text. */
+/** Untrusted text. */
 export interface AtlasPointEvent extends AtlasSceneLayout {
   type: "point";
   x: number;
@@ -166,9 +153,8 @@ export interface AtlasPointEvent extends AtlasSceneLayout {
 export type AtlasInkShape = "box" | "circle" | "arrow" | "label" | "underline" | "note" | "path";
 export type AtlasInkColor = (typeof INK_COLOR)[number];
 
-/** Ink (`atlas://ink`), global points. `box`, `circle` and `underline` use the rect; an `arrow`
- *  runs from (x, y) to (x2, y2) (w and h unused); a `label` carries `text` and sits beside the rect (a point when w
- *  and h are 0). A drawing with the same `id` replaces the earlier one. `text` is untrusted. */
+/** Global points. An `arrow` runs from (x, y) to (x2, y2). The same `id` replaces the earlier drawing. `text` is
+ *  untrusted. */
 export interface AtlasInkEvent extends AtlasSceneLayout {
   type: "ink";
   id: string;
@@ -181,47 +167,37 @@ export interface AtlasInkEvent extends AtlasSceneLayout {
   y2: number | null;
   text: string | null;
   color: AtlasInkColor;
-  /** A `note`'s text size in points; absent: the default. */
   size?: number;
-  /** Where a `note`'s text is in its box; absent: left and top. */
   align?: (typeof INK_ALIGN)[number];
   valign?: (typeof INK_VALIGN)[number];
-  /** A `path`'s freehand points (at least 2), global points; x, y, w, h are their bounding box. */
+  /** At least 2; x, y, w, h are their bounding box. */
   points?: [number, number][];
 }
 
-/** `atlas://ink-clear`: every drawing goes. */
 export interface AtlasInkClearEvent {
   type: "ink_clear";
 }
 
-/** `atlas://ink-remove`: the drawing with this id goes. */
 export interface AtlasInkRemoveEvent {
   type: "ink_remove";
   id: string;
 }
 
-/** What the backend adds on its way to the scene windows (one per display, `atlas-overlay.html?view=scene&idx=N`):
- *  every display's frame in global points, index-aligned with the windows, and where the pill is (the screen it is
- *  on and its rect). Absent on an event that did not go through the backend (a test harness). */
+/** Added by the backend for the scene windows; `screens` is index-aligned with them. */
 export interface AtlasSceneLayout {
   screens?: AtlasRect[];
-  /** The usable area of every display (no menu bar, notch or Dock), global points, index-aligned with `screens`. */
+  /** Without menu bar, notch or Dock. */
   areas?: AtlasRect[];
-  /** The number of this show of the scene windows. A page hands back the last one it knows of when it asks to be
-   *  hidden, so that a request that crosses a newer show cannot hide what was just shown. */
+  /** A page hands back the last one when it asks to be hidden, so that it cannot hide a newer show. */
   shown?: number;
   pill?: AtlasRect | null;
   pill_screen?: number | null;
-  /** Where the person's real mouse pointer is (global points); null: unknown. A bubble with no AI cursor yet appears
-   *  next to it. */
+  /** The person's real mouse pointer, global points. */
   pointer?: { x: number; y: number } | null;
 }
 
-/** `atlas://layout`: where things are changed with no other event to say so. With a layout: the displays were
- *  rearranged, plugged in or out. `moved`: the window holding the rect `from` (an answer's or a confirmation's anchor)
- *  was moved, so the rect is now `to`, or null when it cannot be told any more (closed, resized, hidden). `reset`:
- *  Atlas was turned off, nothing on screen stands any more. */
+/** `moved`: the window holding the rect `from` moved; `to` is null when it cannot be told any more. `reset`: Atlas
+ *  was turned off. */
 export interface AtlasLayoutEvent extends AtlasSceneLayout {
   type: "layout";
   reset?: true;
@@ -239,7 +215,7 @@ const isStrOrNull = (v: unknown): v is string | null => v === null || typeof v =
 const oneOf = <T extends string>(set: readonly T[], v: unknown): v is T => typeof v === "string" && (set as readonly string[]).includes(v);
 
 const AVAILABILITY = ["unsupported", "needs_permission", "stopped", "running", "failed"] as const;
-const UI_STATE = ["idle", "listening", "thinking", "acting", "confirming", "paused", "killed", "needs_permission"] as const;
+const UI_STATE = ["idle", "listening", "thinking", "acting", "waiting", "confirming", "paused", "killed", "needs_permission"] as const;
 const VOICE = ["absent", "connected"] as const;
 const SAY_KIND = ["say", "ask", "error"] as const;
 const STAGE = ["partial", "final", "typed"] as const;
@@ -450,7 +426,6 @@ function parseInk(v: unknown): AtlasInkEvent | null {
   if ((x2 === null) !== (y2 === null)) return null;
   if (v.shape === "arrow" && x2 === null) return null;
   if ((v.shape === "label" || v.shape === "note") && text === null) return null;
-  // A note's text size and alignment and a path's points: only on the shapes that have them.
   const extra: Pick<AtlasInkEvent, "size" | "align" | "valign" | "points"> = {};
   if (v.size !== undefined) {
     if (!isNum(v.size) || v.size <= 0) return null;
@@ -501,8 +476,7 @@ function parseStep(v: unknown): AtlasStepEvent | null {
   return layout ? { type: "step", action_id: v.action_id, text: v.text, ...layout } : null;
 }
 
-/** The backend's error text for a rejected command: a Tauri `Err(String)` arrives as a bare string. For the windows that
- *  show it (appIpc.ts). */
+/** A Tauri `Err(String)` arrives as a bare string. */
 export function errorText(e: unknown): string {
   const text = isStr(e) ? e : e instanceof Error ? e.message : "";
   return text.trim() === "" ? "Atlas command failed" : text;
@@ -527,15 +501,13 @@ export async function atlasSetEnabled(on: boolean): Promise<AtlasStatus | null> 
 export type AtlasPermissions = { accessibility: boolean; screen_recording: boolean };
 export type AtlasPrivacyPane = "accessibility" | "screen_recording" | "microphone";
 
-/** What macOS has granted Atlas so far. Null when the reply is not exactly two flags. */
 export async function atlasPermissions(): Promise<AtlasPermissions | null> {
   const v = await call("atlas_permissions");
   if (!isObj(v) || typeof v.accessibility !== "boolean" || typeof v.screen_recording !== "boolean") return null;
   return { accessibility: v.accessibility, screen_recording: v.screen_recording };
 }
 
-/** Opens the System Settings pane for one permission. False when the backend refuses (unknown pane, failed open).
- *  `call` cannot tell a refusal from a bare `()`, so this one catches itself. */
+/** `call` cannot tell a refusal from a bare `()`, so this one catches itself. */
 export async function atlasOpenPrivacy(pane: AtlasPrivacyPane): Promise<boolean> {
   try {
     await invoke("atlas_open_privacy", { pane });
@@ -552,12 +524,10 @@ function parseAtlasSettings(v: unknown): AtlasSettings | null {
   return { name_required: v.name_required, sounds: v.sounds };
 }
 
-/** The two switches of Settings. Null when the reply is not exactly the two flags. */
 export async function atlasSettingsGet(): Promise<AtlasSettings | null> {
   return parseAtlasSettings(await call("atlas_settings_get"));
 }
 
-/** Sends only the keys in `patch`; the reply is the settings now in force. */
 export async function atlasSettingsSet(patch: Partial<AtlasSettings>): Promise<AtlasSettings | null> {
   return parseAtlasSettings(await call("atlas_settings_set", { patch }));
 }
@@ -574,8 +544,6 @@ export function parsePlanner(v: unknown): AtlasPlannerSetting | null {
   return { planner: v.planner, effort: v.effort, ...(isStr(v.local_url) && { local_url: v.local_url }) };
 }
 
-/** The Atlas planner model and effort (`planner` / `planner_effort` of `atlas-settings.json`). Null when
- *  the reply is not `{planner: string, effort: string}`. */
 export async function atlasPlannerGet(): Promise<AtlasPlannerSetting | null> {
   return parsePlanner(await call("atlas_planner_get"));
 }
@@ -592,46 +560,37 @@ export async function atlasReset(): Promise<void> {
   await call("atlas_reset");
 }
 
-/** Called by the HUD window: hidden (nothing to show), passive (shown, click-through) or interactive (a
- *  confirm sheet is up: the mouse works and the panel may take keys without bringing the app to the front). */
 export async function atlasHudSetMode(mode: AtlasHudMode): Promise<void> {
   await call("atlas_hud_set_mode", { mode });
 }
 
-/** The HUD window reports where its pill is inside the box (CSS px = points, box coordinates). The backend ignores
- *  a rect that is empty or outside the box. */
+/** In the HUD box's coordinates (CSS px = points). */
 export async function atlasHudPill(x: number, y: number, w: number, h: number): Promise<void> {
   await call("atlas_hud_pill", { x, y, w, h });
 }
 
-/** A left mouse-down on the pill: the backend hands the window to the window server to drag (it checks the event
- *  itself, so a stray call moves nothing). */
+/** The backend checks the mouse event itself, so a stray call moves nothing. */
 export async function atlasHudDrag(): Promise<void> {
   await call("atlas_hud_drag");
 }
 
-/** A double click on the pill: back to the bottom centre, and the saved place is forgotten. */
 export async function atlasHudReset(): Promise<void> {
   await call("atlas_hud_reset");
 }
 
-/** Called by the outline window when it has nothing left to draw. `shown`: the show it answers. */
 export async function atlasHighlightHide(shown?: number): Promise<void> {
   await call("atlas_highlight_hide", shown === undefined ? undefined : { shown });
 }
 
-/** Called by a scene window (one per display) when it has nothing left to draw. `shown`: the show it
- *  answers. */
 export async function atlasSceneHide(idx: number, shown?: number): Promise<void> {
   await call("atlas_scene_hide", shown === undefined ? { idx } : { idx, shown });
 }
 
-/** Asked once by a scene window that has just begun to listen: where things are, and the last show it may have missed. */
+/** For a scene window that has just begun to listen: it may have missed a show. */
 export async function atlasSceneLayout(): Promise<AtlasLayoutEvent | null> {
   return parseLayoutEvent(await call("atlas_scene_layout"));
 }
 
-/** A string payload is JSON text; anything that does not parse is dropped by the caller's validator. */
 function decode(payload: unknown): unknown {
   if (!isStr(payload)) return payload;
   try {

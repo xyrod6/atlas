@@ -1,5 +1,4 @@
-//! The port's lines of the trace (`crate::atlas::trace`): what the hand was asked, and what the planner then
-//! took. Only the port calls them, and only where there is a trace.
+//! The port's lines of the trace: what the hand was asked, and what the planner then took.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -18,29 +17,25 @@ use crate::atlas::model::{NodeId, Snapshot, SnapshotId};
 use crate::atlas::runtime::PlannerRequest;
 use crate::atlas::trace::Trace;
 
-/// What a question offered under one letter.
 #[derive(Debug)]
 pub(super) struct Letter {
     pub letter: String,
     pub role: String,
     pub name: String,
     pub node: Option<NodeId>,
-    /// Of a command; else "".
     pub shortcut: String,
 }
 
-/// The letters of a question about `snap`, and how many controls there were to choose from.
 #[derive(Debug)]
 pub(super) struct Offered {
     pub snap: SnapshotId,
     pub letters: Vec<Letter>,
     pub controls: usize,
-    /// What the question said is selected: those words are not for the trace.
+    /// The selected words are not for the trace.
     pub selection: Option<Selection>,
 }
 
 impl Offered {
-    /// The first `shown` of `offer` have a letter, and the commands and keys after them.
     pub fn of(snap: SnapshotId, offer: &[Shown], shown: usize, keyboard: &[Command]) -> Offered {
         let controls = offer[..shown].iter().map(|c| Letter {
             letter: String::new(),
@@ -69,7 +64,6 @@ impl Offered {
     }
 }
 
-/// What became of one decision of the hand.
 pub(super) struct Outcome<'a> {
     pub outcome: &'static str,
     pub why: Option<&'a str>,
@@ -80,7 +74,6 @@ pub(super) struct Outcome<'a> {
 #[derive(Default)]
 pub(super) struct Tracer {
     pub to: Trace,
-    /// The last question that had letters.
     last: Option<Offered>,
 }
 
@@ -89,7 +82,6 @@ impl Tracer {
         Tracer { to, last: None }
     }
 
-    /// A turn starts: nobody has said yet that the task is over, and a new task was asked nothing.
     pub fn begin(&mut self, req: &PlannerRequest) {
         self.to.said("");
         if req.turn.index == 0 {
@@ -97,7 +89,6 @@ impl Tracer {
         }
     }
 
-    /// The hand's turn at step `step` of a task.
     pub fn step(
         &mut self,
         req: &PlannerRequest,
@@ -107,7 +98,7 @@ impl Tracer {
         how: Outcome,
     ) {
         let seen = hand.traced.as_mut().map(std::mem::take).unwrap_or_default();
-        // Of two questions about the step the first one: `offered` has its letters.
+        // The first of two questions: `offered` has its letters.
         let of = |key: &str| seen.iter().find(|(q, _)| !q[key].is_null());
         let (question, answer) = of("step").map_or((&Value::Null, &Value::Null), |(q, a)| (q, a));
         let letters = offered.as_ref().map_or(&[][..], |o| &o.letters[..]);
@@ -130,7 +121,6 @@ impl Tracer {
                 "top": top(answer, letter), "p": answer["p"], "sure": how.sure,
                 "outcome": how.outcome, "why": how.why, "ms": how.took.as_millis() as u64,
             });
-            // The text it was then asked for.
             if let Some((_, written)) = of("write") {
                 line["text"] = written["text"].clone();
             }
@@ -139,7 +129,6 @@ impl Tracer {
         self.last = offered.or(self.last.take());
     }
 
-    /// The hand's look for the one control `what`.
     pub fn find(
         &mut self,
         req: &PlannerRequest,
@@ -191,7 +180,6 @@ impl Tracer {
         }
     }
 
-    /// A turn of the planner: all it wrote, and what its commands (`acted`) were aimed at.
     pub fn planner(
         &self,
         req: &PlannerRequest,
@@ -218,7 +206,6 @@ impl Tracer {
         );
     }
 
-    /// The letter in the last question of what a command met.
     fn letter(
         &self,
         snap: SnapshotId,
@@ -233,14 +220,14 @@ impl Tracer {
         let found = match action {
             Action::Key(k) => find(&|l| combo(&l.shortcut).as_ref() == Some(k)),
             Action::MenuPath(_) => by_name(),
-            // Another screen numbers its elements anew.
+            // Node numbers only hold within one snapshot.
             _ => find(&|l| last.snap == snap && node.is_some() && l.node == node).or_else(by_name),
         };
         found.map(|l| l.letter.as_str())
     }
 }
 
-/// Role, name and element of what `a` is aimed at.
+/// Role, name and element.
 fn met(
     s: &Snapshot,
     there: &[Shown],
@@ -266,7 +253,6 @@ fn met(
     let node = a
         .target
         .or_else(|| at.and_then(|(x, y)| Some(smallest_at(there, x, y)?.control.node.id)))
-        // Typed where the cursor is.
         .or(s.focus.filter(|_| at.is_none()));
     let Some(n) = node.and_then(|id| s.nodes.get(id.0 as usize)) else {
         return (None, None, None);
@@ -293,7 +279,6 @@ fn listed(letters: &[Letter]) -> Vec<Value> {
         .collect()
 }
 
-/// The most likely answers of the hand, each by its letter.
 fn top(answer: &Value, letter: impl Fn(&Value) -> Option<String>) -> Vec<Value> {
     let all = answer["top"].as_array().map_or(&[][..], Vec::as_slice);
     all.iter().map(|t| json!([letter(&t[0]), t[1]])).collect()

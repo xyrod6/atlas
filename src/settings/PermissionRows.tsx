@@ -9,7 +9,7 @@ import { useBeside } from "./beside";
 
 const PANE: Record<Exclude<AtlasPrivacyPane, "accessibility">, string> = { screen_recording: "Screen & System Audio Recording", microphone: "Microphone" };
 
-/** When Atlas looks at the screen. Without a key it cannot know who speaks, and looks at every voice. */
+/** Without a key Atlas cannot know who speaks, and looks at the screen for every voice. */
 export const looksAtScreen = (mode: VoiceMode | undefined): string =>
   `Atlas looks at the screen only from the moment ${mode === "always" ? "it hears someone speak" : "you talk to it"} until the request is done.`;
 
@@ -31,7 +31,7 @@ const Steps = ({ children }: { children: ReactNode[] }) => (
   </ol>
 );
 
-/** The way through System Settings since macOS 27.3, with its own words. */
+/** The way since macOS 27.3, in its own words. */
 const OVERRIDE_STEPS = (
   <Steps>
     {[
@@ -44,7 +44,7 @@ const OVERRIDE_STEPS = (
     ]}
   </Steps>
 );
-/** What macOS asks at the first picture, in its own words: announced as the last step, and said again while it waits. */
+/** macOS' own words, at the first picture. */
 const ASKS_ONCE_MORE = "macOS asks once more: “Atlas is requesting to bypass the system private window picker and directly access your screen and audio.” Click “Allow”.";
 const RECORDING_STEPS = (
   <Steps>
@@ -122,7 +122,6 @@ function Permission({ icon, label, why, granted, pane, paneName, side, before, s
   );
 }
 
-/** The three permissions, each with its reason. They tick themselves when macOS has granted them (data.tsx asks). */
 export default function PermissionRows() {
   const { info, permissions, screen, checkScreen, voice, setVoice } = useAtlas();
   const macos = info?.macos ?? "";

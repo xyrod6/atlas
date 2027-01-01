@@ -1,19 +1,4 @@
-// Earcons, the short sounds Atlas plays. `earcon.rs` is a pure state machine (`Earcons`): it
-// reads the UI events the executor emits and the ticks, and says which sound to play, if any. The clock
-// is an argument. The macOS player (`afplay`) is not tested here; the executor tests pin how the
-// machine is wired.
-//
-// Rules:
-// - a voice final (a `Transcript` with a session, stage `Final`) -> Heard; a typed or partial transcript,
-//   and a final with no session (the planner's own "Atlas: ..." lines), nothing;
-// - Thinking held 2000 ms -> Thinking, once per task;
-// - `Say` kind Error -> Error; `NotUnderstood` alone -> nothing (the `Say` that follows it speaks);
-// - a `Confirm` event, or `Say` kind Ask -> Confirm;
-// - Idle reached from Thinking or Acting, with no Error or Ask since the command -> Done, unless the words were not
-//   for Atlas;
-// - Paused or Killed -> nothing, and the task is forgotten;
-// - never two sounds within 120 ms (the second is dropped, not queued);
-// - disabled -> nothing at all.
+// The macOS player (`afplay`) is not tested here; the executor tests pin how the machine is wired.
 
 use crate::atlas::confirm::ConfirmRequest;
 use crate::atlas::earcon::*;
@@ -68,15 +53,12 @@ fn not_understood() -> UiEvent {
     }
 }
 
-// ---- the plain rules
-
 #[test]
 fn a_new_machine_is_enabled_and_says_nothing_to_begin_with() {
     let mut e = Earcons::new();
     assert_eq!(e.on_tick(0), None);
     assert_eq!(e.on_tick(1_000_000), None);
     assert_eq!(e.on_event(&state(UiState::Idle), 0), None);
-    // Enabled by default: the `sounds` setting is on until the user turns it off.
     assert_eq!(e.on_event(&voice_final(), 10), Some(Earcon::Heard));
 }
 
@@ -84,8 +66,6 @@ fn a_new_machine_is_enabled_and_says_nothing_to_begin_with() {
 fn a_voice_final_is_heard_and_nothing_else_is() {
     let mut e = Earcons::new();
     assert_eq!(e.on_event(&voice_final(), 1_000), Some(Earcon::Heard));
-    // Typed, partial, and a final that carries no session (the planner's "Atlas: ..." line) are not
-    // the user's voice.
     let mut e = Earcons::new();
     for (i, t) in [
         transcript(None, TranscriptStage::Typed),
@@ -162,8 +142,6 @@ fn events_that_carry_no_sound_say_nothing() {
     }
 }
 
-// ---- thinking
-
 #[test]
 fn thinking_held_two_seconds_sounds_once_per_task() {
     let mut e = Earcons::new();
@@ -198,7 +176,6 @@ fn thinking_that_ends_before_two_seconds_never_sounds() {
 
 #[test]
 fn thinking_comes_back_in_a_task_without_a_second_sound() {
-    // Thinking, a replan's Acting, Thinking again: the user already heard the one for this task.
     let mut e = Earcons::new();
     e.on_event(&state(UiState::Thinking), 10_000);
     assert_eq!(e.on_tick(12_000), Some(Earcon::Thinking));
@@ -226,8 +203,6 @@ fn a_tick_with_no_task_or_a_clock_that_goes_back_says_nothing_and_does_not_panic
     assert_eq!(e.on_tick(0), None, "time ran backwards");
     assert_eq!(e.on_tick(u64::MAX), Some(Earcon::Thinking));
 }
-
-// ---- done
 
 #[test]
 fn idle_after_thinking_or_acting_is_done() {
@@ -311,7 +286,6 @@ fn words_that_were_not_for_atlas_end_without_a_sound() {
     };
     assert_eq!(e.on_event(&quiet, 1_500), None);
     assert_eq!(e.on_event(&state(UiState::Idle), 2_000), None);
-    // The next task is one again.
     e.on_event(&state(UiState::Thinking), 3_000);
     assert_eq!(e.on_event(&state(UiState::Idle), 4_000), Some(Earcon::Done));
 }
@@ -331,7 +305,6 @@ fn in_an_open_room_a_sentence_sounds_only_once_something_is_done_about_it() {
     assert_eq!(e.on_tick(4_000), None);
     assert_eq!(e.on_event(&quiet, 4_500), None);
     assert_eq!(e.on_event(&state(UiState::Idle), 4_600), None);
-    // A request: at its first action, and once.
     assert_eq!(e.on_event(&voice_final(), 10_000), None);
     assert_eq!(e.on_event(&state(UiState::Thinking), 10_010), None);
     let acting = state(UiState::Acting);
@@ -375,8 +348,6 @@ fn the_next_task_after_an_error_is_done_again() {
     );
 }
 
-// ---- pause, kill
-
 #[test]
 fn paused_and_killed_say_nothing_and_forget_the_task() {
     for stop in [UiState::Paused, UiState::Killed] {
@@ -409,8 +380,6 @@ fn a_task_that_starts_after_a_pause_is_a_new_task() {
     );
 }
 
-// ---- the 120 ms rule
-
 #[test]
 fn two_sounds_never_come_within_120_ms() {
     let mut e = Earcons::new();
@@ -432,9 +401,7 @@ fn a_dropped_sound_is_not_queued() {
     let mut e = Earcons::new();
     assert_eq!(e.on_event(&voice_final(), 1_000), Some(Earcon::Heard));
     e.on_event(&state(UiState::Thinking), 1_010);
-    // A local command: done 60 ms after it was heard. The Done is dropped...
     assert_eq!(e.on_event(&state(UiState::Idle), 1_060), None);
-    // ...and does not turn up later.
     assert_eq!(e.on_tick(1_200), None);
     assert_eq!(e.on_tick(5_000), None);
 }
@@ -446,8 +413,6 @@ fn an_error_right_after_a_heard_final_is_dropped_but_the_next_one_sounds() {
     assert_eq!(e.on_event(&say(SayKind::Error), 1_100), None);
     assert_eq!(e.on_event(&say(SayKind::Error), 1_600), Some(Earcon::Error));
 }
-
-// ---- a whole command
 
 #[test]
 fn a_spoken_command_that_takes_a_while_sounds_heard_thinking_done() {
@@ -476,8 +441,6 @@ fn a_typed_command_that_works_is_just_done() {
     e.on_event(&state(UiState::Acting), 1_200);
     assert_eq!(e.on_event(&state(UiState::Idle), 1_800), Some(Earcon::Done));
 }
-
-// ---- the setting
 
 #[test]
 fn disabled_says_nothing_for_events_and_ticks() {

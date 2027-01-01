@@ -1,9 +1,7 @@
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 
-/** Adds a file of dev/ to the main window: the box for typed requests, or with `pnpm dev:mock` a made-up backend, so that
- *  the window runs in a normal browser. Only the dev server does this, and nothing in src/ knows of it, so no build can
- *  contain either (src/noDevTools.test.ts). */
+/** Only the dev server adds a file of dev/, so no build can contain one (src/noDevTools.test.ts). */
 const devOnly = (file: string): Plugin => ({
   name: "atlas-dev-only",
   apply: "serve",

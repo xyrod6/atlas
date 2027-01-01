@@ -1,5 +1,4 @@
-//! macOS adapters for Atlas: the AX reader, the actuator, the observer, the input tap, frontmost
-//! tracking and screen capture.
+//! macOS adapters.
 
 pub mod act;
 pub mod ax;
@@ -34,7 +33,7 @@ use crate::atlas::model::AppRef;
 use crate::atlas::observe::{EventLog, FrontmostTracker};
 use crate::atlas::takeover::TakeoverCell;
 
-/// `ProcessSerialNumber` (the crate binding keeps its fields private, so it cannot be built there).
+/// Own `ProcessSerialNumber`: the crate binding keeps its fields private.
 #[repr(C)]
 #[derive(Default)]
 struct Psn {
@@ -43,13 +42,11 @@ struct Psn {
 }
 
 extern "C" {
-    // Process Manager, deprecated but still shipped: asks the window server directly, so it works
-    // without a running main run loop. Both return 0 on success.
+    // Deprecated Process Manager, but it asks the window server directly and works without a main run loop.
     fn GetFrontProcess(psn: *mut Psn) -> i16;
     fn GetProcessPID(psn: *const Psn, pid: *mut libc::pid_t) -> i32;
 }
 
-/// Pid of the frontmost process according to the window server.
 fn front_pid() -> Option<i32> {
     let mut psn = Psn::default();
     let mut pid: libc::pid_t = 0;
@@ -79,7 +76,6 @@ fn app_ref(app: &NSRunningApplication) -> AppRef {
     }
 }
 
-/// The `NSRunningApplication` an NSWorkspace notification is about.
 fn notification_app(n: &NSNotification) -> Option<Retained<NSRunningApplication>> {
     let info = n.userInfo()?;
     // SAFETY: reading an AppKit string constant.
@@ -92,8 +88,7 @@ fn notification_app(n: &NSNotification) -> Option<Retained<NSRunningApplication>
 struct Shared {
     tracker: Mutex<FrontmostTracker>,
     log: EventLog,
-    /// Where the input tap's cell learns which app is in front, and Atlas's own pid to tell
-    /// whether it is Atlas. `None` for the hardware tests, which have no confirmation to answer.
+    /// (Atlas's own pid, the input tap's cell). `None` in the hardware tests.
     front_cell: Option<(i32, Arc<TakeoverCell>)>,
 }
 
@@ -102,9 +97,8 @@ impl Shared {
         self.tracker.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Tell the tap's cell which app is in front now (every activation, Atlas's own too: the
-    /// tracker above leaves Atlas out, the keyboard confirm answer must not). The flag first, then the
-    /// change counter, so whoever sees the new count sees the new flag.
+    /// Includes Atlas's own activations (the keyboard confirm needs them). The flag first, then the counter, so
+    /// whoever sees the new count sees the new flag.
     fn publish_front(&self, pid: i32) {
         if let Some((own_pid, cell)) = &self.front_cell {
             cell.set_own_app_frontmost(pid == *own_pid);
@@ -114,7 +108,7 @@ impl Shared {
 
     /// The push stays under the tracker lock so two sources cannot log out of order.
     fn activated(&self, app: AppRef) {
-        // The app of the task stays the one that is worked in.
+        // The screen-recording question coming up must not replace the app of the task.
         if capture::asks_for_atlas(&app.bundle_id) {
             return;
         }
@@ -132,7 +126,6 @@ impl Shared {
 
 type ObserverToken = Retained<ProtocolObject<dyn NSObjectProtocol>>;
 
-/// The notification-center tokens, used only to unregister.
 struct Tokens(Vec<ObserverToken>);
 
 // SAFETY: `NSNotificationCenter` is thread-safe and the tokens are only handed back to it.
@@ -144,24 +137,8 @@ impl std::fmt::Debug for Tokens {
     }
 }
 
-/// NSWorkspace activation/termination notifications feeding a `FrontmostTracker`. Writes
-/// `AppActivated` events into the log.
-///
-/// NSWorkspace delivers those notifications on the main run loop, which the app spins but a bare test
-/// process does not. Production (`poll: None`) therefore uses notifications only, seeded from
-/// `NSWorkspace.frontmostApplication`, and spawns no thread. A caller without a main run loop (the
-/// hardware tests) passes `Some(period)` and gets a poller thread that also asks the window server
-/// for the front process; the tracker drops the duplicate when both saw the change.
-///
-/// Measured with a Swift probe activating Finder/TextEdit with osascript: with the main run
-/// loop spinning, every activation arrives as a notification on the main thread, and
-/// `NSWorkspace.frontmostApplication` is current. With no main run loop there are no notifications
-/// at all and `frontmostApplication` stays frozen at its first answer, while `GetFrontProcess` keeps
-/// working. The Tauri app qualifies: `App::run` drives the tao event loop (an `NSApplication` run
-/// loop) on the main thread, so `None` is right in production.
-///
-/// The seed is silent: the app in front when the tracker starts produces no `AppActivated`, and
-/// activating that same app again is no change either (only leaving and returning is).
+/// Without a main run loop (hardware tests) NSWorkspace sends no notifications and `frontmostApplication` stays
+/// frozen, while `GetFrontProcess` keeps working: hence the poller. The app has one, so it polls nothing.
 #[derive(Debug)]
 pub struct MacFrontmost {
     shared: Arc<Shared>,
@@ -177,8 +154,7 @@ impl std::fmt::Debug for Shared {
 }
 
 impl MacFrontmost {
-    /// `poll`: `Some(every)` also runs the window-server poller at that period (hardware tests, which
-    /// spin no main run loop); `None` is production: notifications only, no poller thread.
+    /// `poll: Some` is for the hardware tests only.
     pub fn start(
         own_pid: i32,
         log: EventLog,
@@ -187,9 +163,7 @@ impl MacFrontmost {
         Self::start_publishing(own_pid, log, poll, None)
     }
 
-    /// `start`, also telling `cell` which app is in front: `own_app_frontmost` set once from the
-    /// app in front now, here and not in the input tap's callback, then with every activation
-    /// notification, which also bumps `front_app_epoch`.
+    /// `start`, also telling `cell` whether Atlas is in front.
     pub fn start_publishing(
         own_pid: i32,
         log: EventLog,
@@ -202,8 +176,7 @@ impl MacFrontmost {
             front_cell: cell.map(|c| (own_pid, c)),
         });
 
-        // Seed with whoever is in front now, silently: it is not a change. Without a poller the
-        // process is a real app, where NSWorkspace is current; with one it may not be.
+        // The seed is silent: it is not a change. NSWorkspace is current only without a poller.
         let seed = match poll {
             None => NSWorkspace::sharedWorkspace().frontmostApplication(),
             Some(_) => {
@@ -211,16 +184,12 @@ impl MacFrontmost {
             }
         };
         let seed = seed.map(|a| app_ref(&a));
-        // Not a change (no epoch bump), but the flag starts right. An unreadable front app counts as
-        // Atlas: the keyboard answer stays off until an activation says otherwise.
+        // An unreadable front app counts as Atlas: the keyboard answer stays off until an activation says otherwise.
         if let Some((_, cell)) = &shared.front_cell {
             cell.set_own_app_frontmost(seed.as_ref().is_none_or(|a| a.pid == own_pid));
         }
-        // With Atlas itself in front at the start, no activation will ever name the app behind it:
-        // that app is the frontmost ordinary window that is not Atlas's. It is learnt first, so Atlas's
-        // own activation below leaves it as `behind()` (what a command given with the focus in Atlas's
-        // own UI is about). Atlas itself is the tracker's `target()` from then on, and the runtime
-        // chooses between the two.
+        // With Atlas in front, no activation names the app behind it. Learnt before Atlas's own activation below,
+        // so it stays `behind()`.
         if seed.as_ref().is_none_or(|a| a.pid == own_pid) {
             if let Some(behind) = launch::front_app(own_pid) {
                 let _ = shared.tracker().on_activated(behind, now_ms());
@@ -284,8 +253,7 @@ impl MacFrontmost {
                 match spawned {
                     Ok(p) => Some(p),
                     Err(e) => {
-                        // Nothing owns the tokens yet: without this the blocks would stay registered
-                        // (and keep `shared` alive) for the life of the process.
+                        // Nothing owns the tokens yet: the blocks would stay registered for the life of the process.
                         remove_tokens(tokens);
                         return Err(e.to_string());
                     }
@@ -300,19 +268,17 @@ impl MacFrontmost {
         })
     }
 
-    /// The app in front, Atlas itself included while its main window is in front.
+    /// Atlas itself included while its main window is in front.
     pub fn frontmost(&self) -> Option<AppRef> {
         self.shared.tracker().target()
     }
 
-    /// The last app other than Atlas that was activated: what a command given with the focus in
-    /// Atlas's own UI is about while Atlas is in front (`Input::BehindOwn`).
+    /// The last app other than Atlas: what a command given in Atlas's own UI is about.
     pub fn behind(&self) -> Option<AppRef> {
         self.shared.tracker().frontmost()
     }
 
-    /// Take `app` as the target without an activation (the runtime's probe found it). Silent like
-    /// the seed: nothing is logged, `frontmost()` answers it from now on.
+    /// Takes `app` as the target without an activation; silent like the seed.
     pub fn learn(&self, app: AppRef) {
         let _ = self.shared.tracker().on_activated(app, now_ms());
     }

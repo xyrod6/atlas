@@ -74,7 +74,6 @@ const SCENES: Record<string, () => Fake> = {
 declare global {
   interface Window {
     fake: Backend;
-    /** Plays three finished requests and one that is under way. */
     demo: () => Promise<void>;
   }
 }

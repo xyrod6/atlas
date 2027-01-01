@@ -1,16 +1,5 @@
-//! The part of the gate that needs more than the element an action names: the person's words, the window around the
-//! element, and what was typed before. `weigh` is the verdict on an action; `safety::classify` is a part of it.
-//!
-//! - A key is judged like the click it stands for: Return and Space by the control with the focus and the chosen entry of
-//!   an open menu, Return also by the button that is the default one of the window and in a form on a web page by the
-//!   risky button of that page, Delete by what is selected.
-//! - Return where it sends what was written, a command for a shell, an address with data in it and a program from
-//!   outside the application folders are asked about, unless the person's words ask for it (`said.rs`). They allow one
-//!   message for each request.
-//! - A path to open that the person did not say, and the questions of macOS about permissions and passwords
-//!   (`is_macos_question`, asked before all else): never.
-//!
-//! The person's words are those of the running request (`Gate::said`). An action that comes without one has none.
+//! The verdict on an action by what `safety::classify` cannot see: the person's words, the window around the element,
+//! and what was typed before.
 
 use url::Url;
 
@@ -22,29 +11,22 @@ use crate::atlas::risky_words::tokens;
 use crate::atlas::said;
 use crate::atlas::walk::is_browser;
 
-/// An installed app as the launch finds it by a name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FoundApp {
-    /// Of the bundle ("/Applications/Notes.app").
     pub path: String,
     pub bundle_id: String,
 }
 
-/// The app that opening a name starts (see `Runtime::set_app_lookup`).
 pub type AppLookup = Box<dyn Fn(&str) -> Option<FoundApp> + Send>;
 
-/// Whether a spoken yes counts now (see `Runtime::set_spoken_yes_probe`).
 pub type SpokenYesProbe = Box<dyn Fn() -> bool + Send>;
 
-/// What a spoken yes is answered with when it does not count.
 pub(super) const YES_BY_HAND: &str =
     "While I keep listening, a spoken yes doesn't count. Press Return or click Allow.";
 
-/// What a yes by voice or by a key is answered with when the question is too long for the bubble.
 pub(super) const YES_IN_THE_WINDOW: &str =
     "That is too long to show here. Read all of it in the Atlas window, and click Allow there.";
 
-/// What a yes is answered with that began before the question was there.
 pub(super) const YES_TOO_EARLY: &str =
     "You began to say that before I had asked. Say it again if you mean it.";
 
@@ -63,7 +45,6 @@ struct Typed {
 /// The names of whom a message goes to, as the window tells them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Chat {
-    /// Of the field for the message and of the chosen entry in a list.
     person: Vec<String>,
     title: Vec<String>,
 }
@@ -111,7 +92,6 @@ pub(super) struct Gate {
     typed: Typed,
     /// What Atlas has typed into a field, and into which, when it can only be that.
     draft: Option<(Identity, String)>,
-    /// A message went out in this request.
     pub(super) sent: bool,
     /// The chat that was open when the request began.
     chat: Option<Chat>,
@@ -120,7 +100,6 @@ pub(super) struct Gate {
 }
 
 impl Gate {
-    /// The person has said something: a request of its own (`follows`: about the one before).
     pub(super) fn hear(&mut self, text: &str, follows: bool) {
         if !follows {
             self.said.clear();
@@ -132,7 +111,6 @@ impl Gate {
     }
 }
 
-/// The verdict on an action, and the question when it is not simply what the action does.
 pub(super) struct Weighed {
     pub(super) risk: Risk,
     pub(super) question: Option<String>,
@@ -153,7 +131,6 @@ fn whole(text: &str) -> String {
     describe::visible(&lines)
 }
 
-/// The text an action types, and whether it takes the place of what was there.
 fn typed_by(action: &Action) -> Option<(&str, bool)> {
     match action {
         Action::TypeText(t) | Action::TypeOver { text: t, .. } => Some((t, false)),
@@ -162,7 +139,6 @@ fn typed_by(action: &Action) -> Option<(&str, bool)> {
     }
 }
 
-/// The action pastes the clipboard. `role` and `name`: of what it is on.
 fn pastes(action: &Action, role: &str, name: &str) -> bool {
     match action {
         Action::Key(k) => k.cmd && k.key.eq_ignore_ascii_case("v"),
@@ -172,8 +148,7 @@ fn pastes(action: &Action, role: &str, name: &str) -> bool {
     }
 }
 
-/// The action presses a button or an entry of a menu that runs something, by a click or a key, or cmd+R, which runs a
-/// script.
+/// cmd+R runs a script.
 fn presses_run(action: &Action, role: &str, name: &str) -> bool {
     match action {
         Action::Key(k) if k.cmd => k.key.eq_ignore_ascii_case("r"),
@@ -189,7 +164,6 @@ fn presses_run(action: &Action, role: &str, name: &str) -> bool {
     }
 }
 
-/// The element that an action is on: for a click on a point the one there, for a key the one with the focus.
 fn on<'a>(a: &ResolvedAction, snap: &'a Snapshot) -> Option<&'a Node> {
     let id = match &a.action {
         Action::Key(_) => snap.focus,
@@ -199,13 +173,13 @@ fn on<'a>(a: &ResolvedAction, snap: &'a Snapshot) -> Option<&'a Node> {
     id.and_then(|id| snap.nodes.get(id.0 as usize))
 }
 
-/// The text that an action types with a line break in it, which is a return. A value that is set presses no key.
+/// A line break in typed text is a return. A value that is set presses no key.
 fn typed_with_return(action: &Action) -> Option<&str> {
     let (text, _) = typed_by(action).filter(|_| !matches!(action, Action::SetValue(_)))?;
     text.contains(['\n', '\r']).then_some(text)
 }
 
-/// The key that is pressed, when cmd is not held: with it a key is a shortcut, which `safety` judges.
+/// With cmd a key is a shortcut, which `safety` judges.
 fn bare_key(action: &Action) -> Option<(&KeyCombo, String)> {
     match action {
         Action::Key(k) if !k.cmd => Some((k, k.key.to_ascii_lowercase())),
@@ -218,13 +192,11 @@ fn is_return(key: &str) -> bool {
 }
 
 impl Runtime {
-    /// Install the lookup of the app behind a name: where it is, and which one. Unset: nothing is known of it.
     pub fn set_app_lookup(&mut self, lookup: AppLookup) {
         self.gate.lookup = Some(lookup);
     }
 
-    /// Install the check whether a spoken yes counts: only while the key is held can nobody but the person say it.
-    /// Unset: it always does.
+    /// A spoken yes counts only while the key is held: only then can nobody but the person say it.
     pub fn set_spoken_yes_probe(&mut self, probe: SpokenYesProbe) {
         self.gate.spoken_yes = Some(probe);
     }
@@ -233,13 +205,11 @@ impl Runtime {
         self.gate.spoken_yes.as_ref().is_none_or(|p| p())
     }
 
-    /// Whether the app that `name` opens is one the user has denied.
     pub(super) fn opens_denied_app(&self, name: &str) -> bool {
         let found = self.gate.lookup.as_ref().and_then(|l| l(name));
         found.is_some_and(|f| self.policy.status(&f.bundle_id) == AppStatus::Denied)
     }
 
-    /// The words of the person that an action from `source` may lean on.
     pub(super) fn words_for(&self, source: &Source) -> &[String] {
         if self.planner_active || matches!(source, Source::Say(_)) {
             &self.gate.said
@@ -248,7 +218,6 @@ impl Runtime {
         }
     }
 
-    /// The verdict on `a`, for a person who has said `words`.
     pub(super) fn weigh(
         &self,
         a: &ResolvedAction,
@@ -280,7 +249,6 @@ impl Runtime {
             .unwrap_or(plain(Risk::Safe))
     }
 
-    /// A key that does what a click on a control does, or the Delete command of the app.
     fn click_by_key(&self, a: &ResolvedAction, snap: &Snapshot) -> Option<Weighed> {
         let node = |id: NodeId| snap.nodes.get(id.0 as usize);
         let types = typed_with_return(&a.action);
@@ -332,7 +300,6 @@ impl Runtime {
             .next()
     }
 
-    /// Return, or a line break in what is typed, where that sends it.
     fn sending(&self, a: &ResolvedAction, words: &[String], snap: &Snapshot) -> Option<Weighed> {
         let field = sends_by(a, snap)?;
         let n = snap.nodes.get(field.0 as usize)?;
@@ -370,7 +337,6 @@ impl Runtime {
             || (stayed() && (chat.person.is_empty() || !said::names_somebody(words)))
     }
 
-    /// What is seen of the window before an action of a request is judged.
     pub(super) fn look(&mut self, a: &ResolvedAction, snap: &Snapshot) {
         if self.planner_active && self.gate.chat.is_none() {
             self.gate.chat = Some(Chat::of(snap));
@@ -386,7 +352,6 @@ impl Runtime {
         self.gate.sent |= sends_by(a, snap).is_some();
     }
 
-    /// A command for a shell or a script that would run now.
     fn command(&self, a: &ResolvedAction, words: &[String], snap: &Snapshot) -> Option<Weighed> {
         let types = typed_by(&a.action);
         let node = on(a, snap);
@@ -471,8 +436,6 @@ impl Runtime {
         (!text.is_empty() && !gone).then_some(typed)
     }
 
-    /// What the action that goes out now does to the command line and to a message that is being written. `on`: the
-    /// element it goes to.
     pub(super) fn note_typed(&mut self, a: &ResolvedAction, on: Option<&Anchor>) {
         self.note_draft(a, on);
         let place = on.map_or(Place::default(), |a| Place::by(&a.identity));
@@ -561,7 +524,6 @@ impl Runtime {
         }
     }
 
-    /// A program that is started by its path, or one that the user has denied, or from a folder where a download is.
     fn program(&self, a: &ResolvedAction, by_planner: bool, words: &[String]) -> Option<Weighed> {
         let (Action::OpenApp(name) | Action::Spotlight(name)) = &a.action else {
             return None;
@@ -600,7 +562,6 @@ impl Runtime {
     }
 }
 
-/// Whether `path` is that of an app where apps are installed.
 fn is_in_app_folder(path: &str) -> bool {
     let of_a_user = |p: &str| {
         let mut parts = p.splitn(3, '/');
@@ -620,20 +581,17 @@ const SETTINGS_PANES: [&str; 30] = [
     "software update", "storage", "sharing", "spotlight", "siri",
 ];
 
-/// Endings of files that are programs, or that install or start one.
 #[rustfmt::skip]
 const PROGRAMS: [&str; 17] = [
     "app", "command", "tool", "pkg", "mpkg", "dmg", "scpt", "scptd", "applescript", "workflow", "action", "terminal",
     "sh", "jar", "prefpane", "fileloc", "inetloc",
 ];
-/// "Open" in the menus of Finder.
 #[rustfmt::skip]
 const OPEN: &[(&str, &str)] = &[
     ("en", "open"), ("de", "offnen"), ("fr", "ouvrir"), ("es", "abrir"), ("it", "apri"), ("pt", "abrir"), ("nl", "open"),
     ("pl", "otworz"), ("hu", "megnyitas"), ("sv", "oppna"), ("da", "abn"), ("no", "apne"), ("fi", "avaa"),
     ("cs", "otevrit"), ("ro", "deschide"), ("el", "ανοιγμα"), ("ru", "открыть"), ("uk", "відкрити"),
 ];
-/// The folder for apps, as the title of its window.
 const APP_FOLDERS: [&str; 7] = [
     "applications",
     "programme",
@@ -644,7 +602,6 @@ const APP_FOLDERS: [&str; 7] = [
     "apps",
 ];
 
-/// A program that is opened in Finder, and that the person has not named.
 fn file_program(
     a: &ResolvedAction,
     by_planner: bool,
@@ -710,13 +667,10 @@ fn address(a: &ResolvedAction, by_planner: bool, words: &[String]) -> Option<Wei
     .filter(|_| !free)
 }
 
-// ---- keys ---------------------------------------------------------------------------------
-
 fn is_container(n: &Node) -> bool {
     CONTAINER_ROLES.contains(&n.role.as_str())
 }
 
-/// The selected files, mails, notes or rows.
 fn selected_items(snap: &Snapshot) -> impl Iterator<Item = &Node> {
     let is_item = |n: &&Node| {
         let control = CONTROLS.contains(&n.role.as_str())
@@ -726,7 +680,6 @@ fn selected_items(snap: &Snapshot) -> impl Iterator<Item = &Node> {
     snap.nodes.iter().filter(is_item)
 }
 
-/// The one of them that the delete key would take: one that has to do with the focus.
 fn selected_item(snap: &Snapshot) -> Option<NodeId> {
     let node = |id: NodeId| snap.nodes.get(id.0 as usize);
     let inside = |id: NodeId, outer: NodeId| {
@@ -790,8 +743,6 @@ fn buttons_of_the_form(snap: &Snapshot, field: NodeId) -> Vec<NodeId> {
     after.into_iter().chain(before).collect()
 }
 
-// ---- return that sends --------------------------------------------------------------------
-
 /// Apps for mail: return is a new line there.
 const MAIL_APPS: [&str; 4] = [
     "com.apple.mail",
@@ -809,7 +760,6 @@ const MESSAGE: [&str; 27] = [
     "beantwoorden", "wiadomosc", "uzenet", "meddelande", "besked", "viesti", // Dutch to Finnish
     "zprav", "mesaj", "μηνυμα", "сообщени", "ответить", "повідомленн", "відповісти", "compose",
 ];
-/// A field for a search.
 #[rustfmt::skip]
 const SEARCH: [&str; 36] = [
     "search", "find", "filter", "suche", "suchen", "durchsuchen", "recherche", "rechercher", "buscar", "busca", "cerca",
@@ -817,19 +767,16 @@ const SEARCH: [&str; 36] = [
     "hledat", "hledani", "cauta", "cautare", "αναζητηση", "поиск", "наити", "пошук", "знаити", "filtrer", "filtrar",
     "filtro",
 ];
-/// The line for what a mail or a form is about.
 #[rustfmt::skip]
 const SUBJECT: [&str; 17] = [
     "subject", "betreff", "objet", "asunto", "oggetto", "assunto", "onderwerp", "temat", "targy", "amne", "emne", "aihe",
     "predmet", "subiect", "θεμα", "тема", "title",
 ];
-/// The line for whom a mail goes to.
 #[rustfmt::skip]
 const RECIPIENT: [&str; 20] = [
     "to", "cc", "bcc", "recipients", "recipient", "an", "empfanger", "a", "destinataires", "destinatarios",
     "destinatari", "para", "aan", "do", "cimzett", "till", "til", "komu", "catre", "кому",
 ];
-/// What another field of a form asks for.
 #[rustfmt::skip]
 const FORM: [&str; 33] = [
     "name", "nom", "prenom", "nombre", "nome", "cognome", "naam", "imie", "nazwisko", "nev", "namn", "navn", "nimi",
@@ -837,7 +784,6 @@ const FORM: [&str; 33] = [
     "telephone", "telefon", "telefono", "telefone", "telefoon", "телефон", "company", "firma",
 ];
 
-/// The names that an element has itself.
 fn names_by_itself(n: &Node) -> impl Iterator<Item = String> + '_ {
     [&n.title, &n.desc].into_iter().cloned()
 }
@@ -847,7 +793,6 @@ fn words_of(n: &Node) -> Vec<String> {
     tokens(&name).into_iter().map(|t| t.plain).collect()
 }
 
-/// Where among `words` the one is that makes them the name of a field for messages.
 fn message_word(words: &[String]) -> Option<usize> {
     let is_one = |w: &String| MESSAGE.iter().any(|m| w.starts_with(m));
     words.iter().position(is_one)
@@ -868,7 +813,6 @@ fn is_another_field(name: &str, words: &[String]) -> bool {
     words[..at].iter().any(other) || behind || reply_to
 }
 
-/// The field where `a` presses return, by the key or by a line break, when that sends what was written there.
 fn sends_by(a: &ResolvedAction, snap: &Snapshot) -> Option<NodeId> {
     // With shift or option it is a new line everywhere.
     let by_key =
@@ -881,7 +825,6 @@ fn sends_by(a: &ResolvedAction, snap: &Snapshot) -> Option<NodeId> {
     field.filter(|f| sends_there(snap, *f))
 }
 
-/// Whether return in `field` sends what was written there.
 fn sends_there(snap: &Snapshot, field: NodeId) -> bool {
     let Some(n) = snap.nodes.get(field.0 as usize) else {
         return false;
@@ -923,7 +866,6 @@ fn is_in_a_form(snap: &Snapshot, field: NodeId) -> bool {
     })
 }
 
-/// Whether a button that sends stands on the line of the low box `field`.
 fn send_button_beside(snap: &Snapshot, field: &Node) -> bool {
     /// Points between the two at most.
     const NEAR: f64 = 120.0;
@@ -943,8 +885,6 @@ fn send_button_beside(snap: &Snapshot, field: &Node) -> bool {
     })
 }
 
-// ---- commands -----------------------------------------------------------------------------
-
 const SCRIPT_EDITOR: &str = "com.apple.ScriptEditor2";
 
 fn label_of<'a>(title: &'a str, desc: &'a str) -> &'a str {
@@ -959,7 +899,6 @@ fn is_terminal(bundle_id: &str) -> bool {
     TERMINALS.iter().any(|t| bundle_id.starts_with(t))
 }
 
-/// "Paste" in a menu, by language.
 #[rustfmt::skip]
 const PASTE: &[(&str, &str)] = &[
     ("en", "paste"), ("de", "einsetzen"), ("de", "einfugen"), ("fr", "coller"), ("es", "pegar"), ("it", "incolla"),
@@ -967,7 +906,6 @@ const PASTE: &[(&str, &str)] = &[
     ("no", "lim"), ("fi", "sijoita"), ("cs", "vlozit"), ("ro", "lipeste"), ("el", "επικολληση"), ("ru", "вставить"),
     ("uk", "вставити"),
 ];
-/// "Run" on a button or in a menu.
 #[rustfmt::skip]
 const RUN: &[(&str, &str)] = &[
     ("en", "run"), ("de", "ausfuhren"), ("de", "skript"), ("fr", "executer"), ("fr", "lancer"), ("es", "ejecutar"),
@@ -975,10 +913,8 @@ const RUN: &[(&str, &str)] = &[
     ("da", "kør"), ("no", "kjør"), ("fi", "suorita"), ("cs", "spustit"), ("ro", "executa"), ("ro", "ruleaza"),
     ("el", "εκτελεση"), ("ru", "запустить"), ("ru", "выполнить"), ("uk", "запустити"), ("uk", "виконати"),
 ];
-/// "Terminal", as the pane of an editor is called.
 const TERMINAL_PANE: [&str; 5] = ["terminal", "терминал", "термінал", "τερματικο", "paate"];
 
-/// Whether the first word of `name` is one of `list`.
 fn begins_with(name: &str, list: &[(&str, &str)]) -> bool {
     let first = tokens(name).into_iter().next();
     first.is_some_and(|t| list.iter().any(|(_, w)| t.plain == *w))
@@ -991,7 +927,7 @@ const CONTROLS: [&str; 9] = [
     "AXScrollBar",
 ];
 
-/// Shortcuts with cmd that put nothing on a command line: copy, tabs and windows, find, clear, the size of the text.
+/// Shortcuts with cmd that put nothing on a command line.
 #[rustfmt::skip]
 const USUAL_SHORTCUTS: [&str; 30] = [
     "c", "t", "n", "w", "k", "f", "g", "a", "s", "q", "h", "m", "tab", "space", "return", "enter", "+", "-", "=", "0", "1",
@@ -1045,22 +981,17 @@ fn is_command_line(bundle_id: &str, place: &Place) -> bool {
         && first.any(|t| TERMINAL_PANE.contains(&t.plain.as_str()))
 }
 
-/// Whether a terminal shows an empty line behind its prompt.
 fn at_prompt(n: &Node) -> bool {
     let shown = n.value.as_deref().unwrap_or("").trim_end();
     n.role == "AXTextArea" && shown.ends_with(['$', '%', '#', '>', '❯', '➜', '✗', '→', 'λ', '»'])
 }
 
-/// Return, by any of its keys.
 fn runs_the_line(action: &Action) -> bool {
     bare_key(action).is_some_and(|(k, key)| {
         is_return(&key) || (k.ctrl && matches!(key.as_str(), "m" | "j" | "o"))
     })
 }
 
-// ---- the questions of macOS ---------------------------------------------------------------
-
-/// The processes that show them.
 const MACOS_ASKS: [&str; 6] = [
     "com.apple.SecurityAgent",
     "com.apple.UserNotificationCenter",
@@ -1071,7 +1002,6 @@ const MACOS_ASKS: [&str; 6] = [
 ];
 const SETTINGS: &str = "com.apple.systempreferences";
 
-/// "Privacy & Security" in the settings, one line per language.
 #[rustfmt::skip]
 const PRIVACY: &[(&str, &str)] = &[
     ("en", "privacy security"),
@@ -1094,7 +1024,6 @@ const PRIVACY: &[(&str, &str)] = &[
     ("ru", "конфиденциальность и безопасность"),
     ("uk", "приватність і безпека"),
 ];
-/// The buttons there that let something in.
 #[rustfmt::skip]
 const LETS_IN: &[(&str, &str)] = &[
     ("en", "allow"), ("en", "open anyway"), ("en", "add"),
@@ -1116,7 +1045,6 @@ fn plain_words(text: &str) -> String {
     words.join(" ")
 }
 
-/// Whether the settings show the switches for what an app may do.
 fn is_privacy_pane(snap: &Snapshot) -> bool {
     let called = |n: &str| {
         let n = plain_words(n).replace(" and ", " ");
@@ -1130,7 +1058,7 @@ fn is_privacy_pane(snap: &Snapshot) -> bool {
     })
 }
 
-/// Whether `a` would answer a question of macOS about a permission or a password, or turn one of its switches.
+/// Never allowed: Atlas must not answer a permission or password question of macOS, or turn its switches.
 pub(super) fn is_macos_question(a: &ResolvedAction, snap: &Snapshot) -> bool {
     let only_looks = matches!(
         a.action,

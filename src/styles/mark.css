@@ -1,4 +1,3 @@
-/* The colour of the Atlas mark (ui/Mark.tsx), the one accent of the app, in the window and on the screen. */
 :root {
   --mark: #3f74f2;
   --mark-ball: #0f2f7d;

@@ -1,23 +1,4 @@
-//! The real macOS `Platform`: turns the adapters of this folder into the `Parts` the handle
-//! runs. Nothing here is unit-tested (it needs the real desktop); the end-to-end run is the test.
-//!
-//! `start` order, so that the kill switch is armed before anything can act:
-//! 1. Accessibility (`AXIsProcessTrusted`), else `NeedsPermission` with the settings path;
-//! 2. the input tap in takeover mode (Esc-Esc, user pause, Secure Event Input blindness);
-//! 3. the AX observer and the frontmost tracker, both logging into one `EventLog`;
-//! 4. the line to the voice (best effort: without it the rest of Atlas still runs).
-//!
-//! The pieces:
-//! - `MacDesk` is the `DeskPort`. A snapshot takes `MacAct::snapshot`, gets a unique non-zero
-//!   `SnapshotId` and keeps its `MacAct` (the live element table) in a `SnapshotTable`; a `Perform`
-//!   acts through the `MacAct` of the snapshot it was resolved on, or is refused as `StaleRef`.
-//!   Every `MacAct` gets the live gate (`act_gate`: kill flag, epoch, takeover cell, a LIVE
-//!   `hands_off()`) and a reader of the observer log as its event source.
-//! - The frontmost source also points the AX observer at the frontmost app.
-//! - What the voice hears reaches the loop through `forward_voice_with` (with the handle's "name required" setting),
-//!   which bumps the epoch before it forwards a command `final` said to Atlas.
-//! - The planner is the `PlannerDriver`. A planner that is a program, such as `claude -p`, is killed with the run (guards
-//!   are dropped, the port's `Drop` kills its process groups) and by a watchdog if Atlas itself is killed.
+//! The macOS `Platform`. `start` order matters: the input tap (the kill switch) is armed before anything can act.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
@@ -63,10 +44,8 @@ use crate::atlas::walk::WalkBudget;
 use crate::atlas::{Parts, Platform, StartEnv, StartError};
 use crate::voice::Voice;
 
-/// Recent snapshots whose element tables stay usable: the one being acted on, the one a parked
-/// confirmation was asked on, and a few more for planner lines that name an earlier one.
+/// More than one: a parked confirmation or a planner line may name an earlier snapshot.
 const KEPT_SNAPSHOTS: usize = 8;
-/// Desktop events kept for the runtime and the actuator's verification.
 const EVENT_LOG_CAPACITY: usize = 1024;
 
 const NEEDS_ACCESSIBILITY: &str =
@@ -78,7 +57,7 @@ pub fn trusted() -> bool {
     unsafe { AXIsProcessTrusted() }
 }
 
-/// The system sound behind each earcon (all in `/System/Library/Sounds`, quiet and short).
+/// In `/System/Library/Sounds`.
 fn earcon_sound(e: Earcon) -> &'static str {
     match e {
         Earcon::Heard => "/System/Library/Sounds/Tink.aiff",
@@ -89,8 +68,7 @@ fn earcon_sound(e: Earcon) -> &'static str {
     }
 }
 
-/// Plays each earcon with `afplay` on a thread that waits for it, so the event loop never blocks and
-/// no zombie is left. The `sounds` setting is read on every play: a change applies at once.
+/// `afplay` on its own thread: the loop never blocks and no zombie is left. The setting is read on every play.
 fn earcon_player(data_dir: Option<PathBuf>) -> EarconPlayer {
     Box::new(move |e| {
         if let Some(dir) = &data_dir {
@@ -124,9 +102,7 @@ fn earcon_player(data_dir: Option<PathBuf>) -> EarconPlayer {
 }
 
 pub struct MacPlatform {
-    /// Where spoken requests come from.
     pub voice: Option<Arc<Voice>>,
-    /// The app data dir: the planner's daily cap setting and usage count (`usage.rs`).
     pub data_dir: Option<PathBuf>,
 }
 
@@ -152,7 +128,6 @@ impl Platform for MacPlatform {
                 }
             },
         )?);
-        // `None`: notifications only (the app spins the main run loop), no poller thread.
         let frontmost = Arc::new(
             MacFrontmost::start_publishing(env.own_pid, log.clone(), None, Some(cell.clone()))
                 .map_err(|m| {
@@ -160,8 +135,7 @@ impl Platform for MacPlatform {
                 })?,
         );
         let voice = self.voice.as_ref().and_then(|v| start_voice(v, env));
-        // A command that starts with no app known asks the window server for it (the tracker only
-        // learns activations, and the user may speak right after Atlas started).
+        // The tracker only learns activations, and the user may speak right after Atlas started.
         let probe: FrontmostProbe = {
             let (frontmost, own_pid) = (frontmost.clone(), env.own_pid);
             Box::new(move || {
@@ -177,7 +151,6 @@ impl Platform for MacPlatform {
             frontmost.clone(),
             observer.clone(),
         ))));
-        // The app behind Atlas, for a command given while a window of Atlas is in front.
         sources.push(Box::new(BehindOwnSource::new({
             let frontmost = frontmost.clone();
             Box::new(move || frontmost.behind())
@@ -215,7 +188,7 @@ impl Platform for MacPlatform {
                         Arc::new(SystemClock),
                         self.data_dir.clone(),
                     );
-                    // The planner sees the screen as the user sees it, its own cursor and drawings included.
+                    // The planner sees the screen as the user does, Atlas's own cursor and drawings included.
                     deps.capturer = Some(Arc::new(
                         MacCapturer::new(env.own_pid).without(env.denied.clone()),
                     ));
@@ -240,7 +213,6 @@ impl Platform for MacPlatform {
             frontmost_probe: Some(probe),
             // The same fuzzy match `open` launches with: a name it would not find is free speech.
             app_probe: Some(Box::new(super::launch::knows_app)),
-            // The person sees the AI cursor arrive before each click.
             glide: Some(Box::new(std::thread::sleep)),
             earcon: Some(earcon_player(self.data_dir.clone())),
             guards,
@@ -266,7 +238,7 @@ impl Platform for MacPlatform {
     }
 }
 
-/// The frontmost app, and the AX observer follows it (one registration set, on the app being driven).
+/// The AX observer follows the frontmost app.
 fn frontmost_reader(
     frontmost: Arc<MacFrontmost>,
     observer: Arc<MacObserver>,
@@ -283,17 +255,12 @@ fn frontmost_reader(
     })
 }
 
-/// A `MacAct` that may be moved to the executor thread.
 struct SendAct(MacAct);
 
-// SAFETY: a `MacAct` holds CoreFoundation objects (AX element references, constant strings and arrays)
-// that are not marked `Send` by the bindings. CF reference counting is atomic and the AX API may be
-// called from any thread, one call at a time. The desk is built on the starting thread, moved once
-// onto the executor thread and from then on used only there (`Executor` calls its `DeskPort` serially
-// from one thread), so no two threads ever touch one `MacAct` concurrently.
+// SAFETY: CF reference counting is atomic and AX may be called from any thread, one call at a time. The desk is
+// moved once to the executor thread and used only there, so no two threads touch one `MacAct`.
 unsafe impl Send for SendAct {}
 
-/// A menu bar's reader that may be moved to the planner's thread.
 struct SendMenus(Menus<MacMenuBar>);
 
 // SAFETY: as for `SendAct`: it is made on the starting thread, moved once to the planner's thread and used only there.
@@ -313,14 +280,12 @@ struct MacDesk {
     epoch: Arc<EpochCell>,
     kill: Arc<AtomicBool>,
     cell: Arc<TakeoverCell>,
-    /// The epoch of the `Perform` in progress, read by every `MacAct` gate.
+    /// Epoch of the `Perform` in progress, read by every `MacAct` gate.
     expected: Arc<AtomicU64>,
-    /// Which apps showed no evidence for their last key. One per desk: the per-snapshot `MacAct`
-    /// handles die with their snapshot, this memory must outlive them.
+    /// Apps that showed no evidence for their last key; outlives the per-snapshot `MacAct`s.
     key_quiet: KeyQuiet,
-    /// What a field showed after the last act.
     shown: Option<String>,
-    /// The keys and the mouse button that are down. Dropped with the desk, they come up.
+    /// Held keys and buttons come up when the desk is dropped.
     holds: Arc<Holds>,
 }
 
@@ -332,11 +297,9 @@ impl MacDesk {
     }
 }
 
-/// How long a launch waits for the new app to come to the front before it reports "sent" with no
-/// evidence.
+/// How long a launch waits for the app to come to the front.
 const LAUNCH_VERIFY: Duration = Duration::from_millis(2_000);
 
-/// The browser in front while a link opens in it.
 struct FrontBrowser<'a> {
     pid: i32,
     events: &'a EventReader,
@@ -363,14 +326,9 @@ impl LinkIo for FrontBrowser<'_> {
 }
 
 impl MacDesk {
-    /// "open <app>" with no snapshot behind it. Same checks as any act (the live gate, the argv
-    /// rules of `choose_mechanism`), the same launch as the actuator's (`launch::open_app`). The
-    /// verification is the app coming to the front: an `AppActivated` in the log within `wait`.
-    /// A link whose browser is in front already activates nothing: there the page has to change (`link_opened`).
-    ///
-    /// Also the path of `OpenUrl`, whatever snapshot the planner issued it on: a link needs no
-    /// target app, and the snapshot's app may have been closed or its handle evicted since (that
-    /// went to `StaleRef` before).
+    /// Launches with no snapshot, under the same gate and argv rules as any act. Also every `OpenUrl`: a link
+    /// needs no target app, and its snapshot may be gone. A browser already in front activates nothing, so there
+    /// the page has to change.
     fn open_detached(
         &mut self,
         action: &ResolvedAction,
@@ -405,7 +363,7 @@ impl MacDesk {
             }
             _ => None,
         };
-        // Without its page there is nothing to compare: the activation is waited for, as for any launch.
+        // Without its page there is nothing to compare, so the activation is waited for.
         let before = link.and_then(|(pid, url)| Some((pid, url, front_page(pid)?)));
         // Those reads took time: the kill switch right before the act.
         if let Err(r) = gate() {
@@ -452,8 +410,7 @@ impl MacDesk {
 }
 
 impl MacDesk {
-    /// A screenshot needs no target app: the live gate, then `screencapture` to the Desktop and the
-    /// clipboard. Verified when the file exists.
+    /// Needs no target app. Verified when the file exists.
     fn screenshot_detached(&mut self, rect: Option<Rect>, epoch: Epoch) -> Actuation {
         if let Err(r) = act_gate(&self.epoch, epoch, &self.kill, &self.cell, hands_off()) {
             return Actuation {
@@ -501,7 +458,7 @@ impl DeskPort for MacDesk {
             self.cell.clone(),
             self.expected.clone(),
         );
-        // Events seen from now on, which is what the actuator checks an act against.
+        // The actuator checks an act against events seen from now on.
         let reader = self.log.reader();
         let act = act
             .with_gate(move || {
@@ -527,11 +484,10 @@ impl DeskPort for MacDesk {
         anchor: Option<&Anchor>,
         epoch: Epoch,
     ) -> Actuation {
-        // What another task held is not this one's, and its gate would be asked about this one's epoch from here on.
+        // Release what another task held: its gate would be asked about this epoch from here on.
         if self.expected.swap(epoch.0, Ordering::SeqCst) != epoch.0 {
             self.holds.release_all();
         }
-        // `SnapshotId(0)` is the runtime's "no snapshot": a launch by name with no target app.
         match &action.action {
             Action::OpenApp(_) if snap == OPEN_EARLY => {
                 return self.open_detached(action, epoch, Duration::ZERO)
@@ -575,8 +531,7 @@ impl DeskPort for MacDesk {
     }
 }
 
-/// The line from the listener to the loop. Dropping it cuts the line, which ends the forwarder's thread. Nobody waits for
-/// that: its loop is gone already.
+/// Dropping it cuts the line, which ends the forwarder's thread.
 struct VoiceGuard {
     voice: Arc<Voice>,
 }
@@ -588,7 +543,7 @@ impl Drop for VoiceGuard {
     }
 }
 
-/// What is heard goes to the loop from now on; `None` when the thread for it cannot be started.
+/// `None` when the thread cannot be started.
 fn start_voice(voice: &Arc<Voice>, env: &StartEnv) -> Option<VoiceGuard> {
     let forwarder = forward_voice_with(
         voice.connect(),

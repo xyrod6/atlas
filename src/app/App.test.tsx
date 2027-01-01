@@ -1,4 +1,3 @@
-// The main window against the made-up backend: what a person sees and does.
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -152,7 +151,6 @@ describe("the setup", () => {
     expect(button("Continue")).toBeInTheDocument();
   });
 
-  /** The last step of Screen Recording and the text while macOS waits: one sentence, with the words of the dialog. */
   const ASKS = "macOS asks once more: “Atlas is requesting to bypass the system private window picker and directly access your screen and audio.” Click “Allow”.";
 
   describe("the second question of macOS about the screen", () => {
@@ -165,7 +163,6 @@ describe("the setup", () => {
       expect(row()).toHaveTextContent("about every 30 days");
       expect(row()).toHaveAttribute("data-granted", "false");
       expect(button("Do this later")).toBeInTheDocument();
-      // Leaving and coming back does not ask a second time while macOS waits.
       await click("Do this later");
       await click("Back");
       expect(row()).toHaveTextContent(ASKS);
@@ -488,7 +485,6 @@ describe("the setup", () => {
     await act(() => b.emit("atlas://transcript", { type: "transcript", session: 1, text: "open the note", stage: "final" }));
     expect(page).not.toHaveTextContent("I can’t hear you.");
     await state("thinking");
-    // While the work is still under way.
     await say("Looking for your note.");
     expect(page).toHaveTextContent("Looking for your note.");
     await say("Which note do you mean?", "ask");
@@ -696,7 +692,6 @@ describe("the planner cards", () => {
     await click("Use it");
     expect(body()).toContain("your screen stay on your Mac");
     expect(JSON.stringify({ ...localStorage })).not.toContain("9999");
-    // Also after another choice in between.
     await choose("No planner");
     await choose("Use a model on this Mac");
     expect(screen.getByLabelText("Address")).toHaveValue("http://localhost:9999/v1");
@@ -1080,6 +1075,28 @@ describe("Home", () => {
     await act(() => b.emit("atlas://state", { type: "state", state: "acting", voice: "absent", reason: null }));
     await click("Stop");
     expect(b.called("atlas_stop")).toHaveLength(1);
+  });
+
+  it("says that Atlas waits for a moment on the screen, and offers Stop", async () => {
+    const b = await start(settled());
+    await act(() => b.emit("atlas://state", { type: "state", state: "waiting", voice: "connected", reason: null }));
+    expect(heading()).toBe("Waiting for the right moment");
+    expect(button("Stop")).toBeInTheDocument();
+  });
+
+  it("Fast model: names a model of the person's own, and what is wrong with it", async () => {
+    const f = settled();
+    f.model.other_model = { folder: "/Users/dev/my-model", problem: null };
+    const b = await start(f);
+    await go("Fast model");
+    const page = screen.getByRole("main");
+    expect(page).toHaveTextContent("Using your own model from /Users/dev/my-model. Atlas has not checked it.");
+    const problem = "The folder in small_model_folder has no config.json or no atlas.json.";
+    await act(() => b.setModel({ other_model: { folder: "/Users/dev/my-model", problem } }));
+    expect(page).toHaveTextContent(`Your own model in /Users/dev/my-model cannot be used, so no fast model is running. ${problem}`);
+    expect(page).not.toHaveTextContent("Using your own model");
+    await act(() => b.setModel({ other_model: null }));
+    expect(page).not.toHaveTextContent(/your own model/i);
   });
 
   it("lists what was said and what became of it", async () => {

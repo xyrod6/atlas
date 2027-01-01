@@ -1,48 +1,39 @@
-//! The commands of an app's menu bar, for the questions of a model that knows them (`commands`).
-//! They are read through accessibility, no menu is opened, as the training script read them for the
-//! training. `commands_tests.rs` is the spec.
-//!
-//! A read asks the app once for every menu and every entry (LibreOffice: about 780 times). Within a task the
-//! entries are kept: then only the menus' lists and the entries with a shortcut are asked again (about 150), because
-//! names ("Copy “a.txt”") and what is enabled change with every step. When a menu has other entries than before,
-//! everything is read anew. An entry without a shortcut is kept as it was read then, and is not asked again.
+//! The commands of an app's menu bar, read through accessibility as the training script read them. Entries are
+//! cached within a task: a full read of LibreOffice asks the app about 780 times, a repeat about 150.
 
 use std::cmp::Reverse;
 
 use crate::atlas::action::KeyCombo;
 use crate::atlas::actuate::{key_code, title_matches};
 
-/// An entry of a menu, its shortcut written as the question shows it ("cmd+shift+n").
+/// The shortcut is written like "cmd+shift+n".
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Command {
     pub name: String,
     pub shortcut: String,
     pub enabled: bool,
-    /// The title of the menu of the bar that it is in; "" for a key.
+    /// "" for a key.
     pub menu: String,
-    /// Of an entry without a shortcut, the titles that lead to it, from the bar; else empty.
+    /// Titles from the bar, only for an entry without a shortcut.
     pub path: Vec<String>,
 }
 
-/// What reads the commands of the app with this pid; `true`: a new task, nothing of an earlier read counts.
-/// `None`: the menu bar cannot be read, or not in time.
+/// Takes the pid, and `true` for a new task.
 pub type MenuReader = Box<dyn FnMut(i32, bool) -> Option<Vec<Command>> + Send>;
 
-/// An entry of the menu bar or of a menu.
 pub struct Item<E> {
     pub title: String,
-    /// The title is empty because it could not be read, not because there is none.
+    /// The title could not be read, as opposed to there being none.
     pub unread: bool,
     pub enabled: bool,
     pub shortcut: String,
-    /// The menus it opens.
     pub under: Vec<E>,
 }
 
-/// A menu bar; `None` is a read that failed.
+/// `None` is a read that failed.
 pub trait MenuSource {
     type El;
-    /// A read of the whole bar begins: its time runs from now.
+    /// Starts the time budget of a read.
     fn begin(&self);
     fn bar(&self, pid: i32) -> Option<Vec<Self::El>>;
     fn entries(&self, menu: &Self::El) -> Option<Vec<Self::El>>;
@@ -50,7 +41,6 @@ pub trait MenuSource {
     fn same(&self, a: &Self::El, b: &Self::El) -> bool;
 }
 
-/// Submenus further down than this are not looked into.
 const DEPTH: usize = 2;
 
 enum Kept<E> {
@@ -61,14 +51,12 @@ enum Kept<E> {
 
 struct Menu<E> {
     el: E,
-    /// The title of the menu of the bar that it is under.
     top: String,
     entries: Vec<E>,
-    /// The entries that count, by their place.
+    /// By their place.
     kept: Vec<(usize, Kept<E>)>,
 }
 
-/// The menu bar of the app that was read last.
 pub struct Menus<S: MenuSource> {
     src: S,
     pid: i32,
@@ -86,8 +74,7 @@ impl<S: MenuSource> Menus<S> {
         }
     }
 
-    /// The commands in the order of the menu bar, without the menus that are never offered: Apple's and the app's
-    /// own (the first two), Window, Help and Services.
+    /// Never offers the first two menus (Apple's and the app's), Window, Help or Services.
     pub fn commands(&mut self, pid: i32, fresh: bool) -> Option<Vec<Command>> {
         self.src.begin();
         let bar = self.src.bar(pid)?;
@@ -116,12 +103,10 @@ impl<S: MenuSource> Menus<S> {
     }
 }
 
-/// Most entries that are offered for one that is not there.
 const CLOSEST: usize = 8;
 
-/// Of a menu path that surely is not in the menu bar, what there is in its place, written as in a `menu` line: the
-/// entries of its menu, or the menus, those first that share most words with it. `None`: it is there, or nobody can
-/// tell. A menu without entries, or a submenu, may fill in only when it is opened.
+/// Suggests what there is instead. `None` when it is there or nobody can tell: a submenu may fill in only when
+/// it is opened.
 pub fn not_in_menu<S: MenuSource>(src: &S, pid: i32, path: &[String]) -> Option<Vec<String>> {
     src.begin();
     let mut level = src.bar(pid)?;
@@ -183,7 +168,7 @@ fn read<S: MenuSource>(
     for (i, e) in entries.iter().enumerate() {
         let it = src.item(e)?;
         if it.title.is_empty() {
-            continue; // a separator
+            continue;
         }
         if !it.under.is_empty() && depth < DEPTH {
             if !is_services(&it.title) {
@@ -213,7 +198,6 @@ fn read<S: MenuSource>(
     })
 }
 
-/// The commands of a menu that was read before.
 fn again<S: MenuSource>(src: &S, menu: &Menu<S::El>, out: &mut Vec<Command>) -> Option<()> {
     // Asking for the entries is also what makes the app say anew which of them are enabled.
     let now = src.entries(&menu.el)?;
@@ -234,8 +218,7 @@ fn again<S: MenuSource>(src: &S, menu: &Menu<S::El>, out: &mut Vec<Command>) -> 
     Some(())
 }
 
-/// The shortcut of an entry as the training wrote it: ("S", 0, None) is "cmd+s". Of `mods` 1 is shift, 2 option,
-/// 4 control and 8 "without command".
+/// `mods`: 1 shift, 2 option, 4 control, 8 "without command".
 pub fn shortcut(char: &str, mods: i64, virtual_key: Option<i64>) -> String {
     let named = |c: char| {
         Some(match c {
@@ -310,7 +293,6 @@ fn virtual_name(code: i64) -> Option<&'static str> {
     })
 }
 
-/// The keys of a shortcut; `None`: one of them has no key that Atlas knows.
 pub fn combo(shortcut: &str) -> Option<KeyCombo> {
     let (mods, key) = shortcut.rsplit_once('+').unwrap_or(("", shortcut));
     key_code(key)?;

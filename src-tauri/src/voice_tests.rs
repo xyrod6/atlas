@@ -3,7 +3,6 @@ use crate::atlas::speech::{EndReason, MAX_TEXT_BYTES};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::RecvTimeoutError;
 
-/// An ear without a microphone: a test says what it hears.
 pub struct FakeEar {
     pub microphone: Mutex<Microphone>,
     pub log: Arc<Mutex<Vec<String>>>,
@@ -25,7 +24,6 @@ impl FakeEar {
         }
     }
 
-    /// Somebody begins to speak.
     pub fn starts(&self, session: u64) {
         self.hears(Heard::Event(SpeechEvent::SpeechStart {
             session,
@@ -83,7 +81,6 @@ impl Ear for FakeEar {
     }
 }
 
-/// A `Voice` that listens in this way, with a microphone and a model.
 pub fn listening(how: &str) -> Arc<Voice> {
     listening_with_ear(how).0
 }
@@ -94,7 +91,6 @@ pub fn listening_with_ear(how: &str) -> (Arc<Voice>, Arc<FakeEar>) {
     (s.voice, s.ear)
 }
 
-/// A model that is there, or not.
 struct There(bool);
 
 impl SpeechModel for There {
@@ -302,7 +298,6 @@ fn a_new_engine_gets_nothing_that_was_meant_for_the_one_before() {
     assert!(old.try_recv().is_err() && new.try_recv().is_err());
 }
 
-/// Set to `always`, with an engine.
 fn always(microphone: Microphone, model: bool) -> (Set, Receiver<SpeechEvent>) {
     let s = set_up(microphone, model);
     let rx = s.voice.connect();
@@ -310,14 +305,12 @@ fn always(microphone: Microphone, model: bool) -> (Set, Receiver<SpeechEvent>) {
     (s, rx)
 }
 
-/// A second goes by on a Mac that somebody uses.
 fn second(s: &Set) -> bool {
     s.locked.store(false, Ordering::SeqCst);
     assert!(!s.voice.keep_listening());
     s.voice.status().listening
 }
 
-/// As if the last failure were long ago.
 fn long_after(s: &Set) {
     lock(&s.voice.failures).last = Instant::now().checked_sub(Duration::from_secs(61));
 }
@@ -411,7 +404,6 @@ fn while_the_screen_is_locked_nothing_is_heard_in_any_mode() {
         let s = set_up(Microphone::Granted, true);
         let rx = s.voice.connect();
         mode(&s, how);
-        // It gets locked while the microphone is open.
         s.voice.shortcut_pressed(true);
         s.voice.keep_listening();
         assert!(s.voice.status().listening, "{how}");
@@ -423,7 +415,6 @@ fn while_the_screen_is_locked_nothing_is_heard_in_any_mode() {
         );
         assert!(s.voice.keep_listening());
         assert!(!s.voice.status().listening, "{how}");
-        // And nobody can open it then, not even for a test.
         s.voice.shortcut_pressed(false);
         s.voice.shortcut_pressed(true);
         assert!(s.voice.test(true).is_err());
@@ -432,7 +423,6 @@ fn while_the_screen_is_locked_nothing_is_heard_in_any_mode() {
             s.ear.log().iter().filter(|l| l.starts_with("open")).count(),
             1
         );
-        // Right after it is unlocked it listens as ever.
         s.voice.shortcut_pressed(false);
         s.locked.store(false, Ordering::SeqCst);
         s.voice.shortcut_pressed(true);
@@ -488,7 +478,6 @@ fn a_spoken_yes_counts_only_while_a_key_is_held() {
     }
 }
 
-/// The ear has a problem, as `atlas-voice` tells it.
 fn trouble(code: &str) -> Heard {
     Heard::Event(SpeechEvent::Error {
         session: None,
@@ -516,7 +505,7 @@ fn when_the_mac_goes_to_sleep_it_closes_and_when_the_app_quits_the_model_goes_to
         let _rx = s.voice.connect();
         mode(&s, how);
         s.voice.shortcut_pressed(true);
-        s.voice.close();
+        s.voice.close("asleep");
         assert!(!s.voice.status().listening);
         // The key that was held comes up after the sleep.
         s.voice.shortcut_pressed(false);
@@ -540,7 +529,6 @@ fn a_microphone_that_fails_ends_the_listening_and_the_next_press_opens_it_again(
         assert!(matches!(rx.try_recv(), Ok(SpeechEvent::Error { .. })));
         s.voice.shortcut_pressed(true);
         assert!(s.voice.status().listening, "{code}");
-        // In a test the settings say why.
         s.voice.test(true).unwrap();
         s.ear.hears(trouble(code));
         assert!(!s.voice.status().listening, "{code}");
@@ -640,4 +628,110 @@ fn the_status_is_what_the_windows_expect() {
     }
     assert_eq!(v["listening"], false);
     assert!(v["total_bytes"].is_u64());
+}
+
+fn logged() -> Vec<String> {
+    (logfile::seen().iter())
+        .filter_map(|l| Some(l.strip_prefix("[atlas-voice] ")?.to_string()))
+        .collect()
+}
+
+#[test]
+fn the_log_says_when_and_why_the_microphone_opens_and_closes() {
+    let s = set_up(Microphone::Granted, true);
+    s.voice.shortcut_pressed(true);
+    assert_eq!(logged(), ["microphone not opened for=hold why=atlas off"]);
+    let _rx = s.voice.connect();
+    s.voice.shortcut_pressed(true);
+    s.voice.shortcut_pressed(false);
+    mode(&s, "toggle");
+    s.voice.shortcut_pressed(true);
+    s.voice.shortcut_pressed(false);
+    s.voice.shortcut_pressed(true);
+    s.voice.test(true).unwrap();
+    s.voice.away(Away::Asleep, true);
+    s.voice.away(Away::Asleep, false);
+    assert_eq!(
+        logged(),
+        [
+            "microphone open why=hold",
+            "microphone closed why=released",
+            "microphone open why=toggle",
+            "microphone closed why=pressed again",
+            "microphone open why=test",
+            "microphone closed why=asleep",
+        ]
+    );
+}
+
+#[test]
+fn in_always_the_log_says_once_why_it_stays_closed() {
+    let s = set_up(Microphone::Granted, true);
+    mode(&s, "always");
+    for _ in 0..3 {
+        s.voice.keep_listening();
+    }
+    let _rx = s.voice.connect();
+    *lock(&s.ear.microphone) = Microphone::Denied;
+    for _ in 0..3 {
+        s.voice.keep_listening();
+    }
+    *lock(&s.ear.microphone) = Microphone::Granted;
+    for _ in 0..3 {
+        s.voice.keep_listening();
+    }
+    s.voice.disconnect();
+    s.voice.keep_listening();
+    assert_eq!(
+        logged(),
+        [
+            "microphone stays closed why=atlas off",
+            "microphone stays closed why=no permission",
+            "microphone open why=always",
+            "microphone closed why=atlas off",
+            "microphone stays closed why=atlas off",
+        ]
+    );
+}
+
+#[test]
+fn the_log_says_why_something_said_is_no_request_and_never_what_it_was() {
+    let s = set_up(Microphone::Granted, true);
+    let locked = Arc::new(AtomicBool::new(false));
+    let now = locked.clone();
+    s.voice
+        .locked_by(Arc::new(move || now.load(Ordering::SeqCst)));
+    let _rx = s.voice.connect();
+    s.voice.shortcut_pressed(true);
+    logged();
+    s.ear.says(1, "open my secrets");
+    assert!(logged().is_empty(), "it was taken");
+    s.ear.says(2, &"word ".repeat(20_000));
+    locked.store(true, Ordering::SeqCst);
+    s.ear.says(3, "open my secrets");
+    locked.store(false, Ordering::SeqCst);
+    for (n, reason) in [EndReason::Final, EndReason::Empty, EndReason::Cancel]
+        .into_iter()
+        .enumerate()
+    {
+        s.ear.hears(Heard::Event(SpeechEvent::End {
+            session: 4 + n as u64,
+            seq: 0,
+            ts_ms: 0,
+            reason,
+        }));
+    }
+    s.voice.disconnect();
+    s.ear.says(9, "open my secrets");
+    assert_eq!(
+        logged(),
+        [
+            "utterance dropped why=too long",
+            "utterance dropped why=locked words=3",
+            "utterance dropped why=no words in it",
+            "utterance dropped why=the microphone closed",
+            "microphone closed why=atlas off",
+            "utterance dropped why=atlas off",
+        ]
+    );
 }

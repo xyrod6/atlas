@@ -1,8 +1,4 @@
-//! What Atlas hears: the microphone, speech detection and speech to text, all of it on this Mac.
-//!
-//! The sound is only ever in memory, until its words are known. Neither it nor the words are written to disk, logged or
-//! sent anywhere by this crate; the words go to the sink, and what that does with them is its user's business.
-//!
+//! The sound is only ever in memory. Neither it nor the words are written to disk, logged or sent anywhere by this crate.
 //! The microphone is open from `talk_begin` until shortly after `talk_end`, and while listening is on. At no other time.
 //!
 //! ```no_run
@@ -61,7 +57,6 @@ pub struct Config {
     pub level: Option<LevelSink>,
 }
 
-/// While nothing happens, this often the time is looked at.
 const TICK: Duration = Duration::from_millis(30);
 
 enum Message {
@@ -72,7 +67,6 @@ enum Message {
 
 /// Loads the speech model; called on the thread that will run it.
 type Load = Box<dyn FnOnce() -> Result<Box<dyn Recognize>, String> + Send>;
-/// The same for the detector.
 type Detector = Box<dyn FnOnce() -> Result<Box<dyn Detect>, String> + Send>;
 
 /// The listener, running. Every call returns at once; what comes of it is told to the sink. Dropping it closes the
@@ -159,7 +153,6 @@ impl Voice {
         })
     }
 
-    /// The key of hold-to-talk goes down: the microphone opens, and an utterance begins.
     pub fn talk_begin(&self) {
         self.tell(Input::Begin);
     }
@@ -169,24 +162,22 @@ impl Voice {
         self.tell(Input::End);
     }
 
-    /// Listens on its own until switched off, one utterance after the other. What is being said at that moment still
-    /// counts.
+    /// What is being said when it is switched off still counts.
     pub fn set_listening(&self, on: bool) {
         self.tell(Input::Listen(on));
     }
 
-    /// Throws away what is being said or has no text yet. Listening that is on stays on.
+    /// Listening that is on stays on.
     pub fn cancel(&self) {
         self.tell(Input::Cancel);
     }
 
-    /// Whether it listens on its own. A microphone that fails ends that.
+    /// A microphone that fails ends listening.
     pub fn listening(&self) -> bool {
         self.status.listening.load(Ordering::Relaxed)
     }
 
-    /// Throws away what is being said and returns when the microphone is closed. The same as dropping it. Not to be
-    /// called from the sink.
+    /// Returns when the microphone is closed. Not to be called from the sink.
     pub fn stop(self) {}
 
     fn tell(&self, input: Input) {
@@ -320,7 +311,6 @@ struct Meter {
 
 impl Meter {
     const EVERY: usize = SAMPLE_RATE / 20;
-    /// Quieter than this is nothing.
     const FLOOR_DB: f32 = -60.0;
 
     fn new(sink: LevelSink) -> Self {

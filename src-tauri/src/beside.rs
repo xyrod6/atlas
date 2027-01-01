@@ -39,8 +39,7 @@ fn frame_beside(area: &Rect, settings: Option<&Rect>, height: f64) -> Rect {
     }
 }
 
-/// Puts the main window beside System Settings and before the other windows; the keyboard stays where it is. Not on
-/// the main thread: System Settings may still be opening.
+/// The keyboard focus stays where it is. Not on the main thread: System Settings may still be opening.
 #[tauri::command(async)]
 pub fn window_beside_settings(app: AppHandle, on: bool) -> Result<(), String> {
     let settings = if on { settings_window() } else { None };
@@ -49,7 +48,6 @@ pub fn window_beside_settings(app: AppHandle, on: bool) -> Result<(), String> {
         if on {
             let _ = put_beside(&to, settings);
         } else if put_back(&to) {
-            // System Settings is done with: the person goes on here.
             crate::shell::show_main(&to);
             // Also where macOS does not let Atlas take the focus.
             if let Some(window) = to.get_webview_window(crate::shell::MAIN) {
@@ -153,7 +151,6 @@ mod tests {
         let w = frame_beside(&area, Some(&settings), 700.0);
         assert_eq!(w, r(1073.0, 100.0, 367.0, 700.0));
         assert!(w.x >= settings.x + settings.w, "nothing is covered");
-        // On a wide screen it does not get wider than it has to be.
         let wide = r(0.0, 25.0, 2560.0, 1300.0);
         let w = frame_beside(&wide, Some(&settings), 700.0);
         assert_eq!((w.x, w.w), (2100.0, 460.0));

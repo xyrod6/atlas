@@ -9,18 +9,15 @@ use std::time::{Duration, Instant};
 
 use crate::Stop;
 
-/// In every folder that this crate made. A folder with something in it but without this file belongs to somebody else:
-/// it is neither installed into nor deleted. Whoever works in the folder holds a lock on the file.
+/// A folder with something in it but without this file belongs to somebody else: it is neither installed into nor
+/// deleted. Whoever works in the folder holds a lock on the file.
 const SIGN: &str = ".atlas-install";
 /// Written last, with what is installed in it.
 pub(crate) const MARKER: &str = "complete";
-/// At the end of the name of a file that is not complete or not checked yet.
 const PART: &str = ".part";
-/// How long to wait for the lock of a folder.
 const LOCK_WAIT: Duration = Duration::from_millis(300);
 
-/// Whether `target` is a plain path below a folder: ordinary names with `/` between them. Only ASCII, so that two names
-/// that look different are different files, also to the file system.
+/// Only ASCII, so that two names that look different are different files, also to the file system.
 pub(crate) fn is_proper(target: &str) -> bool {
     let name = |n: &str| {
         !n.is_empty()
@@ -38,7 +35,6 @@ pub(crate) fn is_proper(target: &str) -> bool {
             .is_some_and(|n| n.eq_ignore_ascii_case(MARKER))
 }
 
-/// The name of `file` while it is being written.
 pub(crate) fn part_of(file: &Path) -> PathBuf {
     let mut name = file.as_os_str().to_owned();
     name.push(PART);
@@ -101,7 +97,7 @@ impl Folder {
         Ok(Folder { dir, sign })
     }
 
-    /// The sign in `dir`, locked. An empty folder gets one.
+    /// An empty folder gets a sign.
     fn signed(dir: &Path) -> Result<File, Stop> {
         let path = dir.join(SIGN);
         let there = look(&path).map_err(Stop::disk)?;
@@ -154,7 +150,7 @@ impl Folder {
         self.sign.try_clone()
     }
 
-    /// The folder `name` in here, made if `make` says so; `None` when it is not there. No part of it may be a link.
+    /// No part of it may be a link.
     fn subfolder(&self, name: &str, make: bool) -> Result<Option<PathBuf>, Stop> {
         if !is_proper(name) {
             return Err(misplaced());
@@ -180,12 +176,11 @@ impl Folder {
         }
     }
 
-    /// Makes the folder `name` in here.
     pub(crate) fn make(&self, name: &str) -> Result<PathBuf, Stop> {
         self.subfolder(name, true)?.ok_or_else(misplaced)
     }
 
-    /// The path of the file `target`, and its folders made. Neither it nor its folders may be a link.
+    /// Makes its folders. Neither it nor they may be a link.
     pub(crate) fn place(&self, target: &str) -> Result<PathBuf, Stop> {
         if !is_proper(target) {
             return Err(misplaced());
@@ -271,7 +266,7 @@ pub(crate) fn finish(file: &File, part: &Path, path: &Path) -> Result<(), Stop> 
         .map_err(Stop::disk)
 }
 
-/// The bytes of the files in `dir`. Links are not followed.
+/// Links are not followed.
 pub(crate) fn size_of(dir: &Path) -> u64 {
     let Ok(all) = std::fs::read_dir(dir) else {
         return 0;

@@ -1,5 +1,4 @@
-// A date or a time written at once into a field of a page that is made of parts (`actuate/date_field.rs`). The field
-// here behaves as a browser's does: each part takes a few digits, and a full one hands the keyboard to the next.
+// The fake field behaves as a browser's: each part takes a few digits, and a full one hands the keyboard to the next.
 
 use proptest::prelude::*;
 
@@ -21,21 +20,19 @@ pub(super) struct FakeDate {
     pub(super) region: [Unit; 3],
     pub(super) focus: Option<usize>,
     typed: String,
-    /// What a part says of itself.
     says: Says,
-    /// `AXFocused` of a part works; a click on it does.
+    /// `AXFocused` of a part works; a click on it always does.
     focusable: bool,
     clickable: bool,
-    /// The app names the part with the keyboard, not only the whole field.
+    /// The app names the focused part, not only the whole field.
     pub(super) names_part: bool,
     settable: bool,
-    /// So many keys are lost.
+    /// Keys to lose.
     loses: usize,
-    /// What the number beside an empty part is.
+    /// The number beside an empty part.
     empty: &'static str,
-    /// This part takes no keys at all.
+    /// Takes no keys at all.
     dead: Option<Unit>,
-    /// What the field as a whole says it holds.
     pub(super) whole: Option<String>,
 }
 
@@ -131,7 +128,6 @@ impl FakeDate {
     pub(super) fn reads(&self, part: usize) -> Vec<String> {
         let p = &self.parts[part];
         let Some(n) = p.shows else {
-            // As a browser shows it, and the number beside it.
             return vec!["--".into(), self.empty.into()];
         };
         match p.unit {
@@ -183,7 +179,6 @@ impl FakeDate {
             return;
         }
         let (min, max) = Self::range(unit);
-        // In a field with AM and PM the hours go to 12.
         let max = if unit == Hour && self.parts.iter().any(|p| p.unit == HalfDay) {
             12
         } else {
@@ -199,7 +194,6 @@ impl FakeDate {
     }
 }
 
-/// A page with that field; the element that is asked for has the role `role`.
 fn page(role: &str, date: FakeDate) -> FakeOs {
     let os = FakeOs::new(live(text_facts(role, &[], false, None)));
     os.app_focus.set(AppFocus::Other);
@@ -299,7 +293,7 @@ fn a_part_that_does_not_take_the_keyboard_by_accessibility_is_clicked() {
 fn a_digit_that_was_lost_is_typed_again_and_what_waits_from_before_is_cleared() {
     let mut date = FakeDate::new(MDY, &MDY, Says::Range);
     date.loses = 1;
-    // The cursor is in the month, where a 1 was typed already.
+    // A 1 was typed in the month already.
     date.goes_to(0);
     date.typed = "1".into();
     date.parts[0].shows = Some(1);
@@ -327,7 +321,6 @@ fn a_field_that_is_filled_in_part_is_never_called_done_and_says_what_it_shows() 
     let r = fill(&os, "2027-03-15");
     assert_eq!(r.delivery, Delivery::SentUncertain);
     assert_eq!(shown(&os), "month 3, day empty, year 2027");
-    // Nothing at all could be done: nothing was sent, and that is what it says.
     let mut date = FakeDate::new(MDY, &MDY, Says::Range);
     (date.focusable, date.clickable) = (false, false);
     let mut os = page("AXIncrementor", date);
@@ -411,7 +404,6 @@ fn a_field_without_parts_gets_the_digits_in_the_order_of_the_region() {
             let os = focus_taking_element_os("AXIncrementor", &["increment"], true, None);
             os.focused_takes_text.set(true);
             let mut date = FakeDate::new(region, &[Day], Says::Nothing);
-            // Its one part takes what is typed, and the page shows it as a date.
             date.focus = None;
             *os.date.borrow_mut() = Some(date);
             *os.value.borrow_mut() = Some(shows.into());
@@ -490,8 +482,6 @@ proptest! {
         let _ = date_of(&text);
     }
 
-    /// Whatever the region, what the parts say and which keys are lost: either all of it is there and it says so, or
-    /// it does not call it done.
     #[test]
     fn a_date_is_right_or_not_called_done(
         (y, m, d) in (1u32..=9999, 1u32..=12, 1u32..=31),

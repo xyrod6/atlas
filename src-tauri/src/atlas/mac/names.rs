@@ -1,6 +1,5 @@
-//! What gives a place on the screen its name (`capture::Eyes`): the live accessibility elements at a point, and
-//! Apple's text recognition (Vision, the fast level) on a small part of the screen. The picture is read on this Mac
-//! and goes nowhere: no file, no log, no network.
+//! Names a place on the screen from accessibility elements and Apple's text recognition. The picture is read on
+//! this Mac and goes nowhere: no file, no log, no network.
 
 use std::time::{Duration, Instant};
 
@@ -22,19 +21,18 @@ use crate::atlas::capture::Word;
 use crate::atlas::model::{Node, NodeId, Rect};
 use crate::atlas::walk::{short_action, AxNodeSource};
 
-/// The smallest text that is looked for, in points. Vision's own default is a share of the picture's height.
+/// Points. Vision's own default is a share of the picture's height.
 const MIN_TEXT: f64 = 7.0;
-/// Elements read at a point: the innermost and what it is in.
+/// The innermost element and its ancestors.
 const LEVELS: usize = 5;
-/// Between the two questions which element is there.
 const HIT_AGAIN: Duration = Duration::from_millis(20);
-/// Longest one of them may take.
+/// Per element.
 const ELEMENT_TIME: Duration = Duration::from_millis(40);
 
-/// The words in `img`, which shows `region` (global points), top to bottom and left to right.
+/// `img` shows `region` (global points). Top to bottom, left to right.
 pub(super) fn read_words(img: &CGImage, region: &Rect) -> Vec<Word> {
     let mut words = autoreleasepool(|_| recognised(img, region));
-    // Vision answers in no order of the lines; those of one row of buttons are one line.
+    // Vision returns lines in no order; the labels of one row of buttons count as one line.
     words.sort_by(|a, b| a.rect.y.total_cmp(&b.rect.y));
     let (mut line, mut bottom) = (0, f64::NEG_INFINITY);
     for w in &mut words {
@@ -48,7 +46,7 @@ pub(super) fn read_words(img: &CGImage, region: &Rect) -> Vec<Word> {
     words
 }
 
-/// The words of a line, each with its place in it as Vision counts.
+/// With UTF-16 ranges, as Vision counts.
 fn word_ranges(text: &str) -> impl Iterator<Item = (&str, usize, usize)> {
     let mut at = 0;
     let words = text.split(' ').map(move |w| {
@@ -59,7 +57,6 @@ fn word_ranges(text: &str) -> impl Iterator<Item = (&str, usize, usize)> {
     words.filter(|(_, _, n)| *n > 0)
 }
 
-/// Whether an element of the process `owner` may be named for a click in the app `pid`.
 fn may_name(owner: i32, pid: i32, bundle: Option<&str>) -> bool {
     owner == pid || bundle.is_some_and(|b| SYSTEM_UI_BUNDLES.contains(&b))
 }
@@ -110,8 +107,7 @@ fn recognised(img: &CGImage, region: &Rect) -> Vec<Word> {
     }
 }
 
-/// The element at a global point and what it is in, as in a snapshot. `None`: another app's than `pid`, or not to
-/// be read.
+/// `None`: another app's than `pid`, or not to be read.
 pub(super) fn elements_at(pid: i32, x: f64, y: f64) -> Option<Vec<Node>> {
     let ax = MacAx::new();
     // Chromium answers the first question after a change from its last answer (`actuate::covered_by_other`).
@@ -133,7 +129,7 @@ pub(super) fn elements_at(pid: i32, x: f64, y: f64) -> Option<Vec<Node>> {
         let deadline = Instant::now() + ELEMENT_TIME;
         set_timeout(&el.0, deadline);
         let Ok(a) = ax.read(&el, deadline) else {
-            // What it is in may still have a name, but what it is itself is not known.
+            // An ancestor may have a name, but the element itself is unknown.
             return None;
         };
         let value = a.value.filter(|_| !is_secure(&el.0));
@@ -160,7 +156,7 @@ pub(super) fn elements_at(pid: i32, x: f64, y: f64) -> Option<Vec<Node>> {
     Some(out)
 }
 
-/// Reads a small picture of nothing: the first call loads the recogniser.
+/// The first call loads the recogniser.
 pub(super) fn warm() {
     let side = 64;
     // SAFETY: a bitmap that CoreGraphics allocates and keeps itself.
@@ -197,8 +193,7 @@ mod tests {
     use objc2_foundation::{NSDictionary, NSString};
     use std::time::Instant;
 
-    /// The words (text, x, y of the top left in points) in the system font on a white picture of `w` x `h` points
-    /// at 2 pixels a point. Drawn into memory: no screen, no window.
+    /// Drawn into memory at 2 pixels a point: no screen, no window.
     fn drawn(w: f64, h: f64, texts: &[(&str, f64, f64)]) -> CFRetained<CGImage> {
         let (pw, ph) = (w as isize * 2, h as isize * 2);
         // SAFETY: documented AppKit calls with arguments of the documented types; the context is put back.
@@ -244,7 +239,7 @@ mod tests {
 
     #[test]
     fn the_words_of_a_line_are_found_and_the_gaps_between_them_skipped() {
-        // Vision counts in UTF-16, and may raise for a range of nothing.
+        // Vision counts in UTF-16, and may raise for an empty range.
         let got: Vec<_> = word_ranges(" Save  \u{1F600} as ").collect();
         assert_eq!(got, [("Save", 1, 4), ("\u{1F600}", 7, 2), ("as", 10, 2)]);
         assert_eq!(word_ranges("").count(), 0);

@@ -3,32 +3,26 @@
 
 use super::*;
 
-/// `AXError` codes an `ax_focus` can answer with when the element simply cannot take `AXFocused`
-/// (WebView2 answers `AttributeUnsupported` or `Failure` for a rich-text box): the click fallback
-/// still runs. Any other code (API disabled, invalid element, ...) means the app cannot be driven
-/// that way at all, and ends without a click.
+/// WebView2 answers `AttributeUnsupported` or `Failure` for a rich-text box that cannot take `AXFocused`: the click
+/// fallback still runs. Any other code ends without a click.
 const AX_FAILURE: i32 = -25200;
 const AX_ATTRIBUTE_UNSUPPORTED: i32 = -25205;
 
-/// What `focus_for_typing` knows about the element, from the live read of the target.
 #[derive(Clone)]
 pub(super) struct TypeCtx {
-    /// For the log: what a refused target was, and why it is no text box.
+    /// For the log.
     seen: String,
     frame: Option<Rect>,
-    /// The target is a text box (`is_text_box`), so the click fallback may click it. A `type` is
-    /// safe-class: a click on a button, link or slider aimed at by mistake would press it with no
-    /// confirmation.
+    /// Only a text box may be clicked: `type` is safe-class, so a click on a button or link would press it with
+    /// no confirmation.
     text_entry: bool,
-    /// The target may be a text box once it has the focus (`is_maybe_text_box`): it is focused, and the
-    /// selection read after the focus decides. Neither this nor `text_entry`: definitely not text.
+    /// May be a text box once focused: the selection read after the focus decides.
     maybe_text: bool,
-    /// The target is page text (`is_page_text`): no text box, but focusing it presses nothing.
+    /// Focusing page text presses nothing.
     page_text: bool,
-    /// `is_typed_value`, and no text box: it is focused, and never clicked.
+    /// Focused, never clicked.
     typed_value: bool,
-    /// An `AXComboBox`: web combo boxes open their list on ArrowDown whatever the Cmd flag says, so the
-    /// caret-to-end key after a click is not sent to one.
+    /// Web combo boxes open their list on ArrowDown whatever the Cmd flag says, so no caret-to-end key is sent.
     combo_box: bool,
 }
 
@@ -51,15 +45,12 @@ impl TypeCtx {
         }
     }
 
-    /// A target that can never take text, and that the focus must not be moved onto: a button, a link,
-    /// a range control, the page. (Page text and "maybe text" are focused first.)
+    /// A button, link, range control or page: the focus must not be moved onto it.
     fn definitely_not_text(&self) -> bool {
         !self.text_entry && !self.maybe_text && !self.page_text && !self.typed_value
     }
 }
 
-/// A typed text was refused because the element that would get the keys is no text box. `who` is
-/// `target` or `focused` (the receiver).
 fn log_not_a_text_box(pid: i32, who: &str, ctx: &TypeCtx) {
     crate::atlas::logfile::line(&format!(
         "[atlas-act] pid {pid} type refused: not a text box ({who}; target {})",
@@ -67,21 +58,15 @@ fn log_not_a_text_box(pid: i32, who: &str, ctx: &TypeCtx) {
     ));
 }
 
-/// Where the wait for the app's focus ended.
 enum FocusPoll {
     Landed,
-    /// The budget ran out; the focus is not on the element.
     Never,
-    /// The kill switch or the epoch said stop.
     Stopped(RefuseReason),
-    /// A secure field has the focus (only asked when the caller wants it).
     Secure,
 }
 
-/// Looks at the app's focus now, then every `FOCUS_POLL_MS`, for up to `FOCUS_WAIT_MS` by the summed
-/// sleeps and by the OS clock (a slow AX read costs time the sleeps do not count). The kill switch is
-/// asked before every look. `secure_first`: a secure focus outranks everything else, checked before each
-/// look (after a click, which may have landed in a password box).
+/// Bounded by summed sleeps and by the OS clock (a slow AX read costs time the sleeps do not count).
+/// `secure_first`: after a click, which may have landed in a password box.
 fn poll_focus(os: &dyn ActOs, pid: i32, node: NodeId, secure_first: bool) -> FocusPoll {
     let start = os.now_ms();
     let mut waited = 0;
@@ -103,16 +88,14 @@ fn poll_focus(os: &dyn ActOs, pid: i32, node: NodeId, secure_first: bool) -> Foc
     }
 }
 
-/// Focuses the typing target (when the app's focus is elsewhere) and waits for the app to report it.
-/// `Ok(clicked)`: the focus is on the target, and `clicked` says it got there by the click fallback
-/// (the caret then sits where the click landed). `Err` is the final result: nothing was typed.
+/// `Ok(clicked)`: focused, and `clicked` means the caret sits where the fallback click landed.
+/// `Err` is the final result: nothing was typed.
 fn focus_for_typing(
     os: &dyn ActOs,
     a: &ResolvedAction,
     node: NodeId,
     ctx: &TypeCtx,
 ) -> Result<bool, Actuation> {
-    // The kill switch right before the first act of this mechanism (activation).
     if let Err(r) = os.may_continue() {
         return Err(unsent(Delivery::Refused(r)));
     }
@@ -123,17 +106,14 @@ fn focus_for_typing(
     if let Err(r) = activate_if_behind(os, a.pid) {
         return Err(unsent(Delivery::Refused(r)));
     }
-    // Whether to focus is decided from the app's own focus, not from the target's `AXFocused` flag
-    // (`Mechanism::EchoType::focus_first`, which a window or unrelated element can also report).
-    // Undeterminable counts as "not focused": `ax_focus` is harmless on a focused element.
+    // Decided from the app's own focus, not the target's `AXFocused` flag, which a window or unrelated element can
+    // also report. `ax_focus` is harmless on a focused element.
     let focus_first = !matches!(os.focus_is(node), Ok(true));
-    // Activation and the read took time: a kill that landed in them stops the act before `ax_focus`.
     if let Err(r) = os.may_continue() {
         return Err(unsent(Delivery::Refused(r)));
     }
     if focus_first {
-        // `ax_focus` on a button moves the app's focus onto it, and a later `key return` would press
-        // it: a target that can never take text is refused before the focus is touched.
+        // `ax_focus` on a button moves the focus onto it, and a later `key return` would press it.
         if ctx.definitely_not_text() {
             log_not_a_text_box(a.pid, "target", ctx);
             return Err(unsent(not_performed(AxErr::NotATextBox)));
@@ -149,24 +129,19 @@ fn focus_for_typing(
             if ctx.typed_value {
                 return Err(unsent(not_performed(AxErr::AttributeUnsupported)));
             }
-            // Not a text box: whatever the code, the receipt is `NotATextBox`. `AttributeUnsupported`
-            // tells the planner to click the middle, which would press this element by pixel. A "maybe
-            // text" element (a Chromium rich-text box reports a group role) whose `AXFocused` fails
-            // that way is the one exception: it gets the guarded click, and the selection it reads
-            // afterwards decides (`type_focused`).
+            // `NotATextBox`, since `AttributeUnsupported` would tell the planner to press it by pixel. A Chromium
+            // rich-text box reports a group role, so "maybe text" still gets the guarded click.
             if !(ctx.text_entry || ctx.maybe_text && cannot_take_focus) {
                 return Err(unsent(not_performed(AxErr::NotATextBox)));
             }
             if !cannot_take_focus {
                 return Err(unsent(not_performed(AxErr::AttributeUnsupported)));
             }
-            // The box cannot take `AXFocused` (nothing moved, so there is nothing to wait for).
             return click_to_focus(os, a, node, ctx, true).map(|()| true);
         }
     }
-    // A success code from `ax_focus` (or the element's own `AXFocused`) does not mean the app's focus
-    // is this element, and the events go to the app's focus. Undeterminable counts as "no". The
-    // first look is immediate; Chromium needs a few more frames, so look again every `FOCUS_POLL_MS`.
+    // A success code from `ax_focus` does not mean the app's focus is on this element, and the events go to the
+    // app's focus. Chromium needs a few more frames, so poll.
     match poll_focus(os, a.pid, node, false) {
         FocusPoll::Landed => return Ok(false),
         FocusPoll::Stopped(r) => return Err(unsent(Delivery::Refused(r))),
@@ -185,14 +160,8 @@ fn focus_for_typing(
     click_to_focus(os, a, node, ctx, false).map(|()| true)
 }
 
-/// The last resort for a focus that never landed: one click on the field's frame centre, aimed (the point belongs to the
-/// app, and the element there is the target or inside it, so a toolbar or popup of the same app over
-/// the field refuses), then the focus is awaited again. A field that is now a secure one outranks
-/// everything else (the click may have landed in a password box). Never retried. `Ok` = the focus is on
-/// `node`. Once the click is posted every failure but a secure field is `SentUncertain`: the click
-/// may have pressed something, so the receipt must not say "nothing happened, retry is safe".
-/// `maybe_text_ok`: a "maybe text" element may be clicked too (only after its `ax_focus` failed with
-/// a code that says the element cannot take `AXFocused`).
+/// One guarded click on the field's centre, never retried. Once posted, every failure but a secure field is
+/// `SentUncertain`: the click may have pressed something, so the receipt must not say a retry is safe.
 fn click_to_focus(
     os: &dyn ActOs,
     a: &ResolvedAction,
@@ -209,8 +178,7 @@ fn click_to_focus(
             "[atlas-act] pid {} click-to-focus skipped: the target is not a text box",
             a.pid
         ));
-        // Its own receipt: `attribute_unsupported` tells the planner to click the middle, which would
-        // press this element by pixel.
+        // Not `attribute_unsupported`, which tells the planner to press this element by pixel.
         return Err(unsent(not_performed(AxErr::NotATextBox)));
     }
     let Some(at) = ctx.frame.as_ref().and_then(frame_center) else {
@@ -231,7 +199,6 @@ fn click_to_focus(
         ));
         return Err(unsent(Delivery::Refused(RefuseReason::Covered)));
     }
-    // The lookups above take time; the last check comes right before the first pointer event.
     if let Err(r) = os.may_continue() {
         return Err(unsent(Delivery::Refused(r)));
     }
@@ -271,8 +238,7 @@ fn click_to_focus(
     }
 }
 
-/// After the click fallback, whatever stopped the act is uncertain (the click went out), except a
-/// secure field, which is a refusal whatever came before.
+/// The click went out, so any stop is uncertain, except a secure field.
 fn after_click(r: Actuation) -> Actuation {
     match r.delivery {
         Delivery::Refused(RefuseReason::SecureField) => r,
@@ -281,10 +247,7 @@ fn after_click(r: Actuation) -> Actuation {
     }
 }
 
-/// Replacing the whole value of a target: focus it, then clear it (select all, delete) and type the
-/// new text. Like `type_text` it focuses and checks that the receiver takes text, but the steps come
-/// from `plan_replace`, so no selection is ever read and no caret-to-end is sent: the field is cleared
-/// first. Empty text clears only; the target is not secure (`actuate` checked).
+/// Clears the field, then types. Empty text clears only. The target is not secure (`actuate` checked).
 pub(super) fn replace_text(
     os: &dyn ActOs,
     a: &ResolvedAction,
@@ -347,7 +310,6 @@ fn replace_focused(
     typed(a, delivery, verify)
 }
 
-/// The result of typing, with a line in the log when the field echoed the text.
 pub(super) fn typed(a: &ResolvedAction, delivery: Delivery, verify: VerifyOutcome) -> Actuation {
     if verify == VerifyOutcome::Verified {
         log_verified(a, false, "echo");
@@ -355,10 +317,9 @@ pub(super) fn typed(a: &ResolvedAction, delivery: Delivery, verify: VerifyOutcom
     Actuation { delivery, verify }
 }
 
-/// How long a selection may take to show: an app tells it a moment after the double click that made it.
+/// An app reports a selection a moment after the double click that made it.
 pub(super) const SELECTION_WAIT_MS: u64 = 300;
 
-/// The value of what receives the keys that go to `node`.
 fn value_there(os: &dyn ActOs, node: NodeId) -> Option<String> {
     match os.key_receiver(node) {
         KeyReceiver::Target => os.read_value(node),
@@ -366,14 +327,14 @@ fn value_there(os: &dyn ActOs, node: NodeId) -> Option<String> {
     }
 }
 
-/// The selection in what receives the keys, if it is all of the text there.
+/// The selection, only if it is all of the text there.
 fn all_selected(os: &dyn ActOs, node: NodeId) -> Option<TextSelection> {
     let len = value_there(os, node)?.encode_utf16().count();
     os.focused_selection()
         .filter(|s| s.at == 0 && s.len > 0 && s.len == len)
 }
 
-/// Did the act before this one go into a field that selected all of its text for it? It may take a moment.
+/// Did the act before this one enter a field that selected all of its text? It may take a moment.
 pub(super) fn entering_selected(os: &dyn ActOs, node: NodeId, own: Option<&Selected>) -> bool {
     let Some(Selected::Entered { before, again }) = own else {
         return false;
@@ -392,11 +353,8 @@ pub(super) fn entering_selected(os: &dyn ActOs, node: NodeId, own: Option<&Selec
     false
 }
 
-/// Typing over the selection in the target, which has the focus already: a field that gets it now may select all of
-/// its text, or what the person had selected there. `must`: only over `own`, what Atlas selected right before;
-/// else over all of the text of a field that was only entered. Anything else is selected, or nothing: nothing is
-/// typed, it would delete the person's words or stand beside the ones it is meant to replace. `text` is non-empty
-/// and the target is not secure (`actuate` checked both, here and for `select_text`).
+/// Types over `own` (what Atlas just selected), or without `must` over all the text of a field just entered. Anything
+/// else: nothing is typed, it would delete the person's words. `actuate` checked non-empty and not secure.
 pub(super) fn type_over(
     os: &dyn ActOs,
     a: &ResolvedAction,
@@ -437,9 +395,8 @@ pub(super) fn type_over(
     replace_focused(os, a, node, ctx, &plan_over(text))
 }
 
-/// Selects `words` in the target's text by their place in it, and reads the selection back: its place and its words.
-/// The focus first: a field that gets it later selects all of its text, and an address bar shows other text then.
-/// A selection changes nothing, so whatever goes wrong was "not performed". With it: what is selected now.
+/// The focus comes first: a field focused later selects all of its text, and an address bar shows other text then.
+/// A selection changes nothing, so any failure is "not performed".
 pub(super) fn select_text(
     os: &dyn ActOs,
     a: &ResolvedAction,
@@ -468,7 +425,7 @@ pub(super) fn select_text(
     }
     let mut waited = 0;
     loop {
-        // The focused element may be one inside the target, with places of its own: there the words must be the same.
+        // The focused element may be inside the target with offsets of its own, so compare the words.
         let there = os.focused_selection().filter(|s| s.text == words);
         if there.is_some() && os.selected_range(node) == Some((at, len)) {
             log_verified(a, false, "selection");
@@ -486,12 +443,8 @@ pub(super) fn select_text(
     }
 }
 
-/// Typing into a target: focus it, then type into whatever receives the keys. `planned`: the typing
-/// steps, when the selection of the target was readable at snapshot time. Otherwise (and whenever the
-/// focus stands for the target by containment, so the keys go to another element) the selection is
-/// read now from the element that receives the keys. A field that still reports no selection is typed
-/// into only when it reads back as empty (nothing there to replace); otherwise nothing is posted.
-/// `text` is non-empty and the target is not secure (`actuate` checked both).
+/// A field that reports no selection is typed into only when it reads back as empty.
+/// `actuate` checked that `text` is non-empty and the target not secure.
 pub(super) fn type_text(
     os: &dyn ActOs,
     a: &ResolvedAction,
@@ -524,12 +477,8 @@ fn type_focused(
     planned: Option<&[TypingStep]>,
 ) -> Actuation {
     let receiver = os.key_receiver(node);
-    // The focus matches the target by identity, which says nothing about editability: a button that
-    // takes the focus would get the typed space as a press, with no confirmation. The element that
-    // receives the keys must be a text box. The target itself is one by its facts, or (a "maybe text"
-    // element, e.g. Chromium rich text) by the selection it reads now that it has the focus. The app's
-    // focused element is asked: the focus match vetted the target, not the element that has the keys
-    // (a button inside an editable target).
+    // The element that has the keys must be a text box: a focused button (even inside an editable target) would
+    // take a typed space as a press, with no confirmation.
     let takes_text = match receiver {
         KeyReceiver::Target => {
             ctx.text_entry || (ctx.maybe_text && os.has_selection(node).is_some())
@@ -586,8 +535,7 @@ fn type_focused(
         partial: false,
         panel: false,
     };
-    // A click (not into a combo box, see `TypeCtx`) leaves the caret where it landed: into a field
-    // that may hold a draft the text goes at the end, never into the middle of it.
+    // A click leaves the caret where it landed: the text goes at the end, never into the middle of a draft.
     if caret_to_end {
         let value = match receiver {
             KeyReceiver::Target => os.read_value(node),
@@ -611,13 +559,10 @@ fn type_focused(
     typed(a, delivery, verify)
 }
 
-/// Between two characters of `type_by_key`.
 pub(super) const KEY_GAP_MS: u64 = 40;
 
-/// Typing into a date, a time or a number that is no text box (`is_typed_value`), as a person does: it gets the keyboard,
-/// then one key after the other. A full part hands the keyboard to the next, so the target may lose it; what has it
-/// then must take text too, and be no password. What was there is typed over by the field itself. `text` is
-/// non-empty and the target is not secure (`actuate` checked both).
+/// Key by key, for a date, time or number that is no text box. A full part hands the keyboard to the next; whatever
+/// has it then must take text and be no password.
 pub(super) fn type_by_key(
     os: &dyn ActOs,
     a: &ResolvedAction,
@@ -662,7 +607,7 @@ pub(super) fn type_by_key(
     let mut waited = 0;
     loop {
         let now = os.read_value(node);
-        // A number has to be there as it was typed. Of a text only the change can be told.
+        // A number must read back as typed. Of a text only the change can be told.
         let there = match (text.parse::<f64>(), &now) {
             (Ok(n), Some(now)) => now.trim().parse() == Ok(n),
             (_, now) => now.is_some() && *now != before,

@@ -3,10 +3,6 @@ import type { AtlasInkColor, AtlasInkEvent, AtlasRect } from "../../lib/atlasIpc
 import { arrowHead, between, circleAround, estimateLabelSize, lineBoxes, placeLabels, rectGap, type LabelIn, type Obstacle, type Pt, type Seat } from "./sceneGeometry";
 import "./pointer.css";
 
-// The marks belong to the pointer: the same blue in the same white edge, so that they can be read on any background. The
-// light colours, which a white edge would swallow, get a dark one. A label is a dark plate with the pointer's ball on it
-// in the colour of its mark; where it goes is worked out in sceneGeometry.ts (placeLabels).
-
 const COLORS: Record<AtlasInkColor, string> = {
   accent: "var(--pointer, #3f74f2)",
   red: "#ff5577",
@@ -19,20 +15,18 @@ const COLORS: Record<AtlasInkColor, string> = {
   white: "#ffffff",
 };
 
+/** A white edge would swallow these, so they get a dark one. */
 const LIGHT = new Set<AtlasInkColor>(["white", "yellow", "pink"]);
 
-/** The text of a note: its color when one was asked for, else the plate's own white. */
 const textColor = (m: InkMark) => (m.color === "accent" ? undefined : COLORS[m.color]);
 
 const JUSTIFY = { top: "flex-start", middle: "center", bottom: "flex-end" } as const;
 
-/** Room between a boxed element and its box. */
 const PAD = 3;
 
-/** A note's text size when the event gives none (the planner assumes the same). */
+/** The planner assumes the same. */
 export const NOTE_DEFAULT_SIZE = 18;
 
-/** A label further than this from what it names gets a line to it. */
 const LEADER_FROM = 24;
 
 export type InkMark = AtlasInkEvent;
@@ -46,7 +40,6 @@ function bounds(m: InkMark, o: Pt): AtlasRect {
   return { x: m.x - o.x, y: m.y - o.y, w: m.w, h: m.h };
 }
 
-/** What a label has to keep clear of for the sake of `m`, as it is drawn. */
 function obstacles(m: InkMark, o: Pt): Obstacle[] {
   const r = bounds(m, o);
   switch (m.shape) {
@@ -101,12 +94,9 @@ function Geometry({ m, o, stroke, width, fill }: { m: InkMark; o: Pt; stroke: st
   }
 }
 
-/** What the ink marks of one scene window draw: boxes, circles, underlines and arrows as SVG (the coloured stroke on a
- *  wider edge, drawn in with a short stroke animation), labels as plates next to what they name. Click-through, and always: the contract's
- *  hover-to-remove "x" would need a window that takes the mouse, which the overlay never does; ink goes with the
- *  next utterance, Esc-Esc or a `clear` instead. `origin` is this window's screen top-left in global points. */
+/** Always click-through. `origin` is this window's screen top left in global points. */
 export default function AtlasInk({ marks, origin, screen, instant }: { marks: InkMark[]; origin: Pt; screen: { w: number; h: number }; instant?: boolean }) {
-  // Marks that have been up for one frame: they get the "drawn" state, so the CSS transition has a start to run from.
+  // "Drawn" one frame late, so that the CSS transition has a start to run from.
   const [drawn, setDrawn] = useState<Set<string>>(new Set());
   useEffect(() => {
     const fresh = marks.filter((m) => !drawn.has(m.id));
@@ -118,7 +108,7 @@ export default function AtlasInk({ marks, origin, screen, instant }: { marks: In
   const shapes = marks.filter((m) => m.shape !== "label" && m.shape !== "note");
   const labels = marks.filter((m) => m.shape === "label");
   const notes = marks.filter((m) => m.shape === "note");
-  // Where the labels stand: the next placement starts from there, so that they stay put.
+  // The next placement starts from here, so that labels stay put.
   const seats = useRef<Map<string, Seat>>(new Map());
   const placed = useMemo(() => {
     const o = { x: origin.x, y: origin.y };

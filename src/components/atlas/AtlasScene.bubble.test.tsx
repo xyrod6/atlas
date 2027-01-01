@@ -1,35 +1,9 @@
-// The speech bubble of the scene windows (AtlasScene). Atlas talks through a bubble at its own
-// AI cursor instead of the bottom pill: its `say` text, the live status, what it heard, errors, and the confirm
-// question at the target being confirmed. Answers keep their own cards (AtlasScene.test.tsx).
-//
-// DOM contract (the builder's, test ids in quotes):
-// - Each bubble is an element `atlas-bubble` with `data-role` "cursor" or "confirm", `style.left` / `style.top` in px (local to
-//   the window's screen), `data-w` / `data-h` in px (the size handed to `placeBubble`), `data-tail` = the tail's side
-//   ("top" | "bottom" | "left" | "right"), and `pointer-events: none`. `aria-live` "polite" is on the say row and the confirm
-//   row only (not on the bubble, not on the status or heard rows).
-//   It holds no button and takes no focus. It exists only while it has a row to show.
-// - The "cursor" bubble has up to four rows, each its own element:
-//     `atlas-bubble-say`     Atlas's say text (data-kind "say" | "ask" | "error"), clipped by `clipBubbleText`
-//     `atlas-bubble-status`  the live status: the current step ("Pressing Reply…"), else "Thinking…" while the planner works,
-//                              else a notice ("Paused: …", "Stopped"); never the idle voice line
-//     `atlas-bubble-heard`   what it heard: the user's FINAL transcript in typographic quotes, `data-dim="true"`, for 2 s
-//     All text is React text, never markup.
-// - The "confirm" bubble has one row `atlas-bubble-confirm`: the confirm summary plus how to answer it, placed at the confirm's `rect`.
-// - New events the scene subscribes to (once each): say, step, receipt, confirm. Every scene event may carry `pointer`.
-// - Placement: next to the AI cursor (the last cursor / point cue's point, while the cursor is visible), else next to
-//   the user's real pointer (`pointer` of the last event that carried one), else anywhere on screen. A bubble is drawn
-//   by the one window whose screen holds its anchor point.
-// - Lifetime: say and status stay while a task runs (state thinking / acting / confirming); the say fades 4 s after the
-//   task ends (state idle), or 4 s after it arrives when no task is running; `ask` stays until the next utterance starts
-//   (state listening); a kill (state killed) and the next utterance clear the say.
-
 import { readFileSync } from "fs";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, screen, act, within } from "@testing-library/react";
 
 const m = vi.hoisted(() => ({
   atlasSceneHide: vi.fn(),
-  // Asked for once the page listens: what it missed while it loaded (AtlasScene.place.test.tsx).
   atlasSceneLayout: vi.fn(),
   atlasGetStatus: vi.fn(),
   onAtlasAnswer: vi.fn(),
@@ -256,6 +230,18 @@ describe("the bubble: how long a say lives", () => {
     expect(row("say")).toBeNull();
   });
 
+  it("stays, with the reason, while the task waits for a moment on the screen", async () => {
+    render(<AtlasScene index={0} />);
+    await flush();
+    emit("state", state("waiting"));
+    emit("say", say("I'll press it then"));
+    await advance(60_000);
+    expect(row("say")).not.toBeNull();
+    expect(row("status")).toHaveTextContent("Waiting for the right moment\u2026");
+    emit("state", state("idle"));
+    expect(row("status")).toBeNull();
+  });
+
   it("a say that arrives when no task is running fades 4 s after it arrives", async () => {
     render(<AtlasScene index={0} />);
     await flush();
@@ -359,8 +345,6 @@ describe("the bubble: live status", () => {
     expect(row("status")).toBeNull();
   });
 
-  // "Paused" and "Stopped" are no longer a 3 s flash: they stand for as long as the state does, and the
-  // stopped notice says how to bring Atlas back.
   it("says why it stopped for as long as it is paused or killed", async () => {
     render(<AtlasScene index={0} />);
     await flush();
@@ -478,9 +462,7 @@ describe("the bubble: what it heard", () => {
     expect(row("heard")!.querySelector("b")).toBeNull();
   });
 
-  // the backend also sends Atlas's own lines ("Atlas: Done", "Atlas: I couldn't confirm it worked") as
-  // `final` transcripts with `session: null` (a voice final has a session; a typed command is stage "typed"). They are
-  // Atlas talking, not the user speaking: they are not "heard".
+  // A `final` with `session: null` is Atlas talking, not the user.
   const atlas = (text: string) => ({ type: "transcript", session: null, text, stage: "final" });
 
   it("does not show Atlas's own session-less final as something it heard", async () => {
@@ -590,7 +572,6 @@ describe("the bubble: where it is", () => {
     expect(gap(r, POINTER)).toBeLessThanOrEqual(80);
   });
 
-  // A question that jumps across the screen after 5 s is the bug.
   it("stays where it is once the cursor has faded out", async () => {
     render(<AtlasScene index={0} />);
     await flush();
@@ -633,14 +614,9 @@ describe("the bubble: where it is", () => {
     const b = bubble("cursor")!;
     expect(b.style.pointerEvents).toBe("none");
     expect(within(b).queryAllByRole("button")).toEqual([]);
-    // `aria-live` is no longer on the whole bubble (it read the status line aloud on every
-    // step); it moved to the say / confirm rows, see "announces only what Atlas says or asks".
     expect(document.activeElement).toBe(before);
   });
 
-  // A screen reader should hear what Atlas says and the question it asks, not every "Pressing
-  // Reply…" / "Thinking…" status flip or the user's own words played back. So `aria-live` sits on the say row and the
-  // confirm row only, and no wrapper above the status row or the heard row carries it.
   it("announces only what Atlas says or asks, not the status or what it heard", async () => {
     render(<AtlasScene index={0} />);
     await flush();
@@ -738,10 +714,7 @@ describe("the bubble: the confirm question at the target", () => {
     expect(bubble("confirm")).toBeNull();
   });
 
-  // the question counts down. `atlas-bubble-countdown` is a child of the confirm bubble, beside (NOT
-  // inside) the `atlas-bubble-confirm` row, so the announced question does not change every second. It shows the
-  // whole seconds left until the request's `expires_at_ms`, rounded up (`data-seconds`, text "<n>s"), is
-  // `aria-hidden`, and goes with the bubble. The keyboard answer (Return yes, Esc no, as the first key) is the backend tap's.
+  // Beside the question's row, so that the announced question does not change every second.
   const countdown = () => within(bubble("confirm")!).queryByTestId("atlas-bubble-countdown");
 
   it("counts the seconds left down, rounded up, once a second", async () => {
@@ -820,7 +793,6 @@ describe("the bubble: the confirm question at the target", () => {
     const b = bubble("confirm")!;
     expect(b.querySelector("img")).toBeNull();
     expect(within(b).queryAllByRole("button")).toEqual([]);
-    // The question row announces itself, not the whole bubble (nit: aria-live on say/confirm rows only).
     expect(row("confirm")).toHaveAttribute("aria-live");
   });
 
@@ -880,7 +852,7 @@ describe("the bubble keeps the window up", () => {
 
 describe("the bubble's look (atlas.css)", () => {
   it("clamps its text to 3 lines", () => {
-    // jsdom does not load the stylesheet: read the rules. Some rule for a `.atlas-bubble…` class must clamp to 3 lines.
+    // jsdom does not load the stylesheet: read the rules.
     const css = readFileSync(`${process.cwd()}/src/components/atlas/atlas.css`, "utf8");
     const rules = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].map((x) => ({ selector: x[1].trim(), body: x[2] }));
     const clamp = rules.filter((x) => /\.atlas-bubble/.test(x.selector) && /(-webkit-)?line-clamp\s*:\s*3\b/.test(x.body));
@@ -888,8 +860,7 @@ describe("the bubble's look (atlas.css)", () => {
   });
 });
 
-// An answer must not show twice, once as its card and once more in the cursor bubble (the backend
-// sends the answer and then says the same words). The words appear once: on the card.
+// The backend sends an answer and then says the same words.
 describe("the bubble: an answer is not repeated", () => {
   const answerEv = (text: string) => ({ type: "answer", text, x: null, y: null, w: null, h: null, ...LAYOUT });
 

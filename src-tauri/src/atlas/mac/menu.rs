@@ -1,5 +1,4 @@
-//! The menu bar of an app as `plan::menu` reads it: through accessibility, one call for the entries of a menu and one
-//! for all that is asked of an entry. Nothing is pressed or opened.
+//! Reads an app's menu bar through accessibility, for `plan::menu`. Nothing is pressed or opened.
 
 use std::cell::Cell;
 use std::ptr::{self, NonNull};
@@ -50,7 +49,7 @@ impl MacMenuBar {
         }
     }
 
-    /// `el` with what is left of the time; `None`: nothing is.
+    /// `None` when no time is left.
     fn in_time<'a>(&self, el: &'a AXUIElement) -> Option<&'a AXUIElement> {
         let until = self.until.get();
         (Instant::now() < until).then(|| set_timeout(el, until))?;
@@ -76,7 +75,7 @@ fn number(v: &CFType) -> Option<i64> {
     v.downcast_ref::<CFNumber>()?.as_i64()
 }
 
-/// Whether what came for an attribute is the error of a read that failed, not of an attribute that is not there.
+/// A failed read, as opposed to an attribute that is not there.
 fn failed(v: &CFType) -> bool {
     let Some(v) = v.downcast_ref::<AXValue>() else {
         return false;

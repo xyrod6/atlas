@@ -1,16 +1,3 @@
-// What the speech bubble needs on the wire, in atlasIpc.ts.
-//
-// New payload fields (all optional, and an event without them keeps exactly its shape):
-//   - `atlas://say`, `atlas://step` and `atlas://confirm` (type "confirm" only) now go through the
-//     scene routing, so they carry the scene layout like cursor/answer/point/ink do: `screens`, `pill`, `pill_screen`, plus
-//     the new `pointer`.
-//   - `pointer` (every scene event): where the person's real mouse pointer is, global points: `{x, y}` with finite numbers, or
-//     null (unknown). Anything else drops the event, like the other layout fields.
-//   - `rect` on a confirm: the frame of the target being confirmed, global points: `{x, y, w, h}` (finite, w and h >= 0) or
-//     null (no frame known). Anything else drops the event. A confirm without `rect` is still valid and is delivered
-//     without the key.
-//   - `confirm_closed` is unchanged and carries no layout.
-
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
 const mockInvoke = vi.fn();

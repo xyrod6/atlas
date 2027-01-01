@@ -23,7 +23,7 @@ const MIC_OPEN: Record<VoiceMode, string> = {
 const TEST_MS = 30_000;
 const BARS = 24;
 
-/** Opens the microphone for a moment and shows how loud it is and what was understood. Nothing is done with the words. */
+/** Nothing is done with the words. */
 function VoiceTest() {
   const [on, setOn] = useState(false);
   const [level, setLevel] = useState(0);
@@ -94,7 +94,6 @@ function VoiceTest() {
   );
 }
 
-/** Talking to Atlas: the speech model, how to talk, the keys and a test. The same in the setup and in the settings. */
 export default function VoicePanel({ settings }: { settings?: boolean }) {
   const { voice, setVoice, planner, provider } = useAtlas();
   const [error, setError] = useState<string | null>(null);

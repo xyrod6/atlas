@@ -1,16 +1,3 @@
-// Typed wrappers over the `atlas_*` Tauri commands and the `atlas://*` event
-// channels (backend: src-tauri/src/atlas/commands.rs, runtime.rs `UiEvent::to_json`, confirm.rs).
-//
-// Contract under test:
-// - Every command wrapper resolves, never rejects. A refusal (a sentence of the backend, a missing command) is an
-//   ordinary answer. Value-returning wrappers resolve `null` (confirm: `false`) on failure.
-// - `atlasConfirmRespond` resolves a boolean (the backend's own bool); anything but `true` is `false`.
-// - Results and event payloads are validated. A payload that is not exactly one of the known shapes (unknown
-//   enum string, wrong type, missing field, wrong `type` for the channel, JSON that does not parse) is DROPPED:
-//   the listener is not called and nothing throws. A string payload is parsed as JSON first.
-// - Parsed events keep the wire field names (snake_case) and the `type` tag, so a valid payload is returned equal.
-// Only the Tauri boundary (invoke / listen) is mocked.
-
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import * as fc from "fast-check";
 
@@ -148,7 +135,7 @@ describe("atlasIpc command results are validated", () => {
     expect(await k.atlasGetStatus()).toEqual({ ...STATUS, availability: a, reason: "why" });
   });
 
-  it.each(["idle", "listening", "thinking", "acting", "confirming", "paused", "killed", "needs_permission"])("status accepts state %s", async (s) => {
+  it.each(["idle", "listening", "thinking", "acting", "waiting", "confirming", "paused", "killed", "needs_permission"])("status accepts state %s", async (s) => {
     mockInvoke.mockResolvedValue({ ...STATUS, state: s });
     expect(await k.atlasGetStatus()).toEqual({ ...STATUS, state: s });
   });
@@ -186,8 +173,6 @@ describe("atlasIpc command results are validated", () => {
   });
 });
 
-// ---- events -----------------------------------------------------------------------------------------------
-
 const STATE_EV = { type: "state", state: "listening", voice: "connected", reason: null };
 const TRANSCRIPT_EV = { type: "transcript", session: 7, text: "click reply", stage: "partial" };
 const NOT_UNDERSTOOD_EV = { type: "not_understood", text: "frobnicate the widget", ambiguous: false };
@@ -216,7 +201,6 @@ interface Channel {
   event: string;
   subscribe: (cb: (e: never) => void) => Promise<(() => void) | null>;
   valid: Record<string, unknown>[];
-  /** Payloads that look close but must be dropped. */
   invalid: [string, unknown][];
   /** Valid payloads of ANOTHER channel: dropped here. */
   foreign: Record<string, unknown>[];

@@ -1,5 +1,4 @@
-//! The runtime's inputs from outside the task: voice-bus events (speech start, partials, the speculative
-//! guess, the final), the voice connection's status, and desk events for snapshot freshness.
+//! The runtime's inputs from outside the task: voice events, voice status and desk events.
 
 use super::*;
 
@@ -11,16 +10,15 @@ impl Runtime {
                 if self.killed {
                     return;
                 }
-                // Nothing is cancelled here: the final decides (a cough has an empty final, and the
-                // rest of a sentence joins its first half). A task that is only looked at once more is over.
+                // Nothing is cancelled here, the final decides: a cough has an empty final, and the rest
+                // of a sentence joins its first half.
                 self.drop_check(fx);
                 self.speech_started = Some((session, now));
                 self.speech_refreshes = 0;
                 self.speculated = 0;
                 self.speculated_text = None;
-                // A sheet waits for this very speech ("yes"), so it listens; a running task is not
-                // disturbed (no state change, no snapshot request of its own).
-                let busy = matches!(self.ui_state, UiState::Thinking | UiState::Acting);
+                // A waiting sheet listens for its "yes"; a running task is not disturbed.
+                let busy = self.shows_work();
                 if self.paused_now() || busy {
                     return;
                 }
@@ -41,9 +39,8 @@ impl Runtime {
                 ..
             } => {
                 let said = format!("{committed}{tentative}");
-                // The user kept talking past the speculated words (more words, or other words in the
-                // common prefix): that speculation will not be adopted, so the snapshot may be refreshed
-                // again for the real final. Case, punctuation, spacing and a shorter prefix change nothing.
+                // The user talked past the speculated words: it will not be adopted, so the snapshot may
+                // be refreshed again.
                 if matches!(self.speech_started, Some((ss, _)) if ss == session) {
                     let heard = norm_words(&said);
                     if self
@@ -95,8 +92,7 @@ impl Runtime {
                     self.settle(fx);
                 }
             }
-            // No microphone, or words that could not be understood: its text is for the user. With "limit" nothing
-            // went wrong: the longest request is over, and its words follow.
+            // "limit" is no failure: the longest request is over, and its words follow.
             SpeechEvent::Error { code, message, .. } => fx.push(Effect::Ui(UiEvent::Say {
                 text: message,
                 kind: if code == "limit" {
@@ -108,11 +104,8 @@ impl Runtime {
         }
     }
 
-    /// The speech part expects the utterance to end as `text`. If the final that follows would
-    /// start a planner task on this very screen, say so (`Effect::Speculate`) so the port can warm a
-    /// process now. Touches nothing else: no UI event, no epoch, no snapshot, and the snapshot is not
-    /// spent, so the final finds the same one. The gates keep every case a speculation could not be
-    /// adopted in (or would be wasted in) from making one.
+    /// Warms a planner process (`Effect::Speculate`). Touches nothing else: the snapshot is not spent,
+    /// so the final finds the same one.
     fn on_speculative(&mut self, session: u64, text: &str, now: u64, fx: &mut Vec<Effect>) {
         let text = text.trim();
         let idle = matches!(self.ui_state, UiState::Idle | UiState::Listening);
@@ -138,8 +131,7 @@ impl Runtime {
         {
             return;
         }
-        // The rest of the previous command's sentence joins it (see `utterance`): the final will not
-        // carry these words alone.
+        // The final will not carry these words alone.
         if self.may_join_the_last() {
             return;
         }
@@ -170,19 +162,12 @@ impl Runtime {
         }));
     }
 
-    /// The utterance being heard began so soon after the last command that it may be the rest of its sentence.
     pub(super) fn may_join_the_last(&self) -> bool {
         matches!((&self.last_spoken, self.speech_started), (Some(prev), Some((_, at)))
             if prev.command == self.commands && at.saturating_sub(prev.final_at) <= CONTINUE_MS)
     }
 
-    /// A long sentence outlives the snapshot taken at its `SpeechStart`: by the final it is older than
-    /// `Freshness`' limit, and the final waits for a new one. A partial after the first prefetch asks for
-    /// a fresh one once the newest is `REFRESH_SNAPSHOT_MS` old. Same rules as `SpeechStart`'s own
-    /// prefetch: not while a task runs, not paused or killed, nothing already asked for, and only
-    /// after an earlier prefetch (`latest`) and with an app to read. Only for a partial of the utterance
-    /// whose `SpeechStart` is the live one (a late partial after its final refreshes nothing), and at most
-    /// `MAX_SPEECH_REFRESHES` times per utterance.
+    /// A long sentence outlives the snapshot taken at its start, and the final would wait for a new one.
     fn refresh_snapshot_near_speech_end(&mut self, session: u64, now: u64, fx: &mut Vec<Effect>) {
         if !matches!(self.speech_started, Some((ss, _)) if ss == session)
             || self.speech_refreshes >= MAX_SPEECH_REFRESHES
@@ -193,7 +178,7 @@ impl Runtime {
         {
             return;
         }
-        let busy = matches!(self.ui_state, UiState::Thinking | UiState::Acting);
+        let busy = self.shows_work();
         let old = self
             .latest
             .as_ref()
@@ -213,7 +198,7 @@ impl Runtime {
             self.early = Early::default();
             self.forget_clauses();
         }
-        // The voice went away in the middle of an utterance: its end never comes, so nobody is being heard.
+        // Gone in the middle of an utterance: its end never comes.
         if self.voice != VoiceState::Connected && self.ui_state == UiState::Listening {
             self.speech_started = None;
             self.settle(fx);

@@ -1,7 +1,5 @@
 //! Test doubles for the runtime core: a scripted desktop that stamps snapshots, and a planner
-//! port that records what it is asked. `#[cfg(test)]` only. The OS seams the runtime reaches through
-//! effects (`TakeSnapshot`, `Perform`) are driven by the `Sim` harness in `runtime_tests.rs`, which
-//! answers each effect from these fakes; nothing here touches the real desktop.
+//! port that records what it is asked. `#[cfg(test)]` only.
 
 use super::model::{AppRef, Node, NodeId, Snapshot, SnapshotId};
 use super::runtime::{PlannerPort, PlannerRequest};
@@ -35,7 +33,7 @@ fn actions_for(role: &str) -> Vec<String> {
     }
 }
 
-/// A window root `nodes[0]` ("Inbox") with one child per item. Snapshot invariants of `model.rs` hold.
+/// A window root `nodes[0]` ("Inbox") with one child per item.
 pub fn window_with(items: &[(&str, &str)]) -> Vec<Node> {
     let mut nodes = vec![Node {
         id: NodeId(0),
@@ -74,7 +72,6 @@ pub fn window_with(items: &[(&str, &str)]) -> Vec<Node> {
     nodes
 }
 
-/// The app as the walker would report it right now. `snapshot` stamps a new id and the given time.
 #[derive(Clone, Debug)]
 pub struct FakeDesktop {
     pub app: AppRef,
@@ -101,7 +98,6 @@ impl FakeDesktop {
         }
     }
 
-    /// First node with this title.
     pub fn id_of(&self, title: &str) -> NodeId {
         self.nodes
             .iter()
@@ -110,7 +106,6 @@ impl FakeDesktop {
             .id
     }
 
-    /// Every node with this title, in snapshot order (for duplicate labels).
     pub fn ids_of(&self, title: &str) -> Vec<NodeId> {
         self.nodes
             .iter()
@@ -119,9 +114,8 @@ impl FakeDesktop {
             .collect()
     }
 
-    /// The window now holds `items` (the tree shifted). Unlike building a new `FakeDesktop` this keeps
-    /// the snapshot counter, so snapshots stay unique across the change (the real `Desktop` never
-    /// reuses an id). The focus is dropped: its node id means nothing in the new tree.
+    /// Unlike building a new `FakeDesktop` this keeps the snapshot counter: the real `Desktop` never
+    /// reuses an id.
     pub fn replace_items(&mut self, items: &[(&str, &str)]) {
         self.nodes = window_with(items);
         self.focus = None;
@@ -151,7 +145,6 @@ impl FakeDesktop {
     }
 }
 
-/// Records every request; stands in for the planner process.
 #[derive(Debug, Default)]
 pub struct FakePlanner {
     pub started: Vec<PlannerRequest>,
@@ -168,7 +161,6 @@ impl PlannerPort for FakePlanner {
     }
 }
 
-/// The tests that install the process-wide log (`logfile::install`) share this lock for their whole
-/// body (port tests and runtime tests alike): the log is global state, and a second install would
-/// redirect the first one's lines.
+/// Tests that install the process-wide log (`logfile::install`) hold this for their whole body:
+/// a second install would redirect the first one's lines.
 pub static LOG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

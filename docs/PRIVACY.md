@@ -20,7 +20,7 @@ With a planner in the cloud, do not count on a step staying on your Mac just bec
 ## What is kept on your Mac
 
 - **Settings and app rules**, in `~/Library/Application Support/io.github.xyrod6.atlas`.
-- **A log** in `logs` inside that folder, with times, counts and error codes. It holds no requests, no typed text and no screen text. If an install fails, an `install.log` next to the model says why; it can name folders on your Mac.
+- **A log** in `logs` inside that folder, with times, counts and error codes. It holds no requests, no typed text and no screen text. It does say when and why Atlas was switched on or off and the microphone opened or closed, and how many words of an utterance were dropped, never the words. If an install fails, an `install.log` next to the model says why; it can name folders on your Mac.
 - **With a ChatGPT plan as planner:** the picture of the screen lies in `~/.cache/atlas-planner` for the moment that Codex reads it, and is deleted afterwards. What a crash leaves behind is deleted at the next start.
 - **The small model** with its own Python environment, and **the speech model**, in the same folder. The settings remove them again.
 - **A counter** of planner calls per day (`atlas-usage.json`), so that a limit you set holds after a restart. Numbers only.

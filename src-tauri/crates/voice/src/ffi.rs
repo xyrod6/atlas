@@ -1,12 +1,9 @@
-//! The part of the C interface of sherpa-onnx 1.13.8 (`sherpa-onnx/c-api/c-api.h`, Apache-2.0) that is used here. The
-//! layout of the settings has to be that of the linked version; `layout_is_that_of_the_header` pins it.
-//!
-//! A setting that is null or zero means its default. Everything not used here is therefore only room that stays zero.
+//! Part of the C interface of sherpa-onnx 1.13.8 (`sherpa-onnx/c-api/c-api.h`, Apache-2.0); the layout has to be that of
+//! the linked version. A setting that is null or zero means its default, so what is not used here stays zero.
 
 use std::ffi::{c_char, c_float, c_int};
 use std::marker::{PhantomData, PhantomPinned};
 
-/// Something the library owns.
 #[repr(C)]
 pub struct Opaque<T> {
     _data: [u8; 0],
@@ -23,17 +20,14 @@ pub struct RecognizerConfig {
     pub encoder: *const c_char,
     pub decoder: *const c_char,
     pub joiner: *const c_char,
-    /// Settings of other kinds of models.
     _other_models: [u64; 9],
     pub tokens: *const c_char,
     pub num_threads: c_int,
     pub debug: c_int,
     pub provider: *const c_char,
     pub model_type: *const c_char,
-    /// Settings of other kinds of models, and the language model.
     _more_models: [u64; 49],
     pub decoding_method: *const c_char,
-    /// Settings of beam search, and replacement rules.
     _rules: [u64; 9],
 }
 
@@ -54,7 +48,6 @@ pub struct DetectorConfig {
     pub num_threads: c_int,
     pub provider: *const c_char,
     pub debug: c_int,
-    /// Settings of another kind of model.
     _ten: [u64; 4],
 }
 

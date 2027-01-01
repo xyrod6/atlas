@@ -1,5 +1,4 @@
-// What is said while a task runs and the microphone is open to the room: the task does not end, and the planner says
-// whether the words were for it.
+// What is said while a task runs and the microphone is open to the room.
 
 use super::*;
 
@@ -8,7 +7,6 @@ const ROOM: [&str; 2] = [
     "yeah, I'll call you back later",
 ];
 
-/// A planner's task runs, and Atlas listens all the time without the name.
 fn working_in_the_open() -> (Sim, Epoch) {
     let mut s = Sim::new();
     s.rt.set_spoken_yes_probe(Box::new(|| false));
@@ -17,7 +15,6 @@ fn working_in_the_open() -> (Sim, Epoch) {
     (s, pe)
 }
 
-/// What the person would notice.
 fn shows_nothing(fx: &[Effect], why: &str) {
     assert!(transcripts(fx).is_empty(), "{why}: {fx:?}");
     assert!(states(fx).is_empty(), "{why}: {fx:?}");
@@ -28,7 +25,6 @@ fn shows_nothing(fx: &[Effect], why: &str) {
     );
 }
 
-/// The turn is over and the next one starts.
 fn next_turn(s: &mut Sim, pe: Epoch) -> PlannerRequest {
     let before = s.planner.started.len();
     s.step(Input::PlannerReplan { epoch: pe });
@@ -50,7 +46,6 @@ fn words_said_in_the_room_do_not_end_the_task_and_nobody_notices() {
         shows_nothing(&fx, words);
         assert_eq!(s.epoch.current(), pe, "{words}");
 
-        // What the planner does in this turn is still done.
         let id = planner_press(&mut s, "Reply", pe);
         s.deliver(id, Delivery::Sent, VerifyOutcome::Verified);
         let turn = next_turn(&mut s, pe);
@@ -62,7 +57,6 @@ fn words_said_in_the_room_do_not_end_the_task_and_nobody_notices() {
         });
         shows_nothing(&fx, words);
 
-        // And so it goes on, without the words.
         let turn = next_turn(&mut s, pe);
         assert!(turn.turn.meanwhile.is_empty(), "{words}");
         assert_eq!(turn.msg, task);
@@ -87,7 +81,6 @@ fn an_addition_goes_to_the_planner_with_the_task_and_is_the_users_from_then_on()
     });
     let shown = (Some(9), "and also close it".into(), TranscriptStage::Final);
     assert_eq!(transcripts(&fx), [shown]);
-    // Every later turn has it with the request.
     let turn = next_turn(&mut s, pe);
     assert_eq!(turn.msg, format!("{task}{MEANWHILE_MARK}and also close it"));
     assert!(turn.turn.meanwhile.is_empty());
@@ -109,13 +102,11 @@ fn a_correction_does_not_wait_for_the_end_of_the_turn() {
     assert_eq!(turn.msg, task, "the same task");
     assert!(turn.turn.continued);
     assert_eq!(turn.turn.meanwhile, ["no, the other one"]);
-    // What it did is known: nothing is done a second time.
     assert!(
         turn.turn.last_turn.iter().any(|l| l.contains("Reply")),
         "{:?}",
         turn.turn.last_turn
     );
-    // A line of the turn that was cut off is gone.
     let view = s.desk.snapshot(s.now);
     let fx = s.action_in(&view, ra(Action::Press, Some(NodeId(1))), pe);
     assert_no_actions(&fx);

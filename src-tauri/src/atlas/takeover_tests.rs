@@ -1,6 +1,3 @@
-// Takeover state machine. API and exact rules: described at the top of `takeover.rs`. The clock is a
-// parameter; nothing sleeps.
-
 use proptest::prelude::*;
 
 use crate::atlas::model::UserInput;
@@ -90,7 +87,6 @@ fn tagged_input_changes_nothing() {
         assert_eq!(t.on_input(i, 5000), None);
         assert_eq!(t, before, "{i:?}");
     }
-    // Also while paused.
     t.on_input(key(0), 6000);
     let paused = t.clone();
     for i in [
@@ -248,9 +244,7 @@ fn only_moves_inside_the_last_300_ms_add_up() {
     assert!(t.may_act());
 }
 
-// A double Esc is ordinary in many terminal programs, so it must not kill Atlas while it is idle (the
-// next command would need a re-arm). Esc-Esc is a kill switch for a task in flight; with nothing in
-// flight there is nothing to kill and the keys belong to the app in front.
+// A double Esc is ordinary in many terminal programs, so it must not kill Atlas while it is idle.
 #[test]
 fn while_idle_nothing_pauses_and_esc_esc_does_not_kill() {
     let mut t = Takeover::default();
@@ -271,7 +265,6 @@ fn while_idle_nothing_pauses_and_esc_esc_does_not_kill() {
         "an Esc pair while idle is the app's, not a kill"
     );
     assert!(t.may_act(), "still armed: no re-arm needed");
-    // However many follow, close together or not.
     for i in 0..5u64 {
         assert_eq!(t.on_input(key(ESC), 6_400 + i * 50), None);
     }
@@ -286,20 +279,16 @@ fn while_busy_esc_esc_still_kills() {
     assert_eq!(t.on_input(key(ESC), 1_000), Some(Signal::Pause));
     assert_eq!(t.on_input(key(ESC), 1_300), Some(Signal::Kill));
     assert!(!t.may_act());
-    // Kill is absorbing.
     assert_eq!(t.on_input(key(ESC), 1_400), None);
     assert_eq!(t.tick(100_000), None);
 }
 
-// The first Esc of a pair pauses, and the runtime's pause makes it publish idle (nothing
-// in flight any more) before the second Esc lands. The pair is judged by the busyness at its FIRST Esc
-// (or now): a task that was running when the user began the pair is the task being killed.
+// The first Esc pauses, which makes the runtime idle before the second lands: the pair is judged at its first Esc.
 #[test]
 fn an_esc_pair_kills_when_the_runtime_was_busy_at_the_first_esc_even_if_the_pause_made_it_idle() {
     let mut t = Takeover::default();
     t.set_idle(false);
     assert_eq!(t.on_input(key(ESC), 100), Some(Signal::Pause));
-    // The runtime handled the pause: in flight cleared, idle published.
     t.set_idle(true);
     assert_eq!(
         t.on_input(key(ESC), 300),
@@ -352,8 +341,7 @@ fn a_busy_first_esc_does_not_arm_a_kill_through_an_intervening_key() {
 
 #[test]
 fn an_idle_esc_pair_does_not_arm_a_kill_after_the_runtime_turns_busy() {
-    // The two Escs of a terminal CLI, then Atlas gets a command (busy), then ONE more Esc well after:
-    // it is a pause (a user stopping a task), not the second half of a pair from before the task.
+    // The two Escs of a terminal program must not pair with a later Esc that stops a task.
     let mut t = Takeover::default();
     t.set_idle(true);
     assert_eq!(t.on_input(key(ESC), 0), None);
@@ -361,7 +349,6 @@ fn an_idle_esc_pair_does_not_arm_a_kill_after_the_runtime_turns_busy() {
     t.set_idle(false);
     assert_eq!(t.on_input(key(ESC), 5_000), Some(Signal::Pause));
     assert!(!t.may_act());
-    // A real pair while busy kills.
     assert_eq!(t.on_input(key(ESC), 5_300), Some(Signal::Kill));
 }
 
@@ -383,8 +370,6 @@ fn becoming_busy_makes_the_next_input_count_and_idle_again_does_not_lift_a_pause
     assert_eq!(t.on_input(click(), 0), None);
     t.set_idle(false);
     assert_eq!(t.on_input(click(), 10), Some(Signal::Pause));
-    // The pause stays until the user has been quiet; going idle does not end it early, and input
-    // keeps restarting the timer.
     t.set_idle(true);
     assert_eq!(t.on_input(click(), 500), None);
     assert!(!t.may_act());
@@ -472,12 +457,6 @@ fn reset_also_clears_a_plain_pause() {
     t.reset();
     assert!(t.may_act());
 }
-
-// --- key releases and non-finite mouse deltas --------------------------------
-//
-// Decisions pinned here: a key RELEASE (`down: false`) of an untagged key changes nothing at all:
-// no pause, no idle-timer restart, no effect on the Esc pair. Only key-downs count. A mouse move
-// with a NaN or infinite delta (either axis) is dropped whole: no signal, state untouched.
 
 #[test]
 fn a_key_release_alone_never_pauses() {
@@ -595,14 +574,12 @@ fn non_finite_mouse_deltas_are_ignored_and_do_not_poison_the_sum() {
         );
         assert!(t.may_act());
         assert_eq!(t, before, "({dx}, {dy}) leaves the state untouched");
-        // The window is still usable: a real 30 px move pauses.
         assert_eq!(
             t.on_input(mv(30.0, 0.0), 1010),
             Some(Signal::Pause),
             "after ({dx}, {dy})"
         );
 
-        // While paused it must not restart the idle timer either.
         let mut t = Takeover::default();
         t.on_input(key(0), 0);
         let paused = t.clone();
@@ -615,8 +592,6 @@ fn non_finite_mouse_deltas_are_ignored_and_do_not_poison_the_sum() {
         );
     }
 }
-
-// --- property tests --------------------------------------------------------
 
 #[derive(Clone, Debug)]
 enum Ev {
@@ -636,8 +611,7 @@ fn ev() -> impl Strategy<Value = Ev> {
         3 => prop_oneof![Just(ESC), 0u16..6].prop_map(Ev::TaggedKey),
         2 => Just(Ev::Click),
         2 => Just(Ev::TaggedClick),
-        // Longer than 55 px: even after up to 24 px of earlier moves in the window cancel part of it,
-        // the net displacement is still over 24 px.
+        // Over 55 px, so that 24 px of earlier moves in the window cannot cancel it below the threshold.
         2 => (55.0f64..80.0, -60.0f64..60.0).prop_map(|(a, b)| Ev::BigMove(a, b)),
         3 => (-0.4f64..0.4, -0.4f64..0.4).prop_map(|(a, b)| Ev::SmallMove(a, b)),
         2 => (-500.0f64..500.0, -500.0f64..500.0).prop_map(|(a, b)| Ev::TaggedMove(a, b)),
@@ -671,8 +645,6 @@ fn apply(t: &mut Takeover, e: &Ev, now: u64) -> Option<Signal> {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 256, failure_persistence: None, ..ProptestConfig::default() })]
 
-    /// Never may_act within 1500 ms of an untagged key, click or big move; `may_act` always agrees
-    /// with the signals reported; Kill appears at most once and nothing follows it.
     #[test]
     fn random_timelines_keep_the_user_in_charge(steps in timeline()) {
         let mut t = Takeover::default();
@@ -704,7 +676,6 @@ proptest! {
         }
     }
 
-    /// A key release never changes anything, whatever happened before.
     #[test]
     fn a_key_release_never_changes_state(prefix in timeline(), code in prop_oneof![Just(ESC), 0u16..200], gap in 0u64..5000, tagged in any::<bool>()) {
         let mut t = Takeover::default();
@@ -719,7 +690,6 @@ proptest! {
         prop_assert_eq!(&t, &before);
     }
 
-    /// A NaN or infinite delta on either axis is dropped without a trace.
     #[test]
     fn a_non_finite_mouse_delta_never_changes_state(
         prefix in timeline(),
@@ -787,7 +757,6 @@ proptest! {
         let mut last = t0;
         prop_assert_eq!(t.on_input(key(0), last), Some(Signal::Pause));
         for g in gaps {
-            // A tick strictly inside the quiet period must not resume.
             prop_assert_eq!(t.tick(last + g), None);
             last += g;
             prop_assert_eq!(t.on_input(key(1), last), None);
@@ -799,8 +768,6 @@ proptest! {
         prop_assert_eq!(t.tick(last + 1501 + extra), None);
     }
 
-    /// A burst of small moves in one direction, all inside 300 ms, pauses exactly when its net
-    /// displacement is longer than 24 px.
     #[test]
     fn a_burst_of_moves_pauses_only_past_24_pixels(n in 1usize..25, angle in 0.0f64..std::f64::consts::TAU, over in any::<bool>()) {
         let total = if over { 24.5 } else { 23.5 };
@@ -817,25 +784,7 @@ proptest! {
     }
 }
 
-// ---- the confirm keyboard fallback, as it crosses from the tap thread to the runtime ----
-// The keyboard answer is tied to WHICH confirmation it was meant for. API on `TakeoverCell` (lock-free
-// atomics, like the rest of it):
-// - `set_confirm_generation(Option<u64>)` / `confirm_generation() -> Option<u64>`: the runtime publishes
-//   the generation of the confirmation that is up (published at the end of every step, like `set_idle`);
-//   `None` = nothing is up. Default `None`. (A plain bool could not say which confirmation a key was
-//   meant for.) `Some(0)` and `Some(u64::MAX)` are ordinary
-//   generations (no sentinel value).
-// - `post_confirm_answer(gen: u64, ConfirmAnswer)` / `take_confirm_answer() -> Option<(u64, ConfirmAnswer)>`:
-//   the tap's answer and the generation it was given for. One slot. `take` consumes it. Deny wins for the
-//   SAME generation: once a `Deny` is posted for `g`, nothing posted for `g` before the next `take` can turn
-//   it into an approval (two quick keys must never approve what one of them denied). What happens to a
-//   post for a DIFFERENT generation while the slot is full is not pinned (either order is safe: the runtime
-//   drops any answer whose generation is not the current one).
-// - `set_own_app_frontmost(bool)` / `own_app_frontmost() -> bool`: this app itself is the frontmost app (the
-//   user is typing in its own windows); the tap never answers a confirmation then. Default false.
-// - `set_pause_from_notice(bool)` / `pause_from_notice() -> bool`: the pause now published was caused
-//   by an OS tap-disable notice, not by the user's own input (so it is no "takeover"). Default false.
-//   `reset()` clears it.
+// A keyboard answer carries the generation of its question, and two quick keys must never approve what one denied.
 
 #[test]
 fn a_new_cell_has_no_confirmation_up_and_no_answer() {
@@ -956,9 +905,7 @@ fn the_notice_pause_flag_is_set_cleared_and_dropped_by_a_reset() {
     );
 }
 
-// `note_front_app_changed()` (called by the mac layer on an app activation) bumps
-// `front_app_epoch() -> u64`. Starts at 0, strictly increases per call, survives `reset()` (a fact about the
-// desktop, like `own_app_frontmost`). The tap's use of it is in `tap_tests.rs`.
+// The front-app epoch is a fact about the desktop, so it survives `reset()`.
 #[test]
 fn the_front_app_epoch_starts_at_zero_and_strictly_increases() {
     let c = TakeoverCell::default();

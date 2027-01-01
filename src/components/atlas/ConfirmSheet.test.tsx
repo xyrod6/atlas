@@ -1,13 +1,3 @@
-// Atlas' question before a step that is hard to undo, in the main window.
-//
-// - `confirm` queues a request, `confirm_closed` (any outcome) removes the matching one. One is shown at a time, the
-//   oldest first. The same id twice is one request; a close for an unknown id is ignored.
-// - It shows what is about to happen and the app, as PLAIN TEXT; bidi and format characters are written as a visible
-//   lower-case `\uXXXX`, a literal backslash text is left alone.
-// - Only its own buttons answer: once, each with its decision. It takes no focus, and no key does anything by itself,
-//   but for Return and Esc on a question that only this window shows whole (`in_window`).
-// - At `expires_at_ms` it goes, and that never approves. A request that arrives already expired is never shown.
-
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, screen, fireEvent, act } from "@testing-library/react";
 

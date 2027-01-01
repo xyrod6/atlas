@@ -35,7 +35,6 @@ else
   miss "This Mac has no Apple silicon." "Atlas needs a Mac with an M1 chip or newer."
 fi
 
-# The same version that the app itself asks for.
 needs="$(sed -n 's/.*"minimumSystemVersion": *"\([0-9.]*\)".*/\1/p' "$ROOT/src-tauri/tauri.conf.json")"
 [ -n "$needs" ] || die "tauri.conf.json names no version of macOS."
 macos="$(sw_vers -productVersion)"

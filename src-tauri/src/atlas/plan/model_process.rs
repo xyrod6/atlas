@@ -1,10 +1,5 @@
-//! The process of the small model: `hand.py` in the Python that `atlas-install` put into `folder`.
-//!
-//! Atlas may press keys and look at the screen; the forty packages behind this process must not, and need nothing else
-//! either. So it runs without Atlas' permissions (`programs::disclaimed`), and in a sandbox (`atlas_install::sandboxed`):
-//! no internet, none of the user's files, no writing to the disk, no other programs. It gets questions on its stdin and
-//! answers on its stdout, and that is all.
-//! The script is handed over as an argument and not as a file that somebody could change before it is read.
+//! The small model's process. Its Python packages must not get Atlas' permissions, so it runs disclaimed and
+//! sandboxed. The script is passed as an argument, not as a file somebody could change before it is read.
 
 use std::io;
 use std::os::unix::process::CommandExt;
@@ -12,24 +7,57 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, PoisonError};
 
-use atlas_install::{model_dir, python_path, Installer};
+use atlas_install::{has_python, model_dir, python_path, Installer};
+use serde::Serialize;
+use serde_json::Value;
 
 use super::process::{adopt, Killer};
 use crate::programs::{disclaimed, is_ours};
 use crate::support::private_log;
 
-/// What belongs to the small model, and nothing else. The installer fills it; the only place that names it is here.
 pub fn folder(data_dir: &Path) -> PathBuf {
     data_dir.join("fast-model")
 }
 
-/// How the process is started. A test has a fake Python, which is a shell script.
+/// Settings key: full path of another MLX model folder with an atlas.json. Nothing about it is checked.
+pub const OTHER_MODEL: &str = "small_model_folder";
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct OtherModel {
+    pub folder: PathBuf,
+    /// Set: there is no small model at all, as this one was asked for.
+    pub problem: Option<String>,
+}
+
+pub fn other_model(settings: &Value, home: &Path) -> Option<OtherModel> {
+    let named = settings.get(OTHER_MODEL).filter(|v| !v.is_null())?;
+    let folder = PathBuf::from(named.as_str().unwrap_or_default());
+    if named.as_str() == Some("") {
+        return None;
+    }
+    let has = |file: &str| folder.join(file).is_file();
+    let problem = if !folder.is_absolute() {
+        "The setting small_model_folder has to be the whole path of a folder."
+    } else if !has("config.json") || !has("atlas.json") {
+        "The folder in small_model_folder has no config.json or no atlas.json."
+    } else if !is_ours(&folder) {
+        "Other users of this Mac can change the folder in small_model_folder."
+    } else if !has_python(home) {
+        "Install the fast model first: a model of your own runs in its Python."
+    } else {
+        ""
+    };
+    Some(OtherModel {
+        folder,
+        problem: (!problem.is_empty()).then(|| problem.to_string()),
+    })
+}
+
 #[derive(Clone, Copy)]
 pub struct Engine {
-    /// Whether everything is in `folder`.
     pub(super) ready: fn(&Path) -> bool,
-    /// `script` on the model in `folder`; what it writes to stderr goes to the file `log`.
-    pub(super) start: fn(&Path, &str, &Path) -> io::Result<Child>,
+    /// (folder, other model, script, stderr log)
+    pub(super) start: fn(&Path, Option<&Path>, &str, &Path) -> io::Result<Child>,
 }
 
 impl Engine {
@@ -39,10 +67,10 @@ impl Engine {
     };
 }
 
-fn start(folder: &Path, script: &str, log: &Path) -> io::Result<Child> {
-    let model = model_dir(folder);
+fn start(folder: &Path, other: Option<&Path>, script: &str, log: &Path) -> io::Result<Child> {
+    let model = other.map_or_else(|| model_dir(folder), Path::to_path_buf);
     let args = ["-I", "-B", "-c", script, &model.to_string_lossy()].map(str::to_string);
-    let child = sandboxed(folder, &python_path(folder), &args)?
+    let child = sandboxed(folder, &python_path(folder), other, &args)?
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(private_log(log)?)
@@ -52,8 +80,13 @@ fn start(folder: &Path, script: &str, log: &Path) -> io::Result<Child> {
     Ok(child)
 }
 
-/// `exe` with `args`, locked up. It has to lie in `folder`, and nobody else may be able to change either.
-fn sandboxed(folder: &Path, exe: &Path, args: &[String]) -> io::Result<Command> {
+/// `exe` has to lie in `folder`, and nobody else may be able to change either.
+fn sandboxed(
+    folder: &Path,
+    exe: &Path,
+    other: Option<&Path>,
+    args: &[String],
+) -> io::Result<Command> {
     let (folder, real) = (folder.canonicalize()?, exe.canonicalize()?);
     let on_the_way = |p: &Path| {
         p.ancestors()
@@ -69,7 +102,10 @@ fn sandboxed(folder: &Path, exe: &Path, args: &[String]) -> io::Result<Command> 
             "the small model's Python is not as it was installed",
         ));
     }
-    let mut cmd = atlas_install::sandboxed(&folder, exe);
+    let mut cmd = match other {
+        Some(model) => atlas_install::sandboxed_with(&folder, exe, model),
+        None => atlas_install::sandboxed(&folder, exe),
+    };
     cmd.args(args)
         .env_clear()
         .env("PATH", "/var/empty")
@@ -82,7 +118,7 @@ fn sandboxed(folder: &Path, exe: &Path, args: &[String]) -> io::Result<Command> 
 
 static RUNNING: Mutex<Vec<Killer>> = Mutex::new(Vec::new());
 
-/// Ends every process of the small model, before its files are deleted.
+/// Call before deleting the model's files.
 pub fn stop_all() {
     let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
     for p in running.drain(..) {
@@ -96,13 +132,13 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     impl Engine {
-        /// Ready when the files are there; not locked up, because the fakes write down what they were asked.
+        /// Not sandboxed: the fakes write down what they were asked.
         pub const FAKE: Engine = Engine {
             ready: |folder| python_path(folder).exists() && model_dir(folder).exists(),
-            start: |folder, script, log| {
+            start: |folder, other, script, log| {
                 Command::new(python_path(folder))
                     .args(["-I", "-B", "-c", script])
-                    .arg(model_dir(folder))
+                    .arg(other.map_or_else(|| model_dir(folder), Path::to_path_buf))
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .stderr(private_log(log)?)
@@ -113,7 +149,7 @@ mod tests {
 
     const CHILD: &str = "atlas::plan::model_process::tests::tries_what_it_must_not_do";
 
-    /// In the place of Python: tries everything, and prints what worked.
+    /// Stands in for Python: tries everything and prints what worked.
     #[test]
     #[ignore = "started by the test below, with and without the sandbox"]
     fn tries_what_it_must_not_do() {
@@ -136,14 +172,12 @@ mod tests {
         tell("know more", knows("USER") || knows("CARGO_PKG_NAME"));
     }
 
-    /// What worked for the child that `start` makes.
     fn worked(start: impl Fn(&Path, &Path, &[String]) -> Command) -> Vec<String> {
         let dir = tempfile::tempdir().unwrap();
         let folder = folder(dir.path());
         let python = python_path(&folder);
         std::fs::create_dir_all(python.parent().unwrap()).unwrap();
-        // This program, and not a copy of one of macOS' own: those are built for a processor mode (arm64e) that an
-        // older macOS leaves to programs that Apple signed.
+        // Not a copy of a macOS program: those are arm64e, which an older macOS only runs when Apple signed.
         std::fs::copy(std::env::current_exe().unwrap(), &python).unwrap();
         std::fs::write(dir.path().join("started-by-the-test"), "x").unwrap();
         let args = ["--exact", CHILD, "--ignored", "--nocapture"].map(str::to_string);
@@ -170,7 +204,7 @@ mod tests {
             cmd
         });
         assert_eq!(free.len(), 7, "the trial itself works: {free:?}");
-        let locked_up = worked(|folder, exe, args| sandboxed(folder, exe, args).unwrap());
+        let locked_up = worked(|folder, exe, args| sandboxed(folder, exe, None, args).unwrap());
         assert_eq!(locked_up, ["answer"]);
     }
 
@@ -183,15 +217,39 @@ mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         let python = python_path(&folder);
         symlink("/bin/bash", &python).unwrap();
-        assert!(sandboxed(&folder, &python, &[]).is_err(), "elsewhere");
+        assert!(sandboxed(&folder, &python, None, &[]).is_err(), "elsewhere");
         std::fs::remove_file(&python).unwrap();
         std::fs::copy("/bin/bash", &python).unwrap();
-        assert!(sandboxed(&folder, &python, &[]).is_ok());
+        assert!(sandboxed(&folder, &python, None, &[]).is_ok());
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o777)).unwrap();
-        assert!(sandboxed(&folder, &python, &[]).is_err(), "anybody could");
+        assert!(
+            sandboxed(&folder, &python, None, &[]).is_err(),
+            "anybody could"
+        );
     }
 
-    /// Python and a model that are there but that the installer did not finish are not started.
+    #[test]
+    fn another_model_is_used_only_from_a_whole_folder_and_with_the_python_that_was_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = folder(dir.path());
+        let named = |v: Value| other_model(&serde_json::json!({ OTHER_MODEL: v }), &home);
+        assert_eq!(other_model(&serde_json::json!({}), &home), None);
+        assert_eq!(named(Value::Null), None);
+        assert_eq!(named("".into()), None);
+        let problem = |v: Value| named(v).unwrap().problem.unwrap_or_default();
+        assert!(problem("models/mine".into()).contains("whole path"));
+        assert!(problem(5.into()).contains("whole path"));
+        let mine = dir.path().join("mine");
+        std::fs::create_dir(&mine).unwrap();
+        let path = || Value::from(mine.to_str().unwrap());
+        std::fs::write(mine.join("config.json"), "{}").unwrap();
+        assert!(problem(path()).contains("no atlas.json"));
+        std::fs::write(mine.join("atlas.json"), "{}").unwrap();
+        assert!(problem(path()).contains("Install the fast model first"));
+        std::fs::set_permissions(&mine, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(problem(path()).contains("Other users"));
+    }
+
     #[test]
     fn only_a_finished_installation_is_ready() {
         let dir = tempfile::tempdir().unwrap();

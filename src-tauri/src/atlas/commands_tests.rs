@@ -1,7 +1,3 @@
-// The pure command handlers, the handle (start / shutdown / status), the platform
-// seam, the policy store and the voice trust rule. Contracts: `commands.rs`, `mod.rs`,
-// `executor.rs`. Tests that run the loop thread wait with a deadline (`RecordingEmitter::wait_*`).
-
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
@@ -45,7 +41,7 @@ impl Drop for Hand {
     }
 }
 
-/// A handle over the fake platform; Mail is announced as the frontmost app by a source.
+/// Mail is announced as the frontmost app by a source.
 fn hand(policy: AppPolicy) -> Hand {
     hand_cfg(policy, CFG)
 }
@@ -98,10 +94,6 @@ fn status(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Flags off: nothing starts
-// ---------------------------------------------------------------------------
-
 #[test]
 fn a_flag_on_handle_that_was_not_started_is_stopped() {
     let h = hand(allowing_mail());
@@ -115,10 +107,6 @@ fn a_flag_on_handle_that_was_not_started_is_stopped() {
         )
     );
 }
-
-// ---------------------------------------------------------------------------
-// Start and the platform seam
-// ---------------------------------------------------------------------------
 
 #[test]
 fn enabling_with_the_flag_on_starts_once_and_reports_running() {
@@ -160,7 +148,6 @@ fn the_status_wire_form_is_snake_case_with_a_null_reason() {
 
 #[test]
 fn an_unsupported_platform_reports_unsupported_with_a_reason_and_runs_nothing() {
-    // `UnsupportedPlatform` is what every non-macOS build uses; it compiles and runs everywhere.
     let ui = RecordingEmitter::new(None);
     let store = RecordingStore::new(AppPolicy::default());
     let handle = AtlasHandle::new(HandleConfig {
@@ -248,7 +235,6 @@ fn a_missing_permission_is_a_status_with_the_reason_and_a_later_start_asks_again
         Availability::NeedsPermission
     );
 
-    // The user grants it; the next start asks the platform again.
     *lock(&h.plat.fail) = None;
     let st = commands::set_enabled(&h.handle, true);
     assert_eq!(st.availability, Availability::Running, "{st:?}");
@@ -283,10 +269,6 @@ fn the_voice_status_reaches_the_ui_and_the_status() {
     );
     assert_eq!(commands::status(&h.handle).voice, VoiceState::Connected);
 }
-
-// ---------------------------------------------------------------------------
-// Shutdown
-// ---------------------------------------------------------------------------
 
 #[test]
 fn shutdown_joins_the_thread_releases_everything_and_is_idempotent_within_a_second() {
@@ -403,10 +385,6 @@ fn a_stopped_handle_starts_afresh_with_a_new_epoch_and_a_clear_kill_flag() {
     assert!(!kill2.load(Ordering::SeqCst));
 }
 
-// ---------------------------------------------------------------------------
-// atlas_command: typed text
-// ---------------------------------------------------------------------------
-
 #[test]
 fn a_command_while_not_running_is_an_error_that_says_so() {
     let h = hand(allowing_mail());
@@ -463,10 +441,6 @@ fn unicode_text_is_carried_through_unharmed() {
     let t = &h.ui.on("transcript")[0];
     assert_eq!(t["text"], "click Répondre 🙂 日本語");
 }
-
-// ---------------------------------------------------------------------------
-// atlas_confirm_respond
-// ---------------------------------------------------------------------------
 
 fn ask_send(h: &Hand) -> String {
     commands::command(&h.handle, "click Send").unwrap();
@@ -533,10 +507,6 @@ fn confirm_respond_with_nothing_running_is_false() {
     assert!(!commands::confirm_respond(&h.handle, "c1", "once"));
 }
 
-// ---------------------------------------------------------------------------
-// atlas_stop, atlas_reset, the kill switch through the cell
-// ---------------------------------------------------------------------------
-
 #[test]
 fn stop_cancels_a_pending_sheet_and_the_handle_goes_idle() {
     let h = running(allowing_mail());
@@ -602,10 +572,6 @@ fn a_kill_in_the_takeover_cell_is_reflected_and_reset_re_arms() {
     assert_eq!(h.plat.desk_log.perform_count(), 1);
 }
 
-// ---------------------------------------------------------------------------
-// Policy get / set
-// ---------------------------------------------------------------------------
-
 #[test]
 fn policy_get_returns_the_stored_book() {
     let h = hand(allowing_mail());
@@ -639,7 +605,6 @@ fn policy_set_allow_deny_ask_updates_the_book_and_persists_it() {
         "get returns what set stored"
     );
 
-    // Other apps are left alone.
     commands::policy_set(&h.handle, "a.one", "allow").unwrap();
     let p = commands::policy_set(&h.handle, "b.two", "deny").unwrap();
     assert_eq!(
@@ -715,10 +680,6 @@ fn a_policy_change_takes_effect_on_the_running_handle() {
     assert!(h.ui.wait_receipts(3), "{:?}", h.ui.all());
     assert_eq!(h.plat.desk_log.perform_count(), 1);
 }
-
-// ---------------------------------------------------------------------------
-// Persistence: <app data dir>/atlas-apps.json
-// ---------------------------------------------------------------------------
 
 #[test]
 fn the_policy_file_lives_under_the_app_data_dir() {
@@ -839,10 +800,6 @@ fn saving_into_a_missing_directory_is_an_error_not_a_panic() {
     assert!(s.save(&AppPolicy::default()).is_err());
 }
 
-// ---------------------------------------------------------------------------
-// Shutdown never waits for a desk call that does not return
-// ---------------------------------------------------------------------------
-
 /// Lets a stuck desk call go when the test ends, passed or failed, so no thread sleeps on.
 struct ReleaseOnDrop(Arc<std::sync::atomic::AtomicBool>);
 
@@ -931,15 +888,6 @@ fn shutdown_does_not_wait_for_a_desk_call_that_never_returns_and_a_later_start_w
     }
 }
 
-// ---------------------------------------------------------------------------
-// Switching Atlas off stops a running service
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Switching Atlas off also hides the overlay windows (HUD pill, outline)
-// ---------------------------------------------------------------------------
-
-/// Records activate/deactivate; the rest of the host is not touched by these paths.
 #[derive(Default)]
 struct HostLog(Mutex<Vec<&'static str>>);
 
@@ -1015,12 +963,6 @@ fn switched_off_is_off_also_when_atlas_could_not_start() {
     assert_eq!((st.availability, st.reason), (Availability::Stopped, None));
 }
 
-// ---------------------------------------------------------------------------
-// The first-run permission card opens the right System Settings pane.
-// `privacy_url(pane)` is pure; `open_privacy(pane, open)` hands the URL to `open` (production: the
-// `open` program) and, for a pane that is not one of the two below, returns `Err` without calling it.
-// ---------------------------------------------------------------------------
-
 #[test]
 fn the_two_panes_have_their_system_settings_urls() {
     assert_eq!(
@@ -1079,15 +1021,10 @@ fn opening_a_pane_hands_over_its_url_once_and_an_unknown_pane_spawns_nothing() {
     assert!(!called, "nothing is spawned for an unknown pane");
     assert!(!err.is_empty());
 
-    // A failing opener is an error for the caller, not a panic.
     let err = commands::open_privacy("accessibility", |_| Err("no such program".to_string()))
         .unwrap_err();
     assert!(err.contains("no such program"), "{err}");
 }
-
-// ---------------------------------------------------------------------------
-// The sound player the platform builds (`Parts::earcon`) is the executor's.
-// ---------------------------------------------------------------------------
 
 #[test]
 fn the_platforms_sound_player_is_handed_to_the_executor() {
@@ -1109,16 +1046,6 @@ fn the_platforms_sound_player_is_handed_to_the_executor() {
         h.ui.all()
     );
 }
-
-// ---------------------------------------------------------------------------
-// The Atlas settings commands.
-//   `settings_get(dir)`: what `settings::load(dir)` says.
-//   `settings_set(h, dir, patch)`: `settings::apply_patch` (JSON object text of the keys to change, see
-//   `settings_tests.rs`); an `Err` changes nothing anywhere. Otherwise the file is written, the handle
-//   remembers the settings (`AtlasHandle::settings()`, `apply_settings`: used by every later start) and,
-//   while a run is up, they are queued to its loop as `Command::Settings`. Not gated by the `atlas`
-//   flag: the Settings screen can be used with Atlas off.
-// ---------------------------------------------------------------------------
 
 use super::settings::AtlasSettings;
 
@@ -1218,11 +1145,8 @@ fn name_required_targets() -> Vec<Option<crate::atlas::model::NodeId>> {
     vec![Some(NodeId(2)), Some(NodeId(1))]
 }
 
-/// Through a running handle: unaddressed voice ("click Get Mail"), addressed voice ("Atlas, click Reply"),
-/// then a typed command as a barrier (typed commands never need the name). Everything is handled in that
-/// order by the one loop thread, so once the barrier's receipt is in, nothing else is still to come.
-/// Waits for `expected` receipts (2 with the name required, 3 without) and returns the targets performed
-/// by this probe.
+/// The typed command at the end is a barrier (typed commands never need the name): one loop thread handles all
+/// in order, so once its receipt is in, nothing else is still to come.
 fn name_probe(h: &Hand, expected: usize) -> Vec<Option<crate::atlas::model::NodeId>> {
     let (performed, receipts) = (h.plat.desk_log.perform_count(), h.ui.receipts().len());
     h.handle.send(voice_final(1, "click Get Mail"));
@@ -1304,13 +1228,8 @@ fn settings_commands_work_with_the_flag_off_and_nothing_running() {
     assert_eq!(h.plat.start_count(), 0);
 }
 
-// ---- The voice forwarder's flag ----------------------------------------------------------
-//
-// `StartEnv.name_required: Arc<AtomicBool>` is the flag a platform hands to `forward_voice_with`. It is
-// owned by the `AtlasHandle` (one cell for the handle's life, the same one at every start), holds the
-// handle's `settings().name_required` at the time of a start, and is written by `apply_settings` /
-// `settings_set` ON THE CALLING THREAD, at once: not through the loop's queue (the loop may be inside a
-// long perform, and the forwarder reads the flag on the voice thread).
+// `name_required` is written on the calling thread, at once, not through the loop's queue: the loop may be inside
+// a long perform, and the forwarder reads the flag on the voice thread.
 
 fn env_flag(h: &Hand) -> Arc<std::sync::atomic::AtomicBool> {
     lock(&h.plat.name_required_flag)
@@ -1358,7 +1277,6 @@ fn settings_set_flips_the_flag_at_once_while_running() {
 
 #[test]
 fn the_flag_is_not_queued_behind_a_busy_loop() {
-    // The loop thread is parked inside a long perform; the flag must still change at once.
     // A source that parks the loop thread in `poll` until released.
     struct Park(Option<std::sync::mpsc::Receiver<()>>);
     impl InputSource for Park {
@@ -1421,11 +1339,6 @@ fn a_restart_keeps_the_setting_in_the_new_runs_flag() {
         commands::set_enabled(&h.handle, false);
     }
 }
-
-// ---------------------------------------------------------------------------
-// Atlas selectable planner models: the planner get/set handlers. `atlas_settings_get/set` keep
-// owning only `name_required`/`sounds`; the planner has its own pair of commands.
-// ---------------------------------------------------------------------------
 
 #[test]
 fn planner_get_is_the_default_without_a_file_and_the_file_otherwise() {
@@ -1521,12 +1434,8 @@ fn a_refused_planner_set_leaves_the_file_alone() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "not json");
 }
 
-// ---------------------------------------------------------------------------
-// The windows never wait for the engine
-// ---------------------------------------------------------------------------
-//
-// The commands of the windows, the menu bar and the shortcut run on the main thread. Starting and stopping the engine
-// waits for other threads, so nothing that runs on the main thread may wait for a start or a stop.
+// The commands of the windows, the menu bar and the shortcut run on the main thread, so nothing there may wait for a
+// start or a stop of the engine, which waits for other threads.
 
 /// A platform whose start, and whose last part when it goes, take until they are let go.
 struct Slow {
@@ -1602,7 +1511,6 @@ fn while_the_engine_starts_or_stops_the_main_thread_gets_its_answers() {
     }
 }
 
-/// What the user changes while the engine starts holds for that start too.
 #[test]
 fn settings_and_apps_that_change_during_a_start_reach_the_new_engine() {
     let start = Arc::new(Mutex::new(()));

@@ -1,5 +1,3 @@
-// The decoder for claude's `--output-format stream-json` lines. Contract at the top of `stream_json.rs`.
-
 use proptest::prelude::*;
 
 use crate::atlas::plan::stream_json::*;
@@ -181,7 +179,6 @@ proptest! {
         let _ = d.finish();
     }
 
-    // A text delta of any content comes back as it was written.
     #[test]
     fn delta_text_round_trips(s in "\\PC{0,100}") {
         let line = serde_json::json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":s}}});

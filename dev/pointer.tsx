@@ -1,6 +1,6 @@
 // `pnpm dev`, then /dev/pointer.html?on=light|dark|busy: Atlas' pointer and marks over a made-up app, to look at them.
 // By hand: `show({ cue: { seq: 2, kind: "point", x: 900, y: 300, label: "Send" } })`, `show({ held: true })`,
-// `show({ marks: [...] })`. No build contains this page.
+// `show({ marks: [...] })`.
 import { useState } from "react";
 import ReactDOM from "react-dom/client";
 import AtlasCursor, { type CursorCue } from "../src/components/atlas/AtlasCursor";
@@ -22,7 +22,6 @@ const GROUND = {
 }[on];
 const WORDS = "The plumber comes on Thursday between nine and eleven. Please leave the key with the neighbour and put the dog in the garden. ";
 
-/** A window with a tool bar, a list and text: what usually lies under the pointer. */
 function App() {
   const text = dark ? "#d8dbe2" : "#22252c";
   const line = dark ? "#33373f" : "#d9dce2";

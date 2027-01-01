@@ -1,5 +1,4 @@
-// The `claude -p` planner process. Contract at the top of `process.rs`. These tests run a fake
-// `claude` shell script (never the real one): each test writes the script it needs.
+// A fake `claude` shell script stands in (never the real one).
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -89,7 +88,6 @@ fn up(f: &Fake, cfg: &ProcessConfig) -> PlannerProcess {
     p
 }
 
-/// A fake that answers every stdin line with one delta and a result.
 fn echo_fake() -> Fake {
     Fake::new(&format!(
         r#"echo '{{"type":"system","subtype":"init"}}'
@@ -169,10 +167,8 @@ fn the_argv_is_the_documented_one() {
     );
 }
 
-// Each model takes its own thinking-off value (`claude` 2.1.354): Haiku 5.5
-// `disabled`, Sonnet 5.5 `between_tools`. Sonnet 5.6 and Opus 5.6 answer 400 to both ("Use
-// thinking.type.adaptive ... effort low"), and the `sonnet`/`opus` aliases are those models now, so they
-// get no body: effort low is what keeps them from thinking. Sending one costs a failed turn per start.
+// Thinking-off values (`claude` 2.1.354): Haiku 5.5 `disabled`, Sonnet 5.5 `between_tools`. Sonnet 5.6 and Opus 5.6
+// (the `sonnet`/`opus` aliases) answer 400 to both, so they get no body: effort low keeps them from thinking.
 #[test]
 fn thinking_is_turned_off_only_with_a_request_body_the_model_accepts() {
     for model in ["haiku", "claude-haiku-5-5"] {
@@ -316,7 +312,6 @@ done"#
     // Drop every process of this fixture first: a second `Fake` takes a read guard, and a waiting
     // `kill_all` writer blocks new readers, so holding this fixture's guard would deadlock.
     drop(f);
-    // Another config (another planner choice) is not affected.
     let other = Fake::new("sleep 5");
     let mut other_cfg = other.cfg();
     other_cfg.model = "haiku".to_string();
@@ -340,7 +335,6 @@ fn a_missing_program_is_an_error_not_a_panic() {
     let mut c = f.cfg();
     c.program = f.out("no-such-claude");
     assert!(PlannerProcess::spawn(&c).is_err());
-    // The run dir of the failed spawn is gone.
     assert_eq!(std::fs::read_dir(f.out("runs")).unwrap().count(), 0);
 }
 
@@ -372,7 +366,6 @@ fn a_turn_reports_text_usage_and_the_first_delta() {
     assert_eq!(r.result.usage.input_tokens, 5);
     assert!(r.first_delta.is_some());
     assert!(r.first_delta.unwrap() <= r.total);
-    // The process stays warm for the next turn of the task.
     let (out, text) = run(&mut p, "again");
     assert!(matches!(out, TurnOutcome::Done(_)));
     assert_eq!(text, "click @1\n");
@@ -488,7 +481,6 @@ fn kill_all_kills_every_registered_planner() {
     let (g1, g2) = (grandchild(&f1), grandchild(&f2));
     kill_all();
     assert!(wait_for(|| !alive(g1) && !alive(g2), 1000));
-    // Dropping afterwards is harmless.
     drop(p1);
     drop(p2);
 }
@@ -632,8 +624,6 @@ fn events_are_decoded_incrementally() {
     );
 }
 
-// ---- watchdog
-
 fn sleeper(own_group: bool) -> std::process::Child {
     use std::os::unix::process::CommandExt;
     let mut c = Command::new("sleep");
@@ -676,32 +666,6 @@ fn the_watchdog_stays_in_the_planners_group() {
         "killing the planner kills its watchdog"
     );
 }
-
-// ---------------------------------------------------------------------------------------------------
-// The time-to-first-token hedge.
-//
-// `run_line` is split into `send_line(&mut self, line: String) -> Result<(), TurnOutcome>` (the write;
-// `Err` is what `run_turn` returned for a failed write: `Eof` for a dead process, else `WriteFailed`,
-// the process killed) and `poll(&mut self, wait: Duration) -> Polled`: one event of the turn, or `Idle`
-// when `wait` passed with nothing. `run_turn` and `run_turn_image` are built on them.
-//
-// `HedgeRace` is the pure core of "ask a second, warm process when the first is slow":
-// - `due(elapsed)`: true only while nobody has won, the hedge has not fired, `after` is not zero and
-//   `elapsed >= after`;
-// - `fired()`: the second process got the message; `first_text(side)`: the side that has text first wins
-//   and the loser to kill is returned (the first call decides; a tie within one poll goes to the primary,
-//   which is polled first; before the hedge fired there is no loser: `None`); `lost(side)`: a side
-//   ended without a result (died): after the hedge fired, the side that carries on, else `None`.
-//
-// `read_turn_hedged(primary, spare, line, after, cancel, on_text) -> (TurnOutcome, HedgeReport)` runs one
-// turn on `primary`; once `after` has passed with no text it takes the spare (the closure is called at
-// most once, never when `after` is zero or text came first) and sends it the same `line`. The first text
-// wins: the loser's whole process group is killed, and only the winner's text reaches `on_text`. A
-// `cancel` kills both. `HedgeReport { fired, winner: Side, fire_ms: Option<u64>, init_seen: bool,
-// spare: Option<PlannerProcess> }`: `fire_ms` is write -> fire, `init_seen` whether the primary's
-// `init` had come by then, and `spare` is the spare process, alive, when it won (the caller makes it its
-// process).
-// ---------------------------------------------------------------------------------------------------
 
 use crate::atlas::plan::stream_json::user_message;
 
@@ -898,7 +862,6 @@ struct Hedged {
     unused_spare: Option<PlannerProcess>,
 }
 
-/// One hedged turn: `primary` and `spare` are running fakes (`up`), the spare is handed out once.
 fn hedge(
     primary: &mut PlannerProcess,
     spare: PlannerProcess,
@@ -966,7 +929,6 @@ fn a_slow_primary_loses_to_a_fast_spare() {
         "it did not wait for the slow one: {:?}",
         h.elapsed
     );
-    // The winner comes back alive and warm: the caller makes it its process.
     let mut winner = h.report.spare.expect("the winning spare is handed back");
     assert_eq!(winner.pid(), spare_pid);
     assert!(winner.is_alive());
@@ -1141,7 +1103,6 @@ fn a_spare_that_is_not_there_leaves_the_primary_to_finish() {
 
 #[test]
 fn the_report_says_whether_the_primary_had_woken_when_the_hedge_fired() {
-    // The primary acknowledged the message (`init`) and then went quiet.
     let fp = recording_slow(&format!("  printf '%s\\n' '{INIT}'\n  sleep 30"));
     let fs = Fake::unguarded(
         &format!("while IFS= read -r line; do\n{}\ndone", answer()),
@@ -1153,7 +1114,6 @@ fn the_report_says_whether_the_primary_had_woken_when_the_hedge_fired() {
     assert!(h.report.fired);
     assert!(h.report.init_seen, "init came before the hedge");
 
-    // A primary that never woke.
     let fp = recording_slow("  sleep 30");
     let fs = Fake::unguarded(
         &format!("while IFS= read -r line; do\n{}\ndone", answer()),
@@ -1168,7 +1128,6 @@ fn the_report_says_whether_the_primary_had_woken_when_the_hedge_fired() {
 
 #[test]
 fn the_hedge_leaves_the_plain_turn_alone() {
-    // An unhedged turn goes through the split `run_line` too: the same fake, the same answer.
     let f = echo_fake();
     let mut p = up(&f, &f.cfg());
     let (out, text) = run(&mut p, "go");
@@ -1179,12 +1138,8 @@ fn the_hedge_leaves_the_plain_turn_alone() {
     assert!(r.result.ok && r.first_delta.is_some());
 }
 
-// ---------------------------------------------------------------------------------------------------
-// A side whose turn ends in an ERROR result or an EOF without having said any text
-// has not answered anything: once the hedge fired it does not win the race, it is `lost(side)` and the
-// other side carries on (both ways round). An error that follows text from that side is the winner's own
-// result and stays. Before the hedge fired nothing changes: the primary's error result is the turn's.
-// ---------------------------------------------------------------------------------------------------
+// Once the hedge fired, a side that ends in an error or EOF without any text is lost and the other carries on.
+// Before that, the primary's error result is the turn's.
 
 const FAILED: &str = r#"{"type":"result","subtype":"success","is_error":true,"result":"boom"}"#;
 

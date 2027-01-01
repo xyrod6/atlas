@@ -1,7 +1,5 @@
-//! Spec of the question in form 2 (`steps::question_as`), which only a model gets that was trained on it: it says what
-//! is selected and how many controls got no letter. `golden` writes the same cases for the script that wrote the training questions, which
-//! has to write the same texts: `FORM2_GOLDEN=<file> cargo test form2_tests`. And of form 3, for which a model asks
-//! with "top": the request and what was done stand above the list too.
+//! `FORM2_GOLDEN=<file> cargo test form2_tests` writes the cases for the script that wrote the training questions,
+//! which has to write the same texts.
 
 use serde_json::{json, Value};
 
@@ -128,7 +126,6 @@ impl Case {
     }
 }
 
-/// `n` buttons "Part 1", "Part 2" …, and their lines.
 fn parts(n: usize) -> Vec<Item> {
     (1..=n)
         .map(|i| item(0, "AXButton", &format!("Part {i}"), "", ""))
@@ -384,7 +381,6 @@ fn form_2_says_what_is_selected_and_how_many_got_no_letter() {
     }
 }
 
-/// A model whose folder says nothing is asked in form 1.
 #[test]
 fn only_a_model_that_says_so_is_asked_in_form_2() {
     let names: Vec<String> = (1..=60).map(|i| format!("Part {i}")).collect();

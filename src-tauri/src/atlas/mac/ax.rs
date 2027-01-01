@@ -1,14 +1,4 @@
-//! macOS AX reader: the real `AxNodeSource`, Chromium/Electron enablement and
-//! `snapshot_pid`. Public HIServices API only (no `_AX*` SPI).
-//!
-//! `objc2-application-services` 0.3.2 binds every symbol needed here:
-//! `AXUIElementCreateApplication` (`AXUIElement::new_application`), `CopyAttributeValue`,
-//! `CopyMultipleAttributeValues`, `SetMessagingTimeout`, `CopyActionNames`,
-//! `IsAttributeSettable`, `SetAttributeValue`, `CopyElementAtPosition`, `PerformAction`,
-//! `AXIsProcessTrusted`, `AXValueGetValue` (`AXValue::value`) and the `AXObserver*` family.
-//! So no `extern "C"` declaration is needed here.
-//!
-//! The hardware tests (`hw_tests.rs`) use exactly one entry point: `snapshot_pid`.
+//! The macOS AX reader, including Chromium/Electron enablement. Public HIServices API only (no `_AX*` SPI).
 
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -60,21 +50,18 @@ const BATCH_ATTRS: [&str; 10] = [
     "AXSize",
 ];
 
-/// How long enablement waits for an `AXWebArea` to appear once a switch got an answer, accepted or
-/// declined: some Chromium builds say "no" and turn accessibility on anyway.
+/// Waited for even when a switch said "no": some Chromium builds decline and turn accessibility on anyway.
 const WEB_AREA_WAIT: Duration = Duration::from_secs(2);
 const WEB_AREA_POLL_EVERY: Duration = Duration::from_millis(100);
-/// Timeout for the application element during root lookup and enablement writes.
+/// For root lookup and enablement writes.
 const APP_TIMEOUT_SECS: f32 = 1.0;
 
-/// An `AXUIElementRef`, released when the last clone drops.
 #[derive(Clone)]
 pub struct AxElement(pub(crate) CFRetained<AXUIElement>);
 
-/// The real `AxNodeSource`: batch attribute reads with a per-call messaging timeout.
 pub struct MacAx {
     batch: CFRetained<CFArray<CFString>>,
-    /// What a trigger looks at (`MacAx::seen`).
+    /// What a trigger looks at.
     seen: CFRetained<CFArray<CFString>>,
     children: CFRetained<CFString>,
     rows: CFRetained<CFString>,
@@ -83,22 +70,18 @@ pub struct MacAx {
     focused_window: CFRetained<CFString>,
     main_window: CFRetained<CFString>,
     windows: CFRetained<CFString>,
-    /// The walk's global deadline, when the caller has one: the root lookup (up to three sequential
-    /// reads of the application element) must not outlive it.
+    /// The root lookup (up to three reads) must not outlive the walk's deadline.
     walk_deadline: Option<Instant>,
-    /// The deadline of a focus probe holds for all of its reads together: no retry.
+    /// A focus probe's deadline holds for all its reads together: no retry.
     in_time: bool,
 }
 
 impl MacAx {
-    /// The root lookup stops at `deadline` (`ReadErr::Timeout`) and each read of it is capped by what
-    /// is left.
     pub fn with_walk_deadline(mut self, deadline: Instant) -> MacAx {
         self.walk_deadline = Some(deadline);
         self
     }
 
-    /// Messaging timeout of one root-lookup read: `APP_TIMEOUT_SECS`, capped by the walk deadline.
     fn root_timeout(&self, app: &AXUIElement) -> Result<(), ReadErr> {
         let mut secs = APP_TIMEOUT_SECS;
         if let Some(d) = self.walk_deadline {
@@ -155,7 +138,7 @@ pub(super) fn map_err(e: AXError) -> ReadErr {
 }
 
 impl MacAx {
-    /// What a control shows now. `None`: it is gone, or did not answer until `deadline`.
+    /// `None`: it is gone, or did not answer until `deadline`.
     pub(super) fn seen(&self, el: &AxElement, deadline: Instant) -> Option<Seen> {
         set_timeout(&el.0, deadline);
         let slots = batch_of(&el.0, &self.seen).ok()?;
@@ -170,7 +153,6 @@ impl MacAx {
     }
 }
 
-/// The values of the attributes `names`, in their order.
 fn batch_of(el: &AXUIElement, names: &CFArray<CFString>) -> Result<Vec<Val>, ReadErr> {
     let mut out: *const CFArray = ptr::null();
     // SAFETY: `el` and the attribute array are live; `out` is a valid out-pointer.
@@ -203,8 +185,7 @@ pub(super) unsafe fn take<T: Type>(raw: *const T) -> Option<CFRetained<T>> {
     NonNull::new(raw as *mut T).map(|p| unsafe { CFRetained::from_raw(p) })
 }
 
-/// `AXUIElementSetMessagingTimeout` from the call deadline. 0 would mean "global default", so
-/// the value is clamped to 1 ms.
+/// Clamped to 1 ms: 0 would mean "global default".
 pub(super) fn set_timeout(el: &AXUIElement, deadline: Instant) {
     let secs = deadline
         .saturating_duration_since(Instant::now())
@@ -225,9 +206,7 @@ pub(super) fn copy_attr(el: &AXUIElement, name: &CFString) -> Result<CFRetained<
     unsafe { take(out) }.ok_or(AXError::NoValue)
 }
 
-/// One string attribute as the secure-field decision wants it: the AX error code decides between
-/// "the element has no such attribute" and "the read failed". `None` is `CannotComplete`, the app not
-/// answering in time, which the caller may retry.
+/// For the secure-field decision. `None` is `CannotComplete`, which the caller may retry.
 fn attr_probe_checked(el: &AXUIElement, name: &str) -> Option<AttrProbe> {
     match copy_attr(el, &CFString::from_str(name)) {
         Ok(v) => Some(
@@ -239,8 +218,7 @@ fn attr_probe_checked(el: &AXUIElement, name: &str) -> Option<AttrProbe> {
     }
 }
 
-/// `AXRole` and `AXSubrole` of `el`, read separately; either timing out is `TimedOut`. Each has the timeout that
-/// `el` was given, or with `until` both together end then.
+/// With `until`, both reads together end then.
 fn role_read(el: &AXUIElement, until: Option<Instant>) -> RoleRead {
     let probe = |name| {
         if let Some(end) = until {
@@ -254,13 +232,12 @@ fn role_read(el: &AXUIElement, until: Option<Instant>) -> RoleRead {
     }
 }
 
-/// Is `el` a secure text field? Fails closed on any role/subrole read error (`secure_role_decision`);
-/// a read that timed out is repeated once first (a busy Chromium app misses the odd slice).
+/// Fails closed on any read error; a timeout is retried once (a busy Chromium app misses the odd slice).
 pub(super) fn is_secure(el: &AXUIElement) -> bool {
     secure_with_one_retry(|| role_read(el, None))
 }
 
-/// `AXParent` of `el`, `None` when it has none or the read fails. The messaging timeout is the caller's.
+/// The messaging timeout is the caller's.
 pub(super) fn parent_of(el: &AXUIElement) -> Option<CFRetained<AXUIElement>> {
     copy_attr(el, &CFString::from_str("AXParent"))
         .ok()?
@@ -268,7 +245,7 @@ pub(super) fn parent_of(el: &AXUIElement) -> Option<CFRetained<AXUIElement>> {
         .ok()
 }
 
-/// The front window of the app and its title, read now; the walk starts at the same window. `None`: not readable.
+/// The same window the walk starts at.
 pub(super) fn front_page(pid: i32) -> Option<FrontPage> {
     let deadline = Instant::now() + Duration::from_millis(READ_SLICE_MS);
     // SAFETY: plain constructor; the result is owned by `CFRetained`.
@@ -293,7 +270,6 @@ pub(super) fn front_page(pid: i32) -> Option<FrontPage> {
     })
 }
 
-/// The app's `AXFocusedUIElement`, as the safety checks want it.
 pub(super) enum FocusRead {
     /// `NoValue` / `AttributeUnsupported`: the app reports no focused element.
     Nothing,
@@ -302,7 +278,6 @@ pub(super) enum FocusRead {
     Unreadable,
 }
 
-/// Reads `AXFocusedUIElement` of the application element `app` (its messaging timeout is the caller's).
 pub(super) fn read_app_focus(app: &AXUIElement) -> FocusRead {
     match copy_attr(app, &CFString::from_str("AXFocusedUIElement")) {
         Ok(v) => v
@@ -313,7 +288,6 @@ pub(super) fn read_app_focus(app: &AXUIElement) -> FocusRead {
     }
 }
 
-/// An attribute that holds an array, as `CFArray<CFType>`.
 pub(super) fn copy_array(
     el: &AXUIElement,
     name: &CFString,
@@ -334,19 +308,16 @@ pub(super) fn elements_of(arr: &CFArray<CFType>) -> Vec<AxElement> {
         .collect()
 }
 
-/// One decoded slot of a batch result.
 enum Val {
     Text(String),
     Bool(bool),
     Point(CGPoint),
     Size(CGSize),
-    /// The slot holds an `AXValue` of type `kAXValueAXErrorType` (attribute missing or failed).
+    /// Attribute missing or failed.
     Failed(AXError),
     Other,
 }
 
-/// Decodes the payload of `v` as a `T`.
-///
 /// # Safety
 /// `T` must have exactly the layout `ty` stores (`CGPoint` for `CGPoint`, `CGSize` for `CGSize`,
 /// `CFRange` for `CFRange`, `i32` for `AXError`); `AXValueGetValue` writes that many bytes into it.
@@ -391,7 +362,7 @@ fn decode(v: &CFType) -> Val {
     Val::Other
 }
 
-/// An attribute that holds a text or a number, as text.
+/// A text or a number, as text.
 pub(super) fn attr_text(el: &AXUIElement, name: &str) -> Option<String> {
     text(&decode(
         copy_attr(el, &CFString::from_str(name)).ok()?.as_ref(),
@@ -413,7 +384,6 @@ fn flag(v: &Val) -> bool {
 impl AxNodeSource for MacAx {
     type El = AxElement;
 
-    /// The focused window, else the main window, else the first of `AXWindows`.
     fn root(&self, pid: i32) -> Result<AxElement, ReadErr> {
         // SAFETY: plain constructor; the result is owned by `CFRetained`.
         let app = unsafe { AXUIElement::new_application(pid) };
@@ -447,8 +417,7 @@ impl AxNodeSource for MacAx {
         set_timeout(&el.0, deadline);
         let slots = batch_of(&el.0, &self.batch)?;
 
-        // A failed role slot says why the element cannot be read; any other failure is a
-        // missing attribute.
+        // Only a failed role slot says the element cannot be read; any other failure is a missing attribute.
         let role = match &slots[ROLE] {
             Val::Failed(AXError::CannotComplete) => return Err(ReadErr::Timeout),
             Val::Failed(AXError::InvalidUIElement) => return Err(ReadErr::Gone),
@@ -464,7 +433,7 @@ impl AxNodeSource for MacAx {
             }),
             _ => None,
         };
-        // Without a name or a press it would be no control, on a screen that looks as if it was read to its end.
+        // Without a name or a press it would be no control, on a screen that looks fully read.
         let silent = |slot: usize| matches!(slots[slot], Val::Failed(AXError::CannotComplete));
         let mut late = silent(TITLE) || silent(DESC);
         let actions = read_action_names(&el.0).or_else(|e| match e {
@@ -495,7 +464,7 @@ impl AxNodeSource for MacAx {
         set_timeout(&el.0, deadline);
         match copy_array(&el.0, &self.children) {
             Ok(arr) => Ok(elements_of(&arr)),
-            // Leaves often have no `AXChildren` at all: that is "no children", not a failure.
+            // Leaves often have no `AXChildren` at all: that is not a failure.
             Err(AXError::AttributeUnsupported | AXError::NoValue) => Ok(Vec::new()),
             Err(e) => Err(map_err(e)),
         }
@@ -515,7 +484,6 @@ impl AxNodeSource for MacAx {
         parent_of(&el.0).map(AxElement)
     }
 
-    /// `AXVisibleRows` of `AXRows` (a table, an outline), else `AXVisibleChildren`.
     fn in_view(&self, el: &AxElement, deadline: Instant) -> Result<InView<AxElement>, ReadErr> {
         let list = |name| {
             set_timeout(&el.0, deadline);
@@ -605,8 +573,7 @@ impl AxNodeSource for MacAx {
         button.downcast::<AXUIElement>().ok().map(AxElement)
     }
 
-    /// The app's own `AXFocusedUIElement`. A focused element whose role or subrole cannot be read
-    /// (or is not a string) is `Unreadable`: nobody can say it is not a password field.
+    /// An unreadable role or subrole is `Unreadable`: nobody can say it is not a password field.
     fn focused(&self, pid: i32, deadline: Instant) -> FocusProbe<AxElement> {
         // SAFETY: plain constructor; the result is owned by `CFRetained`.
         let app = unsafe { AXUIElement::new_application(pid) };
@@ -616,7 +583,7 @@ impl AxNodeSource for MacAx {
             FocusRead::Unreadable => FocusProbe::Unreadable,
             FocusRead::Element(el) => {
                 set_timeout(&el, deadline);
-                // A role read that timed out is repeated once; two timeouts fail closed.
+                // Two timeouts fail closed.
                 let read = match role_read(&el, self.in_time.then_some(deadline)) {
                     RoleRead::TimedOut if !self.in_time => role_read(&el, None),
                     read => read,
@@ -629,8 +596,7 @@ impl AxNodeSource for MacAx {
                 if unreadable(&role) || unreadable(&subrole) {
                     FocusProbe::Unreadable
                 } else {
-                    // The decision made from the very reads above travels with the element, so a later
-                    // failed or different re-read in the walk cannot clear it.
+                    // The decision travels with the element, so a later re-read in the walk cannot clear it.
                     let secure = secure_role_decision(&role, &subrole);
                     FocusProbe::Element {
                         el: AxElement(el),
@@ -642,8 +608,7 @@ impl AxNodeSource for MacAx {
     }
 }
 
-/// What a page says about `AXLoaded`. One that does not answer in time is busy, as a page that loads is; `None` is for
-/// one that has nothing to say.
+/// A page that does not answer `AXLoaded` in time counts as loading; `None`: it has nothing to say.
 pub(super) fn loaded_of(said: Result<CFRetained<CFType>, AXError>) -> Option<bool> {
     match said {
         Ok(said) => said.downcast_ref::<CFBoolean>().map(CFBoolean::as_bool),
@@ -651,8 +616,7 @@ pub(super) fn loaded_of(said: Result<CFRetained<CFType>, AXError>) -> Option<boo
     }
 }
 
-/// Raw action names of `el` (`AXPress`, ...), strict: any AX error is an `Err` (a caller that decides "is there NO `AXPress`?"
-/// must not read a failed read as "no actions").
+/// Strict: a caller that decides "there is no `AXPress`" must not read a failed read as "no actions".
 pub(super) fn action_names_strict(el: &AXUIElement) -> Result<Vec<String>, AXError> {
     read_action_names(el)
 }
@@ -680,10 +644,6 @@ fn read_action_names(el: &AXUIElement) -> Result<Vec<String>, AXError> {
         .collect();
     Ok(action_names_from_items(&items))
 }
-
-// ---------------------------------------------------------------------------------------
-// App facts and Chromium/Electron enablement
-// ---------------------------------------------------------------------------------------
 
 struct AppInfo {
     bundle_id: String,
@@ -722,7 +682,7 @@ fn app_info(pid: i32) -> AppInfo {
     info
 }
 
-/// Process start time in microseconds since the epoch; 0 when the kernel will not say.
+/// Microseconds since the epoch; 0 when unknown.
 fn process_start(pid: i32) -> u64 {
     // SAFETY: `proc_bsdinfo` is plain old data; all-zero is a valid value.
     let mut bsd: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
@@ -759,7 +719,6 @@ fn enable_cache() -> MutexGuard<'static, EnableCache> {
         .unwrap_or_else(|e| e.into_inner())
 }
 
-/// True when the walk finds an `AXWebArea` within a small budget.
 fn has_web_area(ax: &MacAx, pid: i32) -> bool {
     let budget = WalkBudget {
         max_nodes: 600,
@@ -773,14 +732,8 @@ fn has_web_area(ax: &MacAx, pid: i32) -> bool {
         .any(|n| n.role == "AXWebArea")
 }
 
-/// Sets the plan's boolean attributes on the application element, reads each back, and, when any
-/// switch got an answer, waits for an `AXWebArea`. `Enabled` when a web area showed up or the app
-/// accepted a switch, `Refused` when the app answered "no" to every switch and no web area came.
-/// `None` when no switch was accepted and at least one got no usable answer (a timeout, a dying
-/// app): that must not be remembered as a refusal, so the caller caches nothing and the next
-/// snapshot tries again. The wait for the web area is for the first attempt on an app only: a
-/// retry (`is_retry`, a refusal is on record) takes the switches' answers as they come. Every attribute
-/// is logged with the pid and bundle id.
+/// `None`: nothing was accepted and a switch gave no usable answer; not cached, so it is not remembered as a
+/// refusal. A retry does not wait for the web area again.
 fn attempt_enable(
     ax: &MacAx,
     pid: i32,
@@ -828,16 +781,12 @@ fn attempt_enable(
     outcome
 }
 
-/// Snapshot of the app with this pid: Chromium/Electron enablement (cached by pid and start
-/// time; a refusal is asked again after `ENABLE_RETRY_MS`), then `walk` with `MacAx` and the system clock.
-/// `Snapshot::app.bundle_id`/`name` are filled from the running application; `id` is left at
-/// `SnapshotId(0)`. A root that cannot be read gives an empty, incomplete snapshot (the
-/// walker's contract).
+/// `id` is left at `SnapshotId(0)`. An unreadable root gives an empty, incomplete snapshot.
 pub fn snapshot_pid(pid: i32, budget: &WalkBudget) -> Snapshot {
     snapshot_pid_with_elements(pid, budget).snapshot
 }
 
-/// Whether the app answers one read within `READ_SLICE_MS`, with whatever.
+/// Answers one read within `READ_SLICE_MS`, with whatever.
 pub fn answers(pid: i32) -> bool {
     // SAFETY: plain constructor; the result is owned by `CFRetained`.
     let app = unsafe { AXUIElement::new_application(pid) };
@@ -848,8 +797,7 @@ pub fn answers(pid: i32) -> bool {
     )
 }
 
-/// The app's tree alone, as `snapshot_pid` walks it, for an app that was snapshotted before; `None` when it did
-/// not answer within `total`.
+/// Without enablement, for an app snapshotted before.
 pub fn tree_in_time(pid: i32, total: Duration) -> Option<Snapshot> {
     let budget = WalkBudget {
         total,
@@ -860,7 +808,6 @@ pub fn tree_in_time(pid: i32, total: Duration) -> Option<Snapshot> {
     walk_in_time(&ax, pid, &budget, &SystemWalkClock)
 }
 
-/// A snapshot together with what the actuator needs to act on it.
 pub struct AxSnapshot {
     pub snapshot: Snapshot,
     /// `elements[i]` is the live element behind `snapshot.nodes[i]`.
@@ -868,7 +815,6 @@ pub struct AxSnapshot {
     pub app_kind: AppKind,
 }
 
-/// `snapshot_pid`, keeping the live element of every node.
 pub fn snapshot_pid_with_elements(pid: i32, budget: &WalkBudget) -> AxSnapshot {
     let info = app_info(pid);
     let facts = AppFacts {
@@ -878,11 +824,10 @@ pub fn snapshot_pid_with_elements(pid: i32, budget: &WalkBudget) -> AxSnapshot {
         frameworks: info.frameworks,
     };
     let ax = MacAx::new();
-    // The lock is not held across the attempt (up to 4 s); a second caller may race a repeat,
-    // which is harmless (setting the switch twice).
+    // The lock is not held across the attempt (up to 4 s): a racing caller only sets the switch twice.
     let plan = enable_cache().plan(&facts, wall_ms());
     if let EnablePlan::Attempt(attrs) = plan {
-        // Read before the new outcome is recorded: a refusal on record makes this attempt a retry.
+        // Read before the new outcome is recorded.
         let is_retry = enable_cache().is_retry(pid, facts.start_time);
         // Only a real answer is cached; a timeout is retried on the next snapshot.
         if let Some(outcome) = attempt_enable(&ax, pid, &attrs, is_retry) {
@@ -890,7 +835,6 @@ pub fn snapshot_pid_with_elements(pid: i32, budget: &WalkBudget) -> AxSnapshot {
         }
     }
     let app_kind = classify_app(&facts);
-    // The root lookup shares the walk's global deadline.
     let ax = ax.with_walk_deadline(Instant::now() + budget.total);
     let (mut snap, elements) = walk_with_elements(&ax, pid, budget, &SystemWalkClock);
     snap.app.bundle_id = info.bundle_id;

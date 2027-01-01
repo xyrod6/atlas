@@ -1,15 +1,3 @@
-// the root of the two overlay windows (default export of ./AtlasOverlayRoot). Both windows load the
-// same frontend with `?view=hud` or `?view=highlight`; this picks the component. They are separate JS contexts
-// with no settings store of their own, so the root asks the backend whether Atlas can run here (atlas_status) and only then shows the view.
-//
-// Contract under test (props: `view: string | null`):
-// - view "hud" -> AtlasHud, view "highlight" -> AtlasHighlight, view "scene" -> AtlasScene (with `index`), anything else (incl. null) -> nothing, and no
-//   IPC call at all.
-// - Nothing renders until atlas_status answers with availability other than "unsupported";
-//   a null answer (command missing, refusal) is the same.
-// - The page background is transparent: the root marks <html> with the class `atlas-overlay-root` (CSS clears the
-//   background of html, body and #root) and removes it on unmount.
-
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, screen, act } from "@testing-library/react";
 

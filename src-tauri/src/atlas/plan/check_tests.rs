@@ -38,7 +38,6 @@ fn sure_done() -> String {
     r#""pick": "done", "p": 1.0"#.to_string()
 }
 
-/// A later turn, as the runtime starts it.
 fn later(index: u32) -> TurnInfo {
     TurnInfo {
         last_turn: vec![PRESSED.to_string()],
@@ -47,14 +46,12 @@ fn later(index: u32) -> TurnInfo {
     }
 }
 
-/// `s`, read so long `after` this moment.
 fn read(mut s: Snapshot, after: Duration) -> Snapshot {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     s.taken_ms = (now + after).as_millis() as u64;
     s
 }
 
-/// `s`, read long after whatever was done before.
 fn rested(s: Snapshot) -> Snapshot {
     read(s, Duration::from_secs(60))
 }
@@ -67,7 +64,6 @@ fn planned(r: &Rig) -> usize {
     r.planned().lines().count()
 }
 
-/// What a turn came to: what the runtime got, and what the user saw or heard.
 #[derive(Default)]
 struct Turn {
     got: Vec<Input>,
@@ -135,14 +131,12 @@ fn cropped(ready: &str, says: &[&str]) -> Rig {
     r
 }
 
-/// `cropped`, and the turn in which the model says so.
 fn checked(says: &[&str]) -> (Rig, Turn) {
     let mut r = cropped(READY, says);
     let t = go(&mut r, TWO, later(1), now("2"));
     (r, t)
 }
 
-/// The lines of the log about the check, from their milliseconds on: "done".
 fn logged(f: impl FnOnce()) -> Vec<String> {
     let _lock = LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
@@ -160,8 +154,6 @@ fn logged(f: impl FnOnce()) -> Vec<String> {
         .collect()
 }
 
-// ---- the look ------------------------------------------------------------------------------------
-
 #[test]
 fn the_planner_looks_once_before_a_task_ends_on_the_word_of_the_small_model() {
     let lines = logged(|| {
@@ -169,7 +161,6 @@ fn the_planner_looks_once_before_a_task_ends_on_the_word_of_the_small_model() {
         assert!(t.told && t.ended_plainly());
         let said = r.planned();
         assert_eq!(said.lines().count(), 1);
-        // The usual turn, with the note as a whole: the request, the screen and what was done.
         for part in [TWO, "Save", END_CHECK] {
             assert!(said.contains(part), "{part}: {said}");
         }
@@ -177,7 +168,6 @@ fn the_planner_looks_once_before_a_task_ends_on_the_word_of_the_small_model() {
             said.contains("Press \\\"Crop\\\"") || said.contains("Press \\\\\\\"Crop"),
             "{said}"
         );
-        // Its own words about the end are not said either.
         assert!(checked(&["done \"It is all there\""]).1.ended_plainly());
         assert!(checked(&["say \"It is all there\"\ndone"])
             .1
@@ -209,7 +199,6 @@ fn what_is_missing_is_done_and_from_there_on_the_planner_leads() {
     assert_eq!(lines, ["steps 1"]);
 }
 
-/// The commands of the check and its `done` are those of any turn: the runtime judges them.
 #[test]
 fn a_done_behind_the_missing_steps_goes_to_the_runtime_as_ever() {
     let lines = logged(|| {
@@ -256,9 +245,6 @@ fn a_planner_that_has_seen_the_last_state_is_not_asked_again() {
     }
 }
 
-// ---- nobody to ask -------------------------------------------------------------------------------
-
-/// The task ends as the model said, and the user hears nothing of it.
 #[test]
 fn a_planner_that_cannot_be_asked_changes_nothing() {
     let error = |text: &str| {
@@ -349,8 +335,6 @@ fn a_check_that_is_cancelled_says_nothing_more() {
     assert_eq!(lines, ["none (stopped)"]);
 }
 
-// ---- a planner that would improve what is finished ----------------------------------------------------
-
 /// What was asked for is an answer, and the model gives none: the planner's is the part that was missing.
 #[test]
 fn an_answer_that_was_asked_for_is_given() {
@@ -411,7 +395,6 @@ fn types_again(line: &str) -> (Turn, String) {
 fn a_text_that_is_there_is_not_typed_a_second_time() {
     for line in ["type \"milk\"", "type @2 \"milk\""] {
         let (t, planned) = types_again(line);
-        // It did not go out, so nothing ends on it either; the planner hears why.
         assert!(
             matches!(t.got[..], [Input::PlannerRefusedDone { .. }]),
             "{line}: {:?}",
@@ -465,7 +448,6 @@ fn a_press_of_the_task_is_not_made_a_second_time_by_the_check() {
     }
 }
 
-/// The planner made it, before the model said that all is done.
 #[test]
 fn nor_is_a_press_that_the_planner_made() {
     let unsure = r#""pick": 0, "p": 0.4"#.to_string();
@@ -492,7 +474,6 @@ fn nor_is_one_whose_place_is_clicked_in_the_picture() {
         }
         s
     };
-    // "Crop" is there, then "Save".
     for (line, goes) in [("click 40 40", 0), ("click 240 40", 1)] {
         let answers = [picks(0), sure_done()];
         let mut r = led_as(READY, &[line], &answers, Vec::new(), Some(camera.clone()));
@@ -502,7 +483,6 @@ fn nor_is_one_whose_place_is_clicked_in_the_picture() {
     }
 }
 
-/// A control without a name is known by its place.
 #[test]
 fn a_press_of_a_control_without_a_name_is_known_by_its_place() {
     // The model goes on after a step that it cannot be told of, and its end counts after another one.
@@ -527,7 +507,6 @@ fn a_press_of_a_control_without_a_name_is_known_by_its_place() {
     }
 }
 
-/// Beside the middle of a control without a name is still on it.
 #[test]
 fn a_click_on_the_edge_of_a_control_without_a_name_is_the_same_press() {
     const GAPS: &str = r#"{"ready": true, "steps": 0.95, "commands": true, "gaps": true}"#;
@@ -646,7 +625,6 @@ fn a_key_or_a_menu_item_of_the_task_is_not_sent_a_second_time_by_the_check() {
         assert!(!t.did().is_empty(), "{line}: {:?}", t.got);
         assert!(t.did().iter().all(|a| a == again), "{line}: {:?}", t.got);
     }
-    // Another key and another item go out.
     for (line, other) in [
         ("key cmd+s", key("cmd+s").remove(0)),
         (r#"menu "Edit" > "Flip Vertical""#, path("Flip Vertical")),
@@ -659,7 +637,6 @@ fn a_key_or_a_menu_item_of_the_task_is_not_sent_a_second_time_by_the_check() {
     }
 }
 
-/// What is missing goes out, and the repetition behind it does not, nor what the model would press unseen.
 #[test]
 fn a_repetition_behind_a_missing_step_is_left_out_too() {
     for says in [
@@ -677,7 +654,6 @@ fn a_repetition_behind_a_missing_step_is_left_out_too() {
     }
 }
 
-/// A click that puts the cursor into a field counts once, however often it is made.
 #[test]
 fn a_click_into_a_field_may_be_made_again() {
     let field = |text: &str| {
@@ -744,7 +720,6 @@ fn the_runtime_hears_of_the_check_before_it_waits() {
     assert!(pressed.elapsed().as_millis() >= 550);
 }
 
-/// Somebody has begun to speak in that moment: no check, and the task is done.
 #[test]
 fn a_check_that_is_not_wanted_any_more_after_that_wait_is_none() {
     let mut r = cropped(READY, &["done"]);
@@ -834,9 +809,6 @@ fn a_drawing_stays_and_is_listed() {
     assert!(check.contains("k1") && check.contains("home"), "{check}");
 }
 
-// ---- how long it takes ------------------------------------------------------------------------------------
-
-/// How many pictures were taken; without the permission there is none.
 struct Camera {
     taken: AtomicUsize,
     allowed: bool,

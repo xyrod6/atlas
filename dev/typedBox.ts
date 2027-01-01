@@ -1,6 +1,5 @@
-// For developers only: a box to send Atlas a typed request, so that one can try things without speaking. Atlas itself is
-// used by voice. Only the dev server adds this file to the window (vite.config.ts), and the backend has `atlas_command`
-// only in a build with its developer tools, so neither is in the app that people install (src/noDevTools.test.ts).
+// For developers only: send Atlas a typed request. Neither this box nor the backend's `atlas_command` is in the app
+// that people install (src/noDevTools.test.ts).
 import { invoke } from "@tauri-apps/api/core";
 
 const box = document.createElement("form");

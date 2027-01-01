@@ -14,11 +14,9 @@ const ITEMS: [(&str, &str); 6] = [
 ];
 const COUNTER: NodeId = NodeId(1);
 
-/// A window with a counter, each thing in a place of its own.
 struct Page {
     s: Sim,
     pe: Epoch,
-    /// The counter is not there any more.
     lost: bool,
 }
 
@@ -67,6 +65,7 @@ impl Page {
     fn trigger(&mut self, test: Test, steps: Vec<Step>) -> Trigger {
         Trigger {
             what: "when the counter".to_string(),
+            each: false,
             on: On::Control(self.anchor(COUNTER)),
             test,
             within_ms: 30_000,
@@ -94,7 +93,6 @@ impl Page {
         assert!(self.s.rt.looks().is_some(), "it stands");
     }
 
-    /// One look, as the executor takes it.
     fn look(&mut self) -> Vec<Effect> {
         let Some(looks) = self.s.rt.looks() else {
             return vec![];
@@ -155,7 +153,6 @@ fn the_step_is_done_at_the_first_look_that_shows_it_without_another_reading() {
         "no time for that: {fx:?}"
     );
     assert!(p.s.rt.hurries(id), "nor for the glide of the cursor");
-    // Once.
     p.s.deliver(id, Delivery::Sent, VerifyOutcome::Verified);
     p.shows("4");
     assert!(performs(&p.look()).is_empty());
@@ -445,19 +442,100 @@ fn a_page_that_builds_its_counter_anew_is_watched_on() {
 }
 
 #[test]
-fn several_stand_at_once_and_each_has_its_own_moment() {
+fn the_first_that_comes_ends_the_others_and_the_planner_hears_of_each() {
     let mut p = page();
     p.sets(at_most(5.0), "Catch");
     p.sets(Test::Is("3".to_string()), "Reply");
+    p.sets(Test::Is("2".to_string()), "Wait");
     p.shows("4");
     let (id, target) = the_press(&p.look());
     assert_eq!(target, p.s.desk.id_of("Catch"));
-    assert!(p.s.rt.looks().is_none(), "one thing at a time");
     p.s.deliver(id, Delivery::Sent, VerifyOutcome::Verified);
-    assert!(performs(&p.look()).is_empty());
     p.shows("3");
-    let (_, target) = the_press(&p.look());
-    assert_eq!(target, p.s.desk.id_of("Reply"));
+    assert!(performs(&p.look()).is_empty() && !p.s.rt.watches());
+    let notes = p.notes();
+    let over = notes.iter().filter(|n| n.contains("not needed any more"));
+    assert_eq!(over.count(), 2, "{notes:?}");
+}
+
+#[test]
+fn one_with_each_stays_and_comes_every_time_it_gets_true_anew() {
+    let mut p = page();
+    p.sets(at_most(5.0), "Catch");
+    let step = p.press("Reply");
+    let t = Trigger {
+        each: true,
+        ..p.trigger(Test::Is("3".to_string()), vec![step])
+    };
+    p.set(t);
+    let mut pressed = vec![];
+    for shown in ["4", "3", "3", "2", "3", "9", "3"] {
+        p.s.advance(1_000);
+        p.shows(shown);
+        let fx = p.look();
+        if let Some(act) = performs(&fx).first() {
+            pressed.push((shown, act.action.target.unwrap()));
+            let id = act.id;
+            p.s.deliver(id, Delivery::Sent, VerifyOutcome::Verified);
+        }
+    }
+    let (catch, reply) = (p.s.desk.id_of("Catch"), p.s.desk.id_of("Reply"));
+    assert_eq!(
+        pressed,
+        [("4", catch), ("3", reply), ("3", reply), ("3", reply)]
+    );
+    p.s.advance(30_000);
+    p.look();
+    assert!(!p.s.rt.watches());
+    let notes = p.notes();
+    assert!(
+        notes.iter().any(|n| n.contains("that came 3 times")),
+        "{notes:?}"
+    );
+    assert!(
+        !notes.iter().any(|n| n.contains("did not come")),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn while_only_triggers_stand_the_hud_says_that_it_waits() {
+    for done in [false, true] {
+        let mut p = page();
+        p.sets(at_most(5.0), "Catch");
+        assert!(states(&p.look()).is_empty(), "the planner still writes");
+        let fx = p.s.step(if done {
+            Input::PlannerSaidDone {
+                epoch: p.pe,
+                summary: None,
+            }
+        } else {
+            Input::PlannerReplan { epoch: p.pe }
+        });
+        assert_eq!(states(&fx), [UiState::Waiting]);
+        assert!(states(&p.look()).is_empty(), "once");
+        p.shows("5");
+        let fx = p.look();
+        assert_eq!(states(&fx), [UiState::Acting]);
+        let (id, _) = the_press(&fx);
+        let fx = p.s.deliver(id, Delivery::Sent, VerifyOutcome::Verified);
+        assert!(!states(&fx).contains(&UiState::Waiting), "{fx:?}");
+    }
+    let mut p = page();
+    p.sets(at_most(5.0), "Catch");
+    let step = p.press("Reply");
+    let t = Trigger {
+        each: true,
+        ..p.trigger(Test::Is("3".to_string()), vec![step])
+    };
+    p.set(t);
+    p.s.step(Input::PlannerReplan { epoch: p.pe });
+    p.shows("5");
+    let (id, _) = the_press(&p.look());
+    let fx = p.s.deliver(id, Delivery::Sent, VerifyOutcome::Verified);
+    assert_eq!(states(&fx).last(), Some(&UiState::Waiting), "{fx:?}");
+    let fx = p.s.step(Input::Stop);
+    assert_eq!(states(&fx).last(), Some(&UiState::Idle));
 }
 
 #[test]
@@ -473,7 +551,6 @@ fn after_a_step_that_failed_nothing_more_of_it_is_done() {
     let fx = p.s.deliver(id, failed, VerifyOutcome::NoEvidence);
     assert!(snapshot_requests(&fx).is_empty() && !p.s.rt.watches());
 
-    // And when it went well the second one follows, on a new reading.
     let mut p = page();
     let steps = vec![p.press("Catch"), p.press("Reply")];
     let t = p.trigger(at_most(5.0), steps);
@@ -505,8 +582,6 @@ fn what_shows_two_numbers_or_a_password_is_not_watched() {
 }
 
 proptest! {
-    /// Values that change at any time, looks at any time, and maybe an end: it is done once, at the first look at
-    /// which it is true, never after the time or after the task was stopped.
     #[test]
     fn it_is_done_once_at_the_first_look_that_finds_it_true(
         values in prop::collection::vec((1u64..4_000, 0i32..12), 1..14),

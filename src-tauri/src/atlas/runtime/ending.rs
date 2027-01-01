@@ -1,6 +1,4 @@
-//! Whether a `done` behind commands can be taken: a fact on the screen that speaks against it sends the planner
-//! back for one more look. When there is none, the task is over: at once where all commands proved themselves
-//! (`vet::proves_itself`; after a press or the like at the second reading), else when the screen is at rest.
+//! Whether a `done` behind commands can be taken, or the screen sends the planner back for one more look.
 //! In doubt it is asked: a second lost is better than a wrong "Done".
 
 use super::*;
@@ -11,7 +9,7 @@ use crate::atlas::walk::inside_web_area;
 
 /// Two equal readings this far apart are a screen at rest.
 pub(super) const REST_MS: u64 = 100;
-/// No reading is begun later than this after the first one, but the one after a failed one, this much later.
+/// No reading begins later than this after the first one; a failed one is repeated this much later.
 const LIMIT_MS: u64 = 500;
 /// A field of several lines that is no higher (points) is a box for a message or a comment, no document.
 pub(crate) const MAX_MESSAGE_BOX_H: f64 = 80.0;
@@ -34,66 +32,54 @@ pub(crate) const TERMINALS: [&str; 12] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum End {
     Take,
-    /// Read the screen again, `REST_MS` later.
     Wait,
-    /// The planner has to look; why, for the log.
+    /// The reason is for the log.
     Ask(&'static str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Showed {
-    /// What it was meant to do can be seen.
     Effect,
     /// It only put the cursor or a selection somewhere, for text that comes next.
     Cursor,
     Nothing,
 }
 
-/// A command, with the screen it was given on.
 #[derive(Debug)]
 struct Did {
     action: Action,
     proven: bool,
-    /// The element it was aimed at: its target, for a key and a menu item the one with the focus, for a point with a
-    /// name the one there.
     aim: Option<NodeId>,
     /// What the field it typed into held.
     field: Option<String>,
     before: Snapshot,
 }
 
-/// What the commands of one planner turn have shown so far.
 #[derive(Debug, Default)]
 pub(super) struct Ending {
     /// The dialogs the planner saw when it wrote its commands.
     dialogs: Vec<Dialog>,
-    /// Those open just before the newest command, and the one it was aimed into.
+    /// Those open just before the newest command.
     was_open: Vec<Dialog>,
     inside: Option<Dialog>,
-    /// The newest command is a press, a click, a menu item or return: its receipt may come before its sheet is in
-    /// the tree.
+    /// A press, click, menu item or return: its receipt may come before its sheet is in the tree.
     late: bool,
     /// The screen the planner saw had a part in view that the walk's limits left out.
     holed: bool,
-    /// The newest command, until the screen after it was read: one that does not prove itself, text, or a menu item
-    /// or control, which may have done nothing (a document that was not saved).
+    /// A menu item or control counts too: it may have done nothing (a document that was not saved).
     last: Option<Did>,
     /// An earlier one put the cursor somewhere and no text has followed.
     cursor: bool,
     /// An earlier one showed nothing.
     unseen: bool,
-    /// The newest text and its field.
     typed: Option<(String, Option<Anchor>)>,
-    /// When the first reading for the end began.
     began: Option<u64>,
-    /// When a reading for the end failed.
     failed: Option<u64>,
-    /// The screen that has not changed since, and since when.
+    /// Digest of the screen that has not changed, and since when.
     rest: Option<(u64, u64)>,
 }
 
 impl Ending {
-    /// A turn begins on this screen.
     pub(super) fn of(snap: &Snapshot) -> Ending {
         Ending {
             dialogs: dialogs(snap),
@@ -103,7 +89,7 @@ impl Ending {
         }
     }
 
-    /// A reading for the end failed: whether another one is due, `LIMIT_MS` later. Only once.
+    /// Whether another reading is due. Only once.
     pub(super) fn read_failed(&mut self, now: u64) -> bool {
         self.failed.replace(now).is_none()
     }
@@ -113,7 +99,7 @@ impl Ending {
             .is_none_or(|t| now.saturating_sub(t) >= LIMIT_MS)
     }
 
-    /// The planner's next command is about to be done on `snap`, which also shows what the one before it did.
+    /// `snap` also shows what the command before this one did.
     pub(super) fn does(&mut self, a: &ResolvedAction, snap: &Snapshot, proven: bool) {
         if let Some(did) = self.last.take() {
             match did.showed(snap) {
@@ -165,9 +151,7 @@ impl Ending {
         }
     }
 
-    /// Whether the task ends on the screen `now`, read after the last command. After commands that all prove what they
-    /// did (`proven`) only a new dialog, the dialog of the last command, an open menu, text that waits and a reading
-    /// cut short speak against it. After a `late` command no first reading is enough.
+    /// After a `late` command the first reading is never enough.
     pub(super) fn judge(&mut self, now: &Snapshot, proven: bool) -> End {
         let end = self.on_screen(now, proven);
         let began = self.began.unwrap_or(now.taken_ms);
@@ -178,7 +162,6 @@ impl Ending {
         }
     }
 
-    /// What `now` alone says.
     fn on_screen(&mut self, now: &Snapshot, proven: bool) -> End {
         let began = *self.began.get_or_insert(now.taken_ms);
         if self.unseen {
@@ -250,15 +233,13 @@ impl Ending {
         }
     }
 
-    /// The field of the text typed last was read.
     fn has_field(&self, now: &Snapshot) -> bool {
         let field = self.typed.as_ref().and_then(|(_, field)| field.as_ref());
         field.is_some_and(|f| locate(now, f).is_some())
     }
 
-    /// The text typed last still stands in a field or a message box. It may not be sent, and after a return nobody
-    /// can tell from the tree whether it was applied. A document keeps its text: a high field of several lines where
-    /// return sends nothing.
+    /// Text still standing in a field or message box may not be sent. A document (a high field of several
+    /// lines where return sends nothing) keeps its text.
     fn text_waits(&self, now: &Snapshot) -> bool {
         let Some((text, field)) = &self.typed else {
             return false;
@@ -319,8 +300,7 @@ impl Did {
         }
     }
 
-    /// `text` is all that its field holds, or stands behind all that was there: anywhere else it may have landed at
-    /// the wrong place.
+    /// The text is all the field holds, or stands behind all that was there: elsewhere it landed wrong.
     fn is_there(&self, text: &str, now: &Snapshot) -> bool {
         let value = now
             .focus
@@ -339,12 +319,10 @@ impl Did {
         }
     }
 
-    /// A click on a point of the picture without a name: nobody knows what it was aimed at.
     fn is_bare(&self) -> bool {
         matches!(self.action, Action::ClickAt { .. }) && self.aim.is_none()
     }
 
-    /// Something a page may take a moment to answer.
     fn may_load(&self, now: &Snapshot) -> bool {
         let sends = match &self.action {
             Action::Press | Action::ClickAt { .. } => true,
@@ -360,12 +338,12 @@ impl Did {
     }
 }
 
-/// The walk's limits cut it off, not only its time: it shows no more the next time.
+/// Cut by the walk's limits, not only its time: it shows no more the next time.
 fn limited(s: &Snapshot) -> bool {
     s.cut && !matches!(tree_look(s, || Some(s.clone())), TreeLook::Unknown)
 }
 
-/// The element of the tree at a point, below the name that `add_name` may have put there: that is in no later tree.
+/// Skips a name that `add_name` may have put there: it is in no later tree.
 fn in_tree_at(s: &Snapshot, x: f64, y: f64) -> Option<NodeId> {
     let node = |id: NodeId| s.nodes.get(id.0 as usize);
     let top = node(node_at(s, x, y)?)?;
@@ -392,7 +370,6 @@ fn same(a: &Snapshot, b: &Snapshot) -> bool {
     a.app.pid == b.app.pid && !a.cut && !b.cut && tree_digest(a) == tree_digest(b)
 }
 
-/// The cursor is in a text box at this point.
 fn in_text_box(now: &Snapshot, x: f64, y: f64) -> bool {
     let focus = now.focus.and_then(|f| now.nodes.get(f.0 as usize));
     focus.is_some_and(|n| {
@@ -410,14 +387,13 @@ fn letters(text: &str) -> String {
     kept.collect::<String>().trim().to_string()
 }
 
-/// What an element says. That it is selected is left out: a click or a key that missed selects too.
+/// Selection is left out: a click or a key that missed selects too.
 fn says(n: &Node) -> (&str, Option<&str>, [String; 3]) {
     let value = n.value.as_deref().unwrap_or_default();
     let words = [&n.title, &n.desc, value].map(letters);
     (&n.role, n.subrole.as_deref(), words)
 }
 
-/// `id` and all that is in it.
 fn within(s: &Snapshot, id: NodeId) -> Vec<&Node> {
     let mut all: Vec<&Node> = s.nodes.get(id.0 as usize).into_iter().collect();
     let mut at = 0;
@@ -429,8 +405,7 @@ fn within(s: &Snapshot, id: NodeId) -> Vec<&Node> {
     all
 }
 
-/// What a command may change around the element it was aimed at. The window and a page are no such thing: too much
-/// in them changes by itself.
+/// Not the window or a page: too much in them changes by itself.
 const AROUND: [&str; 5] = [
     "AXScrollArea",
     "AXList",
@@ -439,8 +414,7 @@ const AROUND: [&str; 5] = [
     "AXBrowser",
 ];
 
-/// Whether the window itself, or what is around `aim`, says something else than `before`, or with `frames` is
-/// somewhere else. Anything else may have changed by itself.
+/// Only the window itself and what is around `aim` are compared: anything else may change by itself.
 fn touched(before: &Snapshot, now: &Snapshot, aim: Option<NodeId>, frames: bool) -> bool {
     let place = |n: &Node| {
         let f = n.frame.filter(|_| frames);
@@ -481,7 +455,7 @@ fn has_page(s: &Snapshot) -> bool {
     page(s).is_some()
 }
 
-/// Another page is there: its name and what is in it. Either alone changes while it still loads.
+/// Name and content both: either alone changes while a page still loads.
 fn page_came(before: &Snapshot, now: &Snapshot) -> bool {
     let Some(new) = page(now) else { return false };
     let inside =
@@ -491,7 +465,6 @@ fn page_came(before: &Snapshot, now: &Snapshot) -> bool {
     differs && !new.children.is_empty()
 }
 
-/// Something says that the app is still at work.
 fn loading(before: Option<&Snapshot>, now: &Snapshot) -> bool {
     let was = |says_so: &dyn Fn(&Node) -> bool| before.is_some_and(|b| b.nodes.iter().any(says_so));
     now.nodes.iter().any(|n| {
@@ -512,7 +485,7 @@ fn loading(before: Option<&Snapshot>, now: &Snapshot) -> bool {
     })
 }
 
-/// What is open over the window, and what it says (`says`): two sheets without a title differ in their text.
+/// The words are kept because two sheets without a title differ only in their text.
 #[derive(Debug, PartialEq)]
 struct Dialog {
     role: String,
@@ -535,7 +508,6 @@ pub(crate) fn is_dialog(n: &Node) -> bool {
         )
 }
 
-/// The dialogs, and the menus and lists that lie over the window.
 fn dialogs(s: &Snapshot) -> Vec<Dialog> {
     let is_one =
         |n: &&Node| is_dialog(n) || n.role == "AXMenu" || (n.role == "AXList" && floats(s, n));
@@ -557,7 +529,6 @@ fn dialog(s: &Snapshot, n: &Node) -> Dialog {
     }
 }
 
-/// The list lies over something that is neither in it nor around it.
 fn floats(s: &Snapshot, list: &Node) -> bool {
     let Some(f) = list.frame else { return true };
     let is_in = |n: &Node, id: NodeId| {
@@ -573,13 +544,12 @@ fn floats(s: &Snapshot, list: &Node) -> bool {
     })
 }
 
-/// A dialog that was open is not any more. A menu closes with the choice in it.
+/// Menus do not count: a menu closes with the choice in it.
 fn closed(before: &[Dialog], now: &[Dialog]) -> bool {
     let is_menu = |d: &Dialog| ["AXMenu", "AXList"].contains(&d.role.as_str());
     before.iter().any(|d| !is_menu(d) && !now.contains(d))
 }
 
-/// A dialog is open that was not.
 fn opened(before: &[Dialog], now: &[Dialog]) -> bool {
     let count = |all: &[Dialog], d: &Dialog| all.iter().filter(|x| *x == d).count();
     now.iter().any(|d| count(now, d) > count(before, d))

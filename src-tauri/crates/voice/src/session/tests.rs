@@ -19,7 +19,6 @@ struct Rig {
     now: u64,
     look_ms: u64,
     looking: Option<(u64, Look, usize)>,
-    /// What the model answers, instead of the words by the length of the clip.
     says: Option<Result<String, String>>,
     looks: usize,
     open: bool,
@@ -140,8 +139,6 @@ fn waited(events: &[Event]) -> u32 {
         })
         .expect("a final")
 }
-
-// Hold to talk.
 
 #[test]
 fn the_key_opens_the_microphone_before_anything_else() {
@@ -299,7 +296,6 @@ fn what_is_said_while_the_model_loads_is_understood_later() {
     assert_eq!(rig.story(), ["final Open notes.", "Final"]);
 }
 
-/// The time of the limit by the sound the rig has played since `began`.
 fn until_limit(rig: &mut Rig, step: impl Fn(&mut Rig)) -> u64 {
     let began = rig.now;
     while !rig
@@ -335,7 +331,6 @@ fn after_three_minutes_a_held_key_ends_by_itself_and_says_so() {
     assert!((11..=18).contains(&parts), "{text}");
     assert!(text.starts_with("final one one"));
     assert_eq!(story[at + 2..], ["Final"]);
-    // Letting it go at last changes nothing, and the next press is an utterance like any other.
     rig.input(Input::End);
     rig.quiet(300);
     assert!(rig.story().is_empty());
@@ -469,8 +464,6 @@ fn long_speech_is_looked_at_in_parts_and_the_text_is_whole() {
     assert!(rig.story().contains(&"final one. two.".to_string()));
 }
 
-// Partials.
-
 #[test]
 fn partials_follow_the_voice_and_come_before_the_final() {
     let mut rig = Rig::new();
@@ -506,8 +499,6 @@ fn no_guess_is_made_when_the_sentence_goes_on() {
     rig.quiet(1_000);
     assert_eq!(rig.story(), ["start"]);
 }
-
-// Listening on its own.
 
 #[test]
 fn listening_finds_one_utterance_after_the_other() {
@@ -599,8 +590,6 @@ fn the_key_takes_over_from_listening_and_gives_back() {
     assert_eq!(rig.story().last().unwrap(), "Final");
 }
 
-// Cancel, and what goes wrong.
-
 #[test]
 fn cancel_throws_away_what_is_said_and_what_waits() {
     let mut rig = Rig::saying("Delete it.");
@@ -616,7 +605,6 @@ fn cancel_throws_away_what_is_said_and_what_waits() {
     let story = rig.story();
     assert_eq!(story.iter().filter(|s| *s == "Cancel").count(), 2);
     rig.quiet(1_000);
-    // The look that was under way is not told of any more.
     assert!(rig.events.is_empty(), "{:?}", rig.events);
     assert!(!story.iter().any(|s| s.starts_with("final")));
 }
@@ -664,7 +652,6 @@ fn a_device_that_goes_away_is_opened_once_more() {
     rig.input(Input::DeviceLost);
     assert!(!rig.open);
     rig.quiet(300);
-    // What was understood until then counts.
     assert_eq!(
         rig.story(),
         ["start", "error microphone (all)", "final Go.", "Final"]
@@ -714,8 +701,6 @@ fn a_look_that_fails_ends_its_utterance() {
     assert!(!rig.open);
 }
 
-// Whatever happens.
-
 #[derive(Clone, Debug)]
 enum Step {
     Speak(u64),
@@ -749,8 +734,6 @@ fn step() -> impl Strategy<Value = Step> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(400))]
 
-    /// Every utterance begins once, ends once, is counted without a gap and says nothing after its end; the microphone
-    /// is open only when it is meant to be.
     #[test]
     fn every_story_is_well_formed(
         steps in prop::collection::vec(step(), 1..40),

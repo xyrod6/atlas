@@ -1,6 +1,3 @@
-// Risk classifier and app policy. Rules and precedence: see the contract at the
-// top of `safety.rs`.
-
 use proptest::prelude::*;
 
 use crate::atlas::action::*;
@@ -11,7 +8,7 @@ const MAIL: &str = "com.apple.mail";
 const OWN_PID: i32 = 4242;
 const PID: i32 = 500;
 
-// Only consequential actions are confirmed ("sign" is no lemma: "Sign in" is harmless).
+// "sign" is no lemma: "Sign in" is harmless.
 const LEXICON: [&str; 13] = [
     "send", "resend", "delete", "remove", "pay", "buy", "purchase", "submit", "merge", "publish",
     "post", "transfer", "deploy",
@@ -84,8 +81,6 @@ fn key_risk(p: &AppPolicy, a: Action) -> Risk {
     )
 }
 
-// --- lexicon ---------------------------------------------------------------
-
 #[test]
 fn every_lexicon_word_asks_for_confirmation() {
     let p = trusted();
@@ -149,7 +144,6 @@ fn matching_is_on_whole_tokens_never_substrings_or_inflections() {
 
 #[test]
 fn sign_is_not_a_lemma_anywhere_it_is_scanned() {
-    // Only consequential actions are confirmed ("Sign in" is harmless).
     let p = trusted();
     assert_eq!(press(&p, &button("Sign in")), Risk::Safe);
     assert_eq!(press(&p, &button("SIGN IN")), Risk::Safe);
@@ -167,7 +161,6 @@ fn sign_is_not_a_lemma_anywhere_it_is_scanned() {
         Risk::Safe
     );
     assert_eq!(pointer(click_at(), Some(&button("Sign in"))), Risk::Safe);
-    // The consequential words next to it still ask: only "sign" is missing from the lemma list.
     assert_eq!(press(&p, &button("Send")), lemma("send"));
     assert_eq!(press(&p, &button("Sign and send")), lemma("send"));
     assert_eq!(press(&p, &button("Sign in to pay")), lemma("pay"));
@@ -256,7 +249,6 @@ fn typed_text_is_never_scanned_for_risky_words() {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 128, failure_persistence: None, ..ProptestConfig::default() })]
 
-    /// One lexicon word among harmless tokens, in any case and separated by anything, always asks.
     #[test]
     fn a_lexicon_token_anywhere_in_a_label_asks(
         word in prop::sample::select(LEXICON.to_vec()),
@@ -273,7 +265,6 @@ proptest! {
         prop_assert_eq!(press(&trusted(), &button(&label)), lemma(word), "{}", label);
     }
 
-    /// A single token that is not a lemma is safe, however close to one it looks.
     #[test]
     fn a_single_non_lexicon_token_is_safe(tok in "[a-zA-Z]{1,14}") {
         let lower = tok.to_lowercase();
@@ -292,8 +283,6 @@ proptest! {
         prop_assert_eq!(press(&trusted(), &button(&glued)), Risk::Safe, "{}", glued);
     }
 }
-
-// --- secure fields, own process, key combos --------------------------------
 
 fn secure_facts(subrole_only: bool) -> NodeFacts {
     if subrole_only {
@@ -365,7 +354,6 @@ fn replacing_into_a_secure_field_is_blocked_like_typing_and_setting() {
 fn replace_text_is_classified_like_typed_text() {
     let p = trusted();
     let f = field("AXTextField", None);
-    // Plain text, a line break and a tab are safe, with or without facts.
     for text in [
         "hello world",
         "",
@@ -397,7 +385,6 @@ fn replace_text_is_classified_like_typed_text() {
             "{text:?} without facts"
         );
     }
-    // A denied app still blocks it.
     let denied = policy(&[], &[MAIL]);
     assert_eq!(
         key_at(&denied, Action::ReplaceText("hi".into()), Some(&f)),
@@ -423,12 +410,10 @@ fn typing_into_an_ordinary_field_is_not_blocked() {
     assert_eq!(r, Risk::Safe);
 }
 
-// Only consequential actions are confirmed. Key combos are a DENYLIST: only send, move to Trash /
-// empty Trash and log out ask; every other key is Safe. Quit and force quit are Safe too.
+// Key combos are a DENYLIST: only send, move to or empty Trash, and log out ask. Quit and force quit do not.
 #[test]
 fn the_denylisted_key_combos_ask_for_confirmation() {
     let p = trusted();
-    // (key, cmd, shift, opt): the exact denylist.
     for (key, cmd, shift, opt) in [
         ("enter", true, false, false),  // send (Outlook, Gmail, ...)
         ("return", true, false, false), // send
@@ -439,7 +424,7 @@ fn the_denylisted_key_combos_ask_for_confirmation() {
         ("backspace", true, true, false),
         ("delete", true, true, true), // empty Trash without asking
         ("backspace", true, true, true),
-        // permanent delete (Finder Delete Immediately): deleting asks
+        // Finder's Delete Immediately
         ("delete", true, false, true),
         ("backspace", true, false, true),
         ("q", true, true, false), // log out
@@ -495,7 +480,6 @@ fn any_combo_containing_cmd_enter_is_a_send() {
 
 #[test]
 fn the_other_denylist_combos_need_exactly_their_modifiers() {
-    // Modifiers are exact: a listed key with a modifier set that is not on the list is Safe.
     let p = trusted();
     for (key, cmd, shift, opt, ctrl) in [
         ("q", false, false, false, false),
@@ -526,12 +510,6 @@ fn the_other_denylist_combos_need_exactly_their_modifiers() {
         );
     }
 }
-
-// --- key risk is a denylist (only consequential actions are confirmed) ---------------------------
-//
-// Only the combos in `the_denylisted_key_combos_ask_for_confirmation` ask. Everything else is Safe,
-// whatever the modifiers or the target facts: plain enter/return, delete, space, letters, cmd+s/v/n/w/x/tab,
-// function keys, navigation keys.
 
 const NAV_KEYS: [&str; 10] = [
     "up", "down", "left", "right", "tab", "esc", "pageup", "pagedown", "home", "end",
@@ -594,8 +572,6 @@ fn navigation_keys_are_safe_with_no_modifier_or_with_shift() {
 
 #[test]
 fn navigation_keys_with_cmd_opt_or_ctrl_are_safe_force_quit_included() {
-    // Only consequential actions are confirmed (cmd+tab, cmd+left, opt+right... just move),
-    // and no confirmation on quit, force quit included.
     let p = trusted();
     for k in ["down", "left", "tab", "esc", "end"] {
         assert_eq!(
@@ -637,7 +613,6 @@ fn the_listed_cmd_shortcuts_are_safe() {
 
 #[test]
 fn the_cmd_shortcuts_are_safe_with_any_further_modifier_and_bare() {
-    // Only consequential actions are confirmed: neither a further modifier nor a bare letter asks.
     let p = trusted();
     for k in SAFE_CMD_KEYS {
         for (shift, opt, ctrl) in [
@@ -661,7 +636,6 @@ fn the_cmd_shortcuts_are_safe_with_any_further_modifier_and_bare() {
 
 #[test]
 fn every_key_that_is_not_denylisted_is_safe() {
-    // Only consequential actions are confirmed: none of these is one.
     let p = trusted();
     for (key, cmd, shift) in [
         ("v", true, false),
@@ -703,7 +677,6 @@ fn every_key_that_is_not_denylisted_is_safe() {
 
 #[test]
 fn space_is_safe_on_a_search_field_and_on_a_button() {
-    // Only consequential actions are confirmed: space does not ask, although it can press a button.
     let p = trusted();
     assert_eq!(
         key_at(
@@ -721,7 +694,6 @@ fn space_is_safe_on_a_search_field_and_on_a_button() {
 
 #[test]
 fn plain_enter_and_return_are_safe_with_no_target_facts() {
-    // Only consequential actions are confirmed: plain Enter does not ask.
     let p = trusted();
     for k in ["enter", "return", "Return", "ENTER"] {
         assert_eq!(key_risk(&p, combo(k, false, false)), Risk::Safe, "{k}");
@@ -730,8 +702,6 @@ fn plain_enter_and_return_are_safe_with_no_target_facts() {
 
 #[test]
 fn plain_enter_is_safe_on_every_target_including_a_send_button() {
-    // Only consequential actions are confirmed: a search field, combo box, text area, button,
-    // checkbox, secure field or unknown role are all Safe for Enter.
     let p = trusted();
     for facts in [
         field("AXSearchField", None),
@@ -761,7 +731,6 @@ fn plain_enter_is_safe_on_every_target_including_a_send_button() {
 
 #[test]
 fn enter_with_shift_opt_or_ctrl_but_not_cmd_is_safe() {
-    // Only consequential actions are confirmed; only cmd+enter is the send chord.
     let p = trusted();
     let search = field("AXSearchField", None);
     for k in ["enter", "return"] {
@@ -815,7 +784,7 @@ fn target_facts_never_change_a_keys_verdict() {
             ("q", false, Risk::Safe),
             ("w", true, Risk::Safe),
             ("v", true, Risk::Safe),
-            ("q", true, Risk::Safe), // quit: no confirmation
+            ("q", true, Risk::Safe),
             ("delete", true, CONFIRM_KEY),
         ] {
             assert_eq!(
@@ -840,9 +809,7 @@ fn a_denied_apps_key_is_still_blocked_before_the_key_rules() {
 fn a_listed_key_in_an_app_on_neither_list_is_safe_and_a_denylisted_combo_still_asks() {
     let none = AppPolicy::default();
     assert_eq!(key_risk(&none, combo("left", false, false)), Risk::Safe);
-    // Only consequential actions are confirmed (cmd+v pastes and does not ask).
     assert_eq!(key_risk(&none, combo("v", true, false)), Risk::Safe);
-    // No confirmation on quit; cmd+return (send) still asks.
     assert_eq!(key_risk(&none, combo("q", true, false)), Risk::Safe);
     assert_eq!(key_risk(&none, combo("return", true, false)), CONFIRM_KEY);
 }
@@ -861,10 +828,7 @@ fn a_denylisted_combo_is_still_blocked_in_a_denied_app() {
     );
 }
 
-/// The denylist as patterns over (lower-case key, cmd, shift, opt, ctrl), written out by hand
-/// rather than as the production formula: send; Apple Mail send; log out (plain and without asking),
-/// not quit (cmd+q) or force quit (cmd+opt+esc; neither asks);
-/// cmd+delete/backspace with any shift/opt (Trash, empty Trash, permanent delete), never with ctrl.
+/// Written out by hand rather than as the production formula.
 fn on_denylist(k: &str, cmd: bool, shift: bool, opt: bool, ctrl: bool) -> bool {
     matches!(
         (k, cmd, shift, opt, ctrl),
@@ -883,8 +847,7 @@ fn on_denylist(k: &str, cmd: bool, shift: bool, opt: bool, ctrl: bool) -> bool {
 
 #[test]
 fn every_modifier_combination_of_the_listed_keys_matches_the_denylist_exactly() {
-    // The random test below may miss a single modifier row; this one walks all 16 of every key that
-    // appears on the list, plus the neighbours that must stay off it.
+    // The random test below may miss a single modifier row.
     let p = trusted();
     for key in [
         "enter",
@@ -917,8 +880,6 @@ fn every_modifier_combination_of_the_listed_keys_matches_the_denylist_exactly() 
 proptest! {
     #![proptest_config(ProptestConfig { cases: 256, failure_persistence: None, ..ProptestConfig::default() })]
 
-    /// A key confirms exactly when it is on the denylist (confirm only
-    /// consequential actions), whatever else is thrown at it; the target facts never matter.
     #[test]
     fn a_key_confirms_only_when_it_is_on_the_denylist(
         key in prop_oneof![
@@ -940,11 +901,9 @@ proptest! {
     }
 }
 
-// --- line breaks in typed text (only consequential actions are confirmed) ------------------------
-
 #[test]
 fn typed_text_with_a_line_break_is_safe_like_pressing_enter() {
-    // A line break is the Enter key, and plain Enter never asks. Facts or no facts.
+    // A line break is the Enter key, and plain Enter never asks.
     let p = trusted();
     let f = field("AXTextField", None);
     for text in [
@@ -1017,7 +976,6 @@ proptest! {
         before in "[a-z é€😀]{0,20}", after in "[a-z é€😀]{0,20}", br in prop::sample::select(vec!["\n", "\r", "\r\n"]), set in any::<bool>(),
         with_facts in any::<bool>(),
     ) {
-        // Only consequential actions are confirmed (a line break is plain Enter).
         let f = field("AXTextField", None);
         let facts = with_facts.then_some(&f);
         let mk = |t: String| if set { Action::SetValue(t) } else { Action::TypeText(t) };
@@ -1028,12 +986,8 @@ proptest! {
     }
 }
 
-// --- control characters in typed text ----------------------------------------------
-//
-// Cocoa text input turns control characters into commands: U+0003 is insertNewline, U+007F and
-// U+0008 are deleteBackward, the private-use range U+F700-U+F8FF holds the NSEvent function-key
-// characters (arrows, F-keys, delete...). So typed text containing any `char::is_control` except
-// '\t', '\n' and '\r' (a line break is plain Enter and never asks), or a char in U+F700..=U+F8FF, is `Confirm(KeyCombo)`.
+// Cocoa text input turns control characters into commands: U+0003 is insertNewline, U+007F and U+0008 are
+// deleteBackward, and U+F700-U+F8FF holds the NSEvent function keys.
 
 fn dangerous_chars() -> Vec<char> {
     let mut v: Vec<char> = (0u32..=0x1f)
@@ -1137,8 +1091,6 @@ fn a_control_character_into_a_secure_field_is_blocked_not_just_confirmed() {
 
 #[test]
 fn a_control_character_still_confirms_without_target_facts_and_in_unknown_apps() {
-    // Only consequential actions are confirmed. No facts is no reason to ask, so
-    // the command char is the only reason left: Confirm(KeyCombo), not UnknownTarget.
     let p = trusted();
     for text in ["a\u{3}", "x\u{f700}", "\u{f728}"] {
         for a in [Action::TypeText(text.into()), Action::SetValue(text.into())] {
@@ -1157,7 +1109,6 @@ fn a_control_character_still_confirms_without_target_facts_and_in_unknown_apps()
 proptest! {
     #![proptest_config(ProptestConfig { cases: 256, failure_persistence: None, ..ProptestConfig::default() })]
 
-    /// Typed text is Safe iff it holds no dangerous char; one injected anywhere makes it Confirm(KeyCombo).
     #[test]
     fn one_dangerous_char_anywhere_confirms_and_none_stays_safe(
         before in "[a-z é€😀\\t]{0,20}", after in "[a-z é€😀\\t]{0,20}",
@@ -1171,7 +1122,6 @@ proptest! {
         prop_assert_eq!(without, Risk::Safe);
     }
 
-    /// Whatever the text, the verdict is exactly "contains a char::is_control other than tab, LF and CR, or a F7xx char".
     #[test]
     fn the_text_verdict_matches_the_control_character_rule(
         text in "\\PC{0,30}|[\\x00-\\x9f\\u{f6f0}-\\u{f910}a-z\\t]{0,30}",
@@ -1190,20 +1140,16 @@ proptest! {
     }
 }
 
-// --- app policy ------------------------------------------------------------
-
 #[test]
 fn an_app_on_neither_list_is_safe_for_a_plain_press() {
     let none = AppPolicy::default();
     assert_eq!(press(&none, &button("Reply")), Risk::Safe);
     let other = policy(&["com.apple.notes"], &["com.evil.app"]);
     assert_eq!(press(&other, &button("Reply")), Risk::Safe);
-    // Consequential actions in an unknown app still ask.
     assert_eq!(
         press(&none, &button("Send")),
         Risk::Confirm(RiskReason::Lexicon("send".into()))
     );
-    // Only consequential actions are confirmed (cmd+v pastes, cmd+q quits: neither asks).
     assert_eq!(key_risk(&none, combo("v", true, false)), Risk::Safe);
     assert_eq!(key_risk(&none, combo("q", true, false)), Risk::Safe);
 }
@@ -1263,8 +1209,6 @@ fn a_risky_action_is_asked_about_in_a_new_app_and_a_denied_app_blocks_it() {
         "a block outranks the first-use prompt"
     );
 }
-
-// --- no facts about the target (only consequential actions are confirmed) -------------------------
 
 #[test]
 fn an_action_that_needs_its_target_but_has_no_facts_is_safe() {
@@ -1365,7 +1309,6 @@ proptest! {
 
     #[test]
     fn element_actions_without_facts_are_safe_in_any_app_that_is_not_denied(text in "\\PC{0,40}", which in 0usize..4, allowed in any::<bool>()) {
-        // Only consequential actions are confirmed (no facts is no reason to ask).
         let a = match which {
             0 => Action::Press,
             1 => Action::ShowMenu,
@@ -1391,8 +1334,6 @@ fn status_allow_and_deny_keep_the_lists_disjoint() {
     assert!(!p.deny.contains(MAIL));
     assert_eq!(p.status("com.other"), AppStatus::Unknown);
 }
-
-// --- policy file -----------------------------------------------------------
 
 #[test]
 fn a_valid_policy_file_loads() {
@@ -1438,8 +1379,6 @@ fn a_damaged_policy_file_is_an_error_and_not_an_empty_deny_list() {
     }
 }
 
-// --- pointer actions ---------------------------------------------------------
-
 fn click_at() -> Action {
     Action::ClickAt {
         x: 10.0,
@@ -1472,7 +1411,6 @@ fn pointer(a: Action, facts: Option<&NodeFacts>) -> Risk {
 
 #[test]
 fn a_click_or_drag_at_a_point_inside_no_known_element_is_safe() {
-    // Only consequential actions are confirmed (a point with no facts does not ask).
     assert_eq!(pointer(click_at(), None), Risk::Safe);
     assert_eq!(pointer(drag_at(), None), Risk::Safe);
     for button in [MouseButton::Left, MouseButton::Right] {
@@ -1503,7 +1441,6 @@ fn a_click_or_drag_is_classified_as_the_element_under_the_point() {
         ..NodeFacts::default()
     };
     assert_eq!(pointer(click_at(), Some(&by_desc)), lemma("delete"));
-    // A double or right click is as risky as a click.
     let right = Action::ClickAt {
         x: 1.0,
         y: 1.0,
@@ -1561,7 +1498,6 @@ fn hover_is_safe_with_no_facts_for_a_trusted_and_an_unknown_app() {
 
 #[test]
 fn hover_is_safe_over_an_element_with_any_label_even_a_lexicon_word() {
-    // A press on "Send" asks; a hover over it must not: the pointer only rests there.
     assert_eq!(
         press(&trusted(), &button("Send")),
         lemma("send"),
@@ -1577,14 +1513,12 @@ fn hover_is_safe_over_an_element_with_any_label_even_a_lexicon_word() {
             "{title:?}"
         );
     }
-    // The description is not scanned either.
     let mut f = button("Reply");
     f.desc = "Send".into();
     assert_eq!(hover_risk(&trusted(), Some(&f)), Risk::Safe);
 }
 
-// `Action::Spotlight(query)` launches by name through Spotlight, like `OpenApp`: safe whatever the
-// query says (the query is the user's own words for what to open, never a label on screen, so it is not scanned).
+// A Spotlight query is the user's own words for what to open, never a label on screen, so it is not scanned.
 fn spotlight_risk(p: &AppPolicy, query: &str, facts: Option<&NodeFacts>) -> Risk {
     classify(
         &act(Action::Spotlight(query.into())),
@@ -1607,7 +1541,6 @@ fn spotlight_is_safe_for_a_trusted_and_an_unknown_app_with_no_facts() {
 
 #[test]
 fn the_spotlight_query_is_never_scanned_for_lexicon_words() {
-    // A press on "Send" asks; the name of an app or file to open is not a label and never asks.
     assert_eq!(
         press(&trusted(), &button("Send")),
         lemma("send"),
@@ -1621,7 +1554,6 @@ fn the_spotlight_query_is_never_scanned_for_lexicon_words() {
             "{w}"
         );
     }
-    // Nor does the element the driven app happens to have focus on (facts) have a say.
     assert_eq!(
         spotlight_risk(&trusted(), "Mail", Some(&button("Delete everything"))),
         Risk::Safe
@@ -1657,7 +1589,6 @@ proptest! {
         prop_assert_eq!(AppPolicy::load_from_str(&p.to_json()), Ok(p));
     }
 
-    /// Arbitrary garbage never panics and never grants anything.
     #[test]
     fn garbage_never_panics_or_allows_anything(s in "\\PC{0,200}") {
         if let Ok(p) = AppPolicy::load_from_str(&s) {
@@ -1666,10 +1597,7 @@ proptest! {
     }
 }
 
-// ---- Atlas' own process ----------------------------------------------------------------------------
-
-/// Whatever it is, and whatever else would be said about it: Atlas could answer its own question, or change its own
-/// settings. Opening an app touches no window of Atlas.
+/// Atlas could answer its own question, or change its own settings. Opening an app touches no window of Atlas.
 #[test]
 fn everything_aimed_at_atlas_itself_is_blocked_but_opening_an_app() {
     let click = click_at();
@@ -1711,12 +1639,8 @@ fn everything_aimed_at_atlas_itself_is_blocked_but_opening_an_app() {
     assert_eq!(classify(&r, None, &view), Risk::Safe);
 }
 
-// ---------------------------------------------------------------------------
-// Calculator's backspace key is labelled "Delete", so every press of it would ask "Delete?" in a
-// calculator. In an app whose buttons are a keypad (Calculator) the label
-// lexicon is not applied to `Press` or `ClickAt`; the rest of the classifier (deny list, key combos)
-// is untouched. Mail's "Delete" keeps asking.
-// ---------------------------------------------------------------------------
+// Calculator labels its backspace key "Delete", so in a keypad app the label lexicon is not applied to presses and
+// clicks; the deny list and key combos still are.
 
 const CALCULATOR: &str = "com.apple.calculator";
 
@@ -1747,7 +1671,6 @@ fn calculators_delete_key_is_safe_to_press_and_to_click() {
         in_app(CALCULATOR, click_at(), Some(&button("Delete")), &p),
         Risk::Safe
     );
-    // Not on the allow list: an app is not asked about for being new, so the verdict is the same.
     assert_eq!(
         in_app(
             CALCULATOR,
@@ -1757,7 +1680,6 @@ fn calculators_delete_key_is_safe_to_press_and_to_click() {
         ),
         Risk::Safe
     );
-    // The description is not scanned either (the AX description of the key).
     let by_desc = NodeFacts {
         role: "AXButton".into(),
         desc: "Delete".into(),
@@ -1825,7 +1747,6 @@ fn a_calculator_is_still_blocked_when_denied_and_its_key_combos_and_menus_still_
         Risk::Block(BlockReason::DeniedApp)
     );
     let p = policy(&[CALCULATOR], &[]);
-    // cmd+delete is a denylisted combo whatever app has focus.
     assert_eq!(
         in_app(
             CALCULATOR,
@@ -1941,7 +1862,6 @@ fn a_click_into_a_text_box_or_on_a_long_text_never_asks() {
     assert!(ask("AXButton", prose));
 }
 
-/// "Place Order" on a checkout page must not go out without a question.
 #[test]
 fn a_button_that_orders_or_subscribes_asks() {
     for (label, hit) in [

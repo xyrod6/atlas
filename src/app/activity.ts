@@ -1,4 +1,4 @@
-// The requests of this session and what became of them, worked out from Atlas' events. Kept in memory only.
+// The requests of this session, from Atlas' events. Kept in memory only.
 import { useEffect, useReducer } from "react";
 import {
   onAtlasAnswer,
@@ -23,16 +23,14 @@ export interface Request {
   at: number;
   /** null while it is under way. */
   outcome: Outcome["kind"] | null;
-  /** What Atlas said about it, or how it ended. */
   said: string | null;
 }
 
 export interface Activity {
   /** Newest first. */
   requests: Request[];
-  /** The words being heard right now. */
   hearing: string;
-  /** The last thing Atlas said that belongs to no request, for example that it cannot hear. */
+  /** Belongs to no request, for example that Atlas cannot hear. */
   line: { text: string; failed: boolean } | null;
 }
 
@@ -82,7 +80,7 @@ export function reduce(s: State, { at, e }: ActivityEvent): State {
     case "receipt":
       return { ...s, receipt: e };
     case "state": {
-      if (e.state === "thinking" || e.state === "acting") return { ...s, live: true, hearing: "" };
+      if (e.state === "thinking" || e.state === "acting" || e.state === "waiting") return { ...s, live: true, hearing: "" };
       if (e.state === "killed") return { ...close(s, { outcome: "stopped", said: "Stopped." }), hearing: "" };
       if (e.state !== "idle" || !s.live) return e.state === "listening" ? s : { ...s, hearing: "" };
       const said = s.requests[0]?.said ?? null;

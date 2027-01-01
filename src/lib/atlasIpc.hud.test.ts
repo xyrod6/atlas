@@ -1,7 +1,3 @@
-// Movable HUD pill: the three commands the HUD window calls (backend: commands.rs `atlas_hud_pill`,
-// `atlas_hud_drag`, `atlas_hud_reset`). Same rules as the rest of atlasIpc: the wrappers pass the
-// arguments by name, resolve with nothing, and never reject (a refusal or a missing command is dropped).
-
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
 const mockInvoke = vi.fn();

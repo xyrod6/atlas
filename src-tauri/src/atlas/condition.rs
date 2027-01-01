@@ -1,12 +1,5 @@
-//! Whether a request says when a step is to be done: "press Catch when the counter shows 5", "after the download",
-//! "in ten seconds". Fixed rules over the words, no model.
-//!
-//! The small model finds controls. It neither watches nor waits, and presses what such a step names at once. So
-//! everything that leads to it asks here first: a request of one click (`hand::one_click`), the search for a control
-//! (`FastHand::find`) and the steps of a task (`Steps`), which are its own only as far as `at_once` goes. A clause that
-//! is acted on while the user still speaks (`clause::harmless`) asks too.
-//!
-//! In doubt a step waits: the planner does it then, only later than it could have been done.
+//! Whether a request says when a step is to be done ("when the counter shows 5", "in ten seconds"), by fixed rules:
+//! the small model neither watches nor waits, and would press at once. In doubt a step waits for the planner.
 
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -25,7 +18,6 @@ static QUOTED: LazyLock<Regex> = LazyLock::new(|| {
     re(r#""[^"]*"|\u{201c}[^\u{201d}]*\u{201d}|\u{201e}[^\u{201c}\u{201d}]*[\u{201c}\u{201d}]"#)
 });
 
-/// What makes a step wait for something.
 static WHEN: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
         r"(?i)\b(?:when(?:ever)?|until|till|unless|if|while|whilst|otherwise|wait",
@@ -74,7 +66,7 @@ static AT_A_TIME: LazyLock<Regex> = LazyLock::new(|| {
         r"(?i)\b(?:at (?:about |exactly |around |precisely )?(?:\d|(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|sixty|noon|midnight|half past|quarter (?:past|to))\b)|for (?:about |exactly )?(?:{NUMBER} )+{UNIT}\b)"
     ))
 });
-/// A time that belongs to one of these is what is written down, not when to do it: "add a meeting at noon".
+/// A time of one of these is content, not when to act: "add a meeting at noon".
 static KEEPS_A_TIME: LazyLock<Regex> = LazyLock::new(|| {
     re(
         r"(?i)\b(?:remind|reminder|schedule|reschedule|alarm|timer|countdown|event|meeting|appointment|call|calendar|booking)s?\b",
@@ -96,7 +88,7 @@ static AT_ONE_MOMENT: LazyLock<Regex> = LazyLock::new(|| {
 /// A clause that only says when the step before it is to be done.
 static ONLY_WHEN: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)^(?:\W|\b(?:only|just|exactly|right|even|or|so|but|precisely)\b)*$"));
-/// What a step begins with, as far as it matters here: a condition with none of them after it is one of the step before.
+/// A condition followed by none of these belongs to the step before.
 static STEP: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
         r"(?i)\b(?:click|press|tap|hit|push|select|choose|pick|open|show|go|close|toggle|refresh|skip|type|write|enter",
@@ -109,7 +101,7 @@ const OF_A_THING: [&str; 11] = [
     "the", "a", "an", "my", "about", "of", "by", "for", "from", "to", "than",
 ];
 
-/// What belongs to a thing, or is written as a name: with a capital, and nothing begins there.
+/// Capitalised or owned by a thing: a name, no step begins there.
 fn is_a_name(clause: &str, at: usize) -> bool {
     let before = &clause[..at];
     let begins = !before.contains(char::is_alphanumeric);
@@ -118,7 +110,6 @@ fn is_a_name(clause: &str, at: usize) -> bool {
     noun || (!begins && clause[at..].starts_with(char::is_uppercase))
 }
 
-/// Where `clause`, a step of `request`, begins to say when it is to be done.
 fn condition(clause: &str, request: &str) -> Option<usize> {
     let first = |all: &Regex| {
         let mut all = all.find_iter(clause).map(|m| m.start());
@@ -157,12 +148,11 @@ fn condition(clause: &str, request: &str) -> Option<usize> {
         .min()
 }
 
-/// The steps that `request` begins with and that are to be done right away: all of it, or what stands before the first
-/// step that waits for something. What comes after that one waits with it.
+/// The part before the first step that waits; what follows it waits too.
 pub fn at_once(request: &str) -> &str {
     let quoted: Vec<Range<usize>> = QUOTED.find_iter(request).map(|m| m.range()).collect();
     let in_quotes = |at: usize| quoted.iter().any(|q| q.contains(&at));
-    // The same length, so that a place in it is one in the request.
+    // Same length, so a position in it is one in the request.
     let bare: String = request
         .char_indices()
         .map(|(at, c)| match in_quotes(at) {
@@ -212,7 +202,6 @@ pub fn at_once(request: &str) -> &str {
     request
 }
 
-/// Whether anything of `request` is to be done only when something else has happened, or at some time.
 pub fn waits(request: &str) -> bool {
     at_once(request).len() < request.len()
 }

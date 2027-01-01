@@ -6,10 +6,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 
-/// `cmd` without the permissions of Atlas. What a program starts acts for macOS in that program's name: a child of Atlas
-/// may press keys everywhere and look at the whole screen as soon as Atlas may. No program that Atlas starts for itself needs that
-/// (`claude`, `codex`, the small model, uv), so they answer for themselves.
-///
+/// A child of Atlas may press keys and look at the whole screen as soon as Atlas may, so it is made to answer for itself.
 /// To be called when the program (a full path), the arguments and the environment are set.
 pub fn disclaimed(mut cmd: Command) -> std::io::Result<Command> {
     type Disclaim = unsafe extern "C" fn(*mut libc::posix_spawnattr_t, libc::c_int) -> libc::c_int;
@@ -119,7 +116,6 @@ pub(crate) mod tests {
         fn responsibility_get_pid_responsible_for_pid(pid: libc::pid_t) -> libc::pid_t;
     }
 
-    /// Whose permissions count for `child`, which runs: its own?
     pub(crate) fn answers_for_itself(child: &Child) -> bool {
         let pid = child.id() as libc::pid_t;
         // SAFETY: asks about a process that is not waited for yet.

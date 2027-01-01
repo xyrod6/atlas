@@ -1,5 +1,3 @@
-// Shortcuts as the backend writes them ("ctrl+shift+space"), as a person reads them, and from the keys pressed.
-
 const MODIFIERS: Record<string, string> = {
   ctrl: "⌃",
   control: "⌃",
@@ -27,7 +25,7 @@ const KEYS: Record<string, string> = {
   slash: "/",
 };
 
-/** The caps of a shortcut, in the order macOS writes them: ⌃ ⌥ ⇧ ⌘ and the key. */
+/** From "ctrl+shift+space", in the order macOS writes them. */
 export function keycaps(accelerator: string): string[] {
   const parts = accelerator
     .split("+")
@@ -38,7 +36,7 @@ export function keycaps(accelerator: string): string[] {
   return [...ORDER.filter((m) => mods.has(m)), ...keys];
 }
 
-/** "Control Shift Space": for screen readers, and for text in a sentence. */
+/** "Control Shift Space": for screen readers and for sentences. */
 export const spokenShortcut = (accelerator: string): string =>
   keycaps(accelerator)
     .map((c) => SPOKEN[c] ?? c)
@@ -46,8 +44,7 @@ export const spokenShortcut = (accelerator: string): string =>
 
 const CODES = /^(Key[A-Z]|Digit[0-9]|F([1-9]|1[0-9]|20)|Space|Arrow(Up|Down|Left|Right)|Backquote|Minus|Equal|Comma|Period|Slash|Enter)$/;
 
-/** The shortcut a key press stands for. "more": only modifiers so far. null: cannot be a shortcut (without Control,
- *  Option or Command it would take a key that is needed for typing). */
+/** "more": only modifiers so far. null: without Control, Option or Command it would take a key needed for typing. */
 export function fromKeyPress(e: Pick<KeyboardEvent, "code" | "ctrlKey" | "altKey" | "shiftKey" | "metaKey">): string | "more" | null {
   if (/^(Control|Alt|Shift|Meta)(Left|Right)$/.test(e.code)) return "more";
   if (!CODES.test(e.code)) return null;

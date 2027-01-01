@@ -1,6 +1,5 @@
 //! What has to be downloaded before Atlas can hear, and whom it is from.
 
-/// One file of the speech model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ModelFile {
     pub name: &'static str,

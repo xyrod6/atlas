@@ -29,8 +29,6 @@ const SAYS: &str =
     r#"{"ready": true, "steps": 0.95, "commands": true, "selection": true, "form": 2}"#;
 const SILENT: &str = r#"{"ready": true, "steps": 0.95, "commands": true, "form": 2}"#;
 
-// ---- the cases ----------------------------------------------------------------------------------
-
 #[derive(Deserialize)]
 struct Case {
     name: String,
@@ -64,7 +62,6 @@ struct Listed {
     focused: bool,
 }
 
-/// A text as an app tells it, and what was asked of it.
 struct Text {
     role: &'static str,
     frame: Option<Rect>,
@@ -77,7 +74,6 @@ struct Text {
     said: Option<String>,
     has_total: bool,
     has_parts: bool,
-    /// It tells the selected words.
     has_words: bool,
     /// Each answer takes so long, on a clock of its own: the speed of the Mac does not count.
     slow: Duration,
@@ -190,7 +186,6 @@ const PLACE: Rect = Rect {
     h: 300.0,
 };
 
-/// The screen had the cursor in a text of this role.
 fn spot(role: &str) -> Spot {
     Spot {
         pid: 1,
@@ -277,8 +272,6 @@ fn the_line_and_the_question_are_those_of_the_training() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
 }
 
-// ---- how it is read -----------------------------------------------------------------------------
-
 /// `selected` of rows.py, from the whole text.
 fn by_definition(text: &str, whole: &str) -> String {
     let (seen, all) = (clean(&on_one_line(text)), clean(&on_one_line(whole)));
@@ -291,7 +284,6 @@ fn by_definition(text: &str, whole: &str) -> String {
 }
 
 proptest! {
-    /// Whatever the app can tell: the whole text is never needed for it.
     #[test]
     fn the_line_is_the_defined_one_though_little_is_read(
         signs in proptest::collection::vec(prop::sample::select(vec![
@@ -478,11 +470,8 @@ fn nothing_is_read_while_a_password_is_typed_or_of_atlas_itself() {
     assert!(!may_read(2, 2, false), "Atlas");
 }
 
-// ---- in a task ----------------------------------------------------------------------------------
-
 const SECRET: &str = "walrus parade";
 
-/// An editor with the cursor in it, and two buttons.
 fn editor(role: &str) -> Snapshot {
     let mut s = screen(&["Notes", "Crop", "Bold"], "1");
     s.nodes[2].role = role.to_string();
@@ -515,7 +504,6 @@ fn questions(r: &Rig) -> Vec<Value> {
         .collect()
 }
 
-/// The questions of one turn, and how often the selection was read.
 fn told(ready: &str, s: &Snapshot, msg: &str, answers: &[String]) -> (Vec<Value>, usize) {
     let reads = selects(secret());
     let (mut r, _) = play(ready, answers, Some(Vec::new()));
@@ -585,7 +573,6 @@ fn nothing_is_read_where_the_line_would_not_be_told() {
     }
 }
 
-/// The reader is told what had the cursor on the screen of the question.
 #[test]
 fn the_reader_knows_where_the_cursor_was() {
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -650,8 +637,7 @@ fn nobody_but_the_model_gets_the_words() {
     assert!(log.contains("[atlas-selection] ms "), "{log}");
 }
 
-/// `selection` in the atlas.json of a model, through hand.py to the ready line; the libraries and the model are left
-/// out.
+/// `selection` in the atlas.json of a model, through hand.py to the ready line.
 #[test]
 fn the_ready_line_says_selection_only_for_a_model_whose_file_does() {
     let check = r#"

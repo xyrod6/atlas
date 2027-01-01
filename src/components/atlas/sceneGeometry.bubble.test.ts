@@ -1,21 +1,3 @@
-// The pure part of the speech bubble at the AI cursor (sceneGeometry.ts).
-//
-// API under test (new):
-//   placeBubble(cursor: Pt, target: AtlasRect | undefined, screen: {w, h}, size: {w, h}): BubblePlacement
-//   BubblePlacement = { rect: AtlasRect; tail: { side: ArrowSide; tip: Pt; offset: number } }
-//     - rect: the bubble's box, in the same coordinate space as `cursor` and `target`, fully inside `screen` (origin 0,0).
-//     - tail.tip: the point the tail points at: the cursor, as given.
-//     - tail.side: the edge of `rect` the tail sits on; the tip lies on the outer side of that edge's line
-//       ("left": tip.x <= rect.x, "right": tip.x >= rect.x + rect.w, "top": tip.y <= rect.y, "bottom": tip.y >= rect.y + rect.h).
-//     - tail.offset: where along that edge (x for top/bottom, y for left/right, from the rect's own origin) the tail base is,
-//       within [0, edge length].
-//   clipBubbleText(text: string): string, with BUBBLE_MAX_CHARS = 140 and BUBBLE_MAX_LINES = 3.
-// Contract:
-//   - Without a target the bubble sits next to the cursor: its gap to the cursor point is between 12 and 48 points (the
-//     cursor's own arrow takes ~25 points below and right of the tip), and it never contains the cursor point.
-//   - With a target (the rect the cursor is acting on) the bubble never overlaps it, whatever side it has to go to.
-//   - Near an edge it flips instead of leaving the screen.
-
 import { describe, it, expect } from "vitest";
 import * as fc from "fast-check";
 import { BUBBLE_MAX_CHARS, BUBBLE_MAX_LINES, clipBubbleText, placeBubble } from "./sceneGeometry";

@@ -1,16 +1,8 @@
-//! What is said while a task of the planner runs and the microphone is open to the room: nobody held a key and nobody has
-//! to say the name, so it may be a correction, one more wish, or words to somebody else. The planner decides, with the
-//! task in front of it: the words wait for its next turn (`TurnInfo::meanwhile`), cancel nothing and show nothing, and
-//! its first line says whether they were for Atlas (`Input::PlannerHeard`). If they were, they are the person's from
-//! then on, like the answer to a question (`Runtime::answered`); if not, they are dropped and the task goes on. A
-//! correction and the rest of a sentence do not wait for the turn under way: the task is resumed with them at once.
-//!
-//! A stop, and words with the name, are not for this path: they do what they always do. The voice thread leaves the
-//! epoch alone for the others (`EpochCell::goes_on`).
+//! What the open microphone hears while a planner task runs: it may be words to somebody else.
+//! The planner decides whether they were for Atlas; until then they cancel nothing and show nothing.
 
 use super::*;
 
-/// What was said, with the session it was heard in.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Aside {
     text: String,
@@ -18,12 +10,10 @@ pub(super) struct Aside {
     at_ms: u64,
 }
 
-/// Words that the planner had no chance to see are run on their own when the task is over, if they are no older.
+/// Words the planner never saw are run on their own after the task, if no older than this.
 const TTL_MS: u64 = 10_000;
-/// Between a request and what the person added while it was worked on.
 pub const MEANWHILE_MARK: &str = "\n(while you worked) ";
 
-/// How words begin that correct what is going on.
 const CORRECTS: [&[&str]; 9] = [
     &["no"],
     &["not"],
@@ -48,7 +38,7 @@ fn corrects(text: &str) -> bool {
     })
 }
 
-/// Whether `text`, heard while a task goes on, is left to the planner.
+/// A stop, and words with the name, do what they always do.
 pub fn is_aside(text: &str) -> bool {
     !is_addressed(text) && !says_stop(text) && !super::super::clause::taken_back(text)
 }
@@ -59,7 +49,6 @@ impl Runtime {
         !self.name_required && !self.spoken_yes_counts()
     }
 
-    /// A task of the planner runs, and what the room says does not end it.
     pub(super) fn task_goes_on(&self) -> bool {
         self.planner_active && !self.killed && !self.paused_now() && self.hears_the_room()
     }
@@ -100,7 +89,7 @@ impl Runtime {
         self.begin(Work::Resume(Box::new(Resumed { task, note })), now, fx);
     }
 
-    /// The words for the planner's turn that starts now: the new ones, and those a turn before did not decide on.
+    /// Includes those a turn before did not decide on.
     pub(super) fn asides_for_the_turn(&mut self) -> Vec<String> {
         let new = std::mem::take(&mut self.asides);
         self.asides_shown.extend(new);
@@ -131,14 +120,12 @@ impl Runtime {
         }
     }
 
-    /// The task is over and nobody has looked at these words: they are a request like any other now. Not when it
-    /// ended with a question, which they cannot answer: they were said before it.
+    /// Never after a question: the words were said before it and cannot answer it.
     pub(super) fn run_asides(&mut self, now: u64, fx: &mut Vec<Effect>) {
         let waits = self.planner_active || self.is_busy() || self.paused_now();
         if waits || (self.asides.is_empty() && self.asides_shown.is_empty()) {
             return;
         }
-        // What the planner saw and ended on is dealt with.
         self.asides_shown.clear();
         let mut asides = std::mem::take(&mut self.asides);
         asides.retain(|a| now.saturating_sub(a.at_ms) <= TTL_MS);

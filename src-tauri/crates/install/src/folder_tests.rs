@@ -54,7 +54,6 @@ fn only_plain_paths_are_proper() {
     assert!(!is_proper(&["a"; 300].join("/")));
 }
 
-/// Paths made of the pieces that lead somewhere else.
 fn nasty() -> impl Strategy<Value = String> {
     let piece = prop_oneof![
         Just("..".to_string()),
@@ -164,7 +163,6 @@ fn somebody_elses_folder_is_neither_used_nor_deleted() {
         not_ours()
     );
 
-    // A sign that is itself a link does not count.
     symlink(tmp.path().join("nowhere"), dir.join(SIGN)).unwrap();
     assert_eq!(Folder::open(&dir).unwrap_err(), not_ours());
 

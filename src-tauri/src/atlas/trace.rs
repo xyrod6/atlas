@@ -1,11 +1,5 @@
-//! What the fast hand is asked and what comes of it, to debug why it hands over: with `ATLAS_TRACE=<folder>`, one
-//! JSON object per line in `<folder>/<task>.jsonl`. Every line has `at` (epoch ms), `task` and `kind`:
-//! - "ask": the hand's answer to one question (`plan/traced.rs`);
-//! - "planner": what one turn of the planner wrote, and the controls it took;
-//! - "end": `outcome`, and `by` whom ("hand", "planner", "user", or "atlas" itself).
-//!
-//! The lines hold screen text, so only a development build writes them. A thread of its own writes; one that cannot is
-//! said once in the log, and the task goes on. `trace_tests.rs` is the spec.
+//! Debug trace of the fast hand and the planner: `ATLAS_TRACE=<folder>`, one JSON line per event.
+//! The lines hold screen text, so only a development build writes them.
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -21,7 +15,7 @@ use crate::support::dev_build;
 
 const VAR: &str = "ATLAS_TRACE";
 
-/// Where the lines go; the default goes nowhere.
+/// The default goes nowhere.
 #[derive(Clone, Default)]
 pub struct Trace(Option<Arc<Sink>>);
 
@@ -38,7 +32,6 @@ enum Job {
 
 static APP: OnceLock<Trace> = OnceLock::new();
 
-/// Once, at the start of the app: its trace is what the environment asks for.
 pub fn install() {
     let _ = APP.set(Trace::of(dev_build(), std::env::var_os(VAR)));
 }
@@ -95,14 +88,13 @@ impl Trace {
         let _ = sink.jobs.send(Job::Line(task, line));
     }
 
-    /// "hand" or "planner" says that the task is over.
+    /// `who`: "hand" or "planner".
     pub fn said(&self, who: &'static str) {
         if let Some(sink) = &self.0 {
             *sink.said.lock().unwrap_or_else(|e| e.into_inner()) = who;
         }
     }
 
-    /// The task ends as `outcome`; `user`: by the user.
     pub fn end(&self, task: u64, outcome: &str, user: bool) {
         let Some(sink) = &self.0 else {
             return;
@@ -119,7 +111,7 @@ impl Trace {
         );
     }
 
-    /// Returns when all lines so far are written.
+    /// Blocks until all lines so far are written.
     pub fn flush(&self) {
         let (done, wait) = channel();
         if let Some(sink) = &self.0 {

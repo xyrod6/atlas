@@ -1,6 +1,5 @@
-//! Characters that nobody sees, or that only change how the text around them is shown. In a question they could hide a
-//! part of what the person decides about, so they are written as their code. The list is shared with the window
-//! (`hidden_chars.json`).
+//! Invisible and text-reordering characters could hide part of what a person is asked to decide, so they are written
+//! as their code. `hidden_chars.json` is shared with the window.
 
 use std::fmt::Write as _;
 use std::sync::OnceLock;
@@ -14,7 +13,7 @@ struct List {
     ranges: Vec<(String, String)>,
 }
 
-/// First and last character of each range, in order.
+/// (first, last) of each range, in order.
 fn ranges() -> &'static [(u32, u32)] {
     static RANGES: OnceLock<Vec<(u32, u32)>> = OnceLock::new();
     RANGES.get_or_init(|| {
@@ -27,11 +26,10 @@ fn ranges() -> &'static [(u32, u32)] {
 
 pub(super) fn is_hidden(c: char) -> bool {
     let c = c as u32;
-    // The first one of the list: most text is below it.
+    // 0xad is the first of the list: most text is below it.
     c >= 0xad && ranges().iter().any(|(a, b)| (*a..=*b).contains(&c))
 }
 
-/// Writes the code of `c` to `out`, in lower case: `\u200b`, and `\u{e0041}` where it has more than four digits.
 pub(super) fn write_code(out: &mut String, c: char) {
     let code = c as u32;
     let _ = if code > 0xffff {

@@ -1,6 +1,5 @@
 //! The whole listener with a made-up microphone, and the real models on speech that the
 //! voices of macOS speak into a file when the test runs (`say`). Nothing here opens a microphone or makes a sound.
-//! Where a voice is missing, what needs it is skipped and says so.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -20,7 +19,6 @@ pub fn model_dir() -> PathBuf {
         .into()
 }
 
-/// The voices of this Mac, one in each line, its name first.
 static VOICES: LazyLock<String> = LazyLock::new(|| {
     let listed = Command::new("/usr/bin/say").args(["-v", "?"]).output();
     listed.map_or(String::new(), |l| {
@@ -28,7 +26,6 @@ static VOICES: LazyLock<String> = LazyLock::new(|| {
     })
 });
 
-/// `text`, spoken by `voice` into a file that is gone afterwards. `None` where that voice is missing.
 fn say(voice: &str, text: &str) -> Option<Vec<f32>> {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     // Asked for a voice it does not have, `say` takes another one and reports success.
@@ -60,7 +57,6 @@ fn say(voice: &str, text: &str) -> Option<Vec<f32>> {
 }
 
 fn samples_of(bytes: &[u8]) -> Vec<f32> {
-    // 16-bit samples in the chunk called "data".
     let mut at = 12;
     loop {
         let size = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize;
@@ -84,7 +80,6 @@ fn in_a_room(sound: &[f32], at: usize, count: usize) -> Vec<f32> {
     both.take(count).collect()
 }
 
-/// Plays `sound` once, at the pace of a real device, and then silence for as long as it is open.
 struct MadeUp {
     sound: Vec<f32>,
     opened: Sender<Instant>,
@@ -192,7 +187,6 @@ fn pretend(sound: Vec<f32>, level: Option<LevelSink>) -> Run {
 
 const LONG_ENOUGH: Duration = Duration::from_secs(20);
 
-/// The events up to the next end of an utterance.
 fn utterance(run: &Run) -> Vec<(Instant, Event)> {
     let mut all = Vec::new();
     loop {
@@ -285,7 +279,6 @@ fn an_incomplete_model_is_refused_before_the_library_sees_it() {
     );
 }
 
-/// Where the speech is in `sound`, window by window.
 fn speech(detector: &mut Silero, sound: &[f32]) -> Vec<bool> {
     sound
         .chunks_exact(WINDOW)
@@ -322,7 +315,6 @@ fn the_detector_finds_speech() {
     );
     assert!((to - 4..to + 8).contains(&last), "{last}, loud to {to}");
 
-    // A word that begins with the first sample is noticed just as well.
     detector.reset();
     let count = speech(&mut detector, &one_word)
         .iter()
@@ -422,8 +414,6 @@ fn ms(from: Instant, to: Instant) -> i64 {
     }
 }
 
-/// Holds the key while each request is spoken and lets it go at its end, at the pace of a real voice, and prints how long
-/// everything took.
 #[test]
 #[ignore = "needs the speech model: ATLAS_SPEECH_MODEL names its folder"]
 fn held_requests_are_understood() {
@@ -472,14 +462,12 @@ fn held_requests_are_understood() {
             ms(up, at),
         );
         assert_eq!(plain(text), words);
-        // Whatever was committed stands in the text.
         if let Some((_, committed, _)) = partials.last() {
             assert!(words.starts_with(&plain(committed)), "{committed}");
         }
     }
 }
 
-/// Listens on its own to three requests with quiet between them, one of which holds a pause of nearly a second.
 #[test]
 #[ignore = "needs the speech model: ATLAS_SPEECH_MODEL names its folder"]
 fn listening_understands_one_request_after_the_other() {
@@ -510,7 +498,6 @@ fn listening_understands_one_request_after_the_other() {
     }
 }
 
-/// How long one look takes, by the length of the clip.
 #[test]
 #[ignore = "needs the speech model: ATLAS_SPEECH_MODEL names its folder"]
 fn how_long_a_look_takes() {
@@ -541,7 +528,6 @@ fn how_long_a_look_takes() {
     }
 }
 
-/// Words of `right` that are missing, too many or others in `heard`.
 fn mistakes(right: &str, heard: &str) -> usize {
     let heard: Vec<&str> = heard.split(' ').collect();
     let mut row: Vec<usize> = (0..=heard.len()).collect();
@@ -625,8 +611,6 @@ fn final_of(events: &[Event]) -> Option<(&str, Option<u32>)> {
     })
 }
 
-/// Somebody who speaks for three minutes, with pauses and without any: what every look costs, and whether the words are
-/// right.
 #[test]
 #[ignore = "needs the speech model: ATLAS_SPEECH_MODEL names its folder"]
 fn three_minutes_stay_cheap_and_right() {
@@ -704,7 +688,6 @@ fn short_requests_lose_nothing_on_the_way() {
             };
             let loud = |s: &f32| s.abs() > 0.01;
             let (from, to) = (said.iter().position(loud), said.iter().rposition(loud));
-            // The key goes down a quarter of a second before the first word and up with the end of the last.
             let mut sound = vec![0.0; SAMPLE_RATE / 4];
             sound.extend(&said[from.unwrap()..to.unwrap()]);
             let whole = in_a_room(&sound, 0, sound.len() + SAMPLE_RATE * 150 / 1_000);

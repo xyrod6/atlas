@@ -203,7 +203,9 @@ with `"early_open": false`.
 A step that waits for something (when, after, until, at a time) is always the planner's: the small model only finds
 controls, it does not watch or wait.
 
-`when @N <= 5 within 60: click @M` lets Atlas wait by itself: it reads that one control many times a second and does the steps the moment the condition holds, through the same gate as every step. Stop, your hands on the Mac, a locked screen and the end of the task clear it.
+`when @N <= 5 within 60: click @M` lets Atlas wait by itself: it reads that one control many times a second and does the steps the moment the condition holds, through the same gate as every step. Stop, your hands on the Mac, a locked screen and the end of the task clear it. The first trigger that comes ends the others; `when each …` stays and acts every time until its time is over.
+
+Developers can name a folder with a model of their own in `atlas-settings.json` (`small_model_folder`). It runs in the same sandbox, and nothing about it is checked.
 
 ## 5. The gate
 

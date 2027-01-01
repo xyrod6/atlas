@@ -1,15 +1,6 @@
-//! The only way to ask Atlas for something: the microphone, opened by the user's own shortcut or, if they chose that,
-//! open all the time.
-//!
-//! - `hold` (the default): open while the shortcut is held. `toggle`: one press opens it, the next closes it. `off`:
-//!   the shortcut does nothing. `always`: no key at all; `keep_listening` opens it whenever it can be open, and not
-//!   while the Mac sleeps, is locked or belongs to another user (`Away`).
-//! - While the screen is locked it is closed in every mode, and nothing opens it (`locked_by`).
-//! - It closes when Atlas is switched off, when the Mac goes to sleep and when Atlas quits (`close`, `stop`).
-//! - It is never open otherwise, except for a test in the settings (`test`), whose words go to that window and are no
-//!   request. Every opening and closing is told at once (`Told::Status`), so the windows can show it.
-//! - The sound becomes text on this Mac (`Ear`) and is then gone: it is never written down and never sent.
-//! - What is heard goes to the engine as `SpeechEvent`s, while one is connected (`connect`).
+//! The only way to ask Atlas for something: the microphone. It is closed in every mode while the screen is locked.
+//! The sound becomes text on this Mac and is then gone: it is never written down and never sent. The log says when and
+//! why it opens, closes or stays closed, never what was said.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,8 +12,9 @@ use atlas_install::{Installer, Status as ModelStatus};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::atlas::logfile;
 use crate::atlas::runtime::VoiceState;
-use crate::atlas::speech::{SpeechEvent, TOO_LONG};
+use crate::atlas::speech::{EndReason, SpeechEvent, TOO_LONG};
 use crate::atlas::usage::SETTINGS_FILE;
 use crate::shortcut::Shortcut;
 use crate::support::{read_object, write_object};
@@ -58,6 +50,19 @@ pub enum Away {
     Quitting = 32,
 }
 
+impl Away {
+    fn word(self) -> &'static str {
+        match self {
+            Away::Asleep => "asleep",
+            Away::ScreenOff => "screen off",
+            Away::OtherUser => "other user",
+            Away::Locked => "locked",
+            Away::NoModel => "no model",
+            Away::Quitting => "quitting",
+        }
+    }
+}
+
 impl Mode {
     fn parse(s: &str) -> Option<Mode> {
         Some(match s {
@@ -83,7 +88,6 @@ impl Mode {
     }
 }
 
-/// What an open microphone gives.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Heard {
     /// How loud it is, 0 to 1.
@@ -103,11 +107,9 @@ pub trait Ear: Send + Sync {
     fn open(&self, model: &Path, hold: bool, hear: Hear) -> Result<Box<dyn Open>, String>;
     /// Gets ready ahead of need: the first request should not wait for the model.
     fn warm(&self, _model: &Path) {}
-    /// Lets go of the model and its files.
     fn forget(&self) {}
 }
 
-/// The speech model on the disk.
 pub trait SpeechModel: Send + Sync {
     fn status(&self) -> ModelStatus;
     fn is_ready(&self) -> bool;
@@ -148,7 +150,6 @@ pub trait Open: Send {
     fn finish(self: Box<Self>);
 }
 
-/// What the windows hear about.
 #[derive(Clone, Debug)]
 pub enum Told {
     Status(Status),
@@ -186,10 +187,24 @@ struct Now {
     mode: Mode,
     shortcut: Shortcut,
     open: Option<(For, Box<dyn Open>)>,
-    /// To the engine, while there is one.
     line: Option<Line>,
     /// The bits of `Away`.
     away: u8,
+    /// Why it stays closed in `always`, as the log was last told.
+    stays_closed: &'static str,
+}
+
+/// A sentence for the user, and the word for the log.
+type Cannot = (&'static str, String);
+
+fn log_closed(why: &str) {
+    logfile::line(&format!("[atlas-voice] microphone closed why={why}"));
+}
+
+/// `words`, where they are known: how many.
+pub fn log_dropped(why: &str, words: Option<usize>) {
+    let words = words.map_or(String::new(), |n| format!(" words={n}"));
+    logfile::line(&format!("[atlas-voice] utterance dropped why={why}{words}"));
 }
 
 /// In `always` nobody presses a key after the microphone has failed, so it is tried again: after 2 seconds, then 4, up
@@ -260,7 +275,6 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// `ev` with the number `base` added to its own.
 fn from(ev: SpeechEvent, base: u64) -> SpeechEvent {
     use SpeechEvent::*;
     let mut ev = ev;
@@ -317,6 +331,7 @@ impl Voice {
                 open: None,
                 line: None,
                 away: 0,
+                stays_closed: "",
             }),
             tell: Arc::new(Mutex::new(Arc::new(|_| {}))),
             next: Arc::new(AtomicU64::new(1)),
@@ -383,14 +398,12 @@ impl Voice {
         now.mode.has_key().then(|| now.shortcut.clone())
     }
 
-    /// Loads the speech model into memory when everything else is there.
     pub fn warm(&self) {
         if self.model.is_ready() && lock(&self.now).mode != Mode::Off {
             self.ear.warm(self.model.dir());
         }
     }
 
-    /// Deletes the speech model.
     pub fn remove_model(&self) -> Result<(), String> {
         self.away(Away::NoModel, true);
         self.ear.forget();
@@ -399,7 +412,6 @@ impl Voice {
         removed
     }
 
-    /// For the engine's status: can the user be heard, after the shortcut if there is one?
     pub fn state(&self) -> VoiceState {
         if lock(&self.now).mode == Mode::Off {
             return VoiceState::Absent;
@@ -420,7 +432,7 @@ impl Voice {
         }
     }
 
-    /// Saves and takes the new settings. `register` gives the shortcut to macOS; when it refuses, all stays as it was.
+    /// `register` gives the shortcut to macOS; when it refuses, all stays as it was.
     pub fn set(
         &self,
         mode: &str,
@@ -440,6 +452,9 @@ impl Voice {
             (now.mode, now.shortcut) = (mode, shortcut);
             now.open.take()
         };
+        if was.is_some() {
+            log_closed("settings");
+        }
         drop(was);
         *lock(&self.failures) = Failures::default();
         if !self.listen() {
@@ -461,15 +476,14 @@ impl Voice {
             now.away != before
         };
         if on {
-            self.close();
+            self.close(why.word());
         } else if was {
             *lock(&self.failures) = Failures::default();
         }
     }
 
-    /// To be called about every second. A microphone that is open closes when the screen gets locked. In `always` it
-    /// opens as soon as it can be open, so it does not matter what was missing: the engine, the model, the permission,
-    /// or somebody at this Mac. Whether the screen is locked.
+    /// To be called about every second. A microphone that is open closes when the screen gets locked.
+    /// Returns whether the screen is locked.
     pub fn keep_listening(&self) -> bool {
         let locked = self.is_locked();
         self.away(Away::Locked, locked);
@@ -479,18 +493,31 @@ impl Voice {
         locked
     }
 
-    /// Opens the microphone in `always`, if nothing stands in the way. Whether it did.
     fn listen(&self) -> bool {
         let opened = {
             let mut now = lock(&self.now);
-            let can = now.mode == Mode::Always
-                && now.away == 0
-                && now.open.is_none()
-                && now.line.is_some()
-                && !lock(&self.failures).wait()
-                && self.microphone() == Microphone::Granted
-                && self.model.is_ready();
-            if !can {
+            if now.mode != Mode::Always || now.open.is_some() {
+                now.stays_closed = "";
+                return false;
+            }
+            let why = if now.away != 0 {
+                "nobody is here"
+            } else if now.line.is_none() {
+                "atlas off"
+            } else if lock(&self.failures).wait() {
+                "it failed a moment ago"
+            } else if self.microphone() != Microphone::Granted {
+                "no permission"
+            } else if !self.model.is_ready() {
+                "no model"
+            } else {
+                ""
+            };
+            if !why.is_empty() {
+                if why != now.stays_closed {
+                    logfile::line(&format!("[atlas-voice] microphone stays closed why={why}"));
+                }
+                now.stays_closed = why;
                 return false;
             }
             self.open(&mut now, For::Requests, false)
@@ -517,30 +544,28 @@ impl Voice {
         rx
     }
 
-    /// The engine is gone: the microphone closes, whatever it was open for.
     pub fn disconnect(&self) {
         if let Some(line) = lock(&self.now).line.take() {
             *lock(&line) = None;
         }
-        self.close();
+        self.close("atlas off");
     }
 
-    /// The app ends: the microphone closes, and the listener with the model in memory goes.
     pub fn stop(&self) {
         self.away(Away::Quitting, true);
         self.ear.forget();
     }
 
-    /// The microphone closes at once, and what was being said is thrown away.
-    pub fn close(&self) {
+    /// The microphone closes at once, and what was being said is thrown away. `why` is for the log.
+    pub fn close(&self, why: &str) {
         let was = lock(&self.now).open.take();
         if was.is_some() {
+            log_closed(why);
             drop(was);
             self.tell_status();
         }
     }
 
-    /// The shortcut went down or came up.
     pub fn shortcut_pressed(&self, down: bool) {
         let mut now = lock(&self.now);
         let (mode, why) = (now.mode, now.open.as_ref().map(|o| o.0));
@@ -558,6 +583,7 @@ impl Voice {
             (Mode::Hold, false, Some(_)) | (Mode::Toggle, true, Some(_)) => {
                 let was = now.open.take();
                 drop(now);
+                log_closed(if down { "pressed again" } else { "released" });
                 if let Some((_, open)) = was {
                     open.finish();
                 }
@@ -568,18 +594,23 @@ impl Voice {
         }
     }
 
-    /// Opens the microphone for a look at its level and at what is understood, or closes it again.
     pub fn test(self: &Arc<Self>, on: bool) -> Result<(), String> {
         let test = self.tests.fetch_add(1, Ordering::SeqCst) + 1;
         let was = {
             let mut now = lock(&self.now);
             let was = now.open.take_if(|(why, _)| on || *why == For::Test);
             if on {
+                if was.is_some() {
+                    log_closed("test");
+                }
                 // The one before it closes first.
                 drop(was);
                 self.open(&mut now, For::Test, false)?;
                 None
             } else {
+                if was.is_some() {
+                    log_closed("test over");
+                }
                 was
             }
         };
@@ -600,36 +631,60 @@ impl Voice {
     }
 
     fn open(&self, now: &mut Now, why: For, hold: bool) -> Result<(), String> {
+        let word = match why {
+            For::Test => "test",
+            For::Requests => now.mode.word(),
+        };
+        match self.try_open(now, why, hold) {
+            Ok(()) => {
+                logfile::line(&format!("[atlas-voice] microphone open why={word}"));
+                Ok(())
+            }
+            Err((code, sentence)) => {
+                logfile::line(&format!(
+                    "[atlas-voice] microphone not opened for={word} why={code}"
+                ));
+                Err(sentence)
+            }
+        }
+    }
+
+    fn try_open(&self, now: &mut Now, why: For, hold: bool) -> Result<(), Cannot> {
         if self.is_locked() {
-            return Err("Atlas does not listen while the screen is locked.".into());
+            let locked = "Atlas does not listen while the screen is locked.";
+            return Err(("locked", locked.into()));
         }
         match self.microphone() {
             Microphone::Granted => {}
             Microphone::Undetermined => {
                 self.ear.request_microphone();
-                return Err("Atlas needs the microphone to hear you.".into());
+                return Err((
+                    "not asked yet",
+                    "Atlas needs the microphone to hear you.".into(),
+                ));
             }
             Microphone::Denied => {
-                return Err(
+                return Err((
+                    "no permission",
                     "Atlas may not use the microphone. Allow it in System Settings.".into(),
-                );
+                ));
             }
         }
         if !self.model.is_ready() {
-            return Err("The speech model is not installed yet.".into());
+            return Err(("no model", "The speech model is not installed yet.".into()));
         }
         let opening = self.openings.fetch_add(1, Ordering::SeqCst) + 1;
         let me = self.me.clone();
         let ended = move || {
             if let Some(me) = me.upgrade() {
                 if me.openings.load(Ordering::SeqCst) == opening {
-                    me.close();
+                    me.close("it failed");
                 }
             }
         };
         let hear: Hear = match why {
             For::Requests => {
-                let line = now.line.clone().ok_or(NOT_RUNNING)?;
+                let line = (now.line.clone()).ok_or(("atlas off", NOT_RUNNING.to_string()))?;
                 let (base, next) = (self.next.load(Ordering::SeqCst), self.next.clone());
                 let failures = (now.mode == Mode::Always).then(|| self.failures.clone());
                 let locked = lock(&self.locked).clone();
@@ -645,6 +700,21 @@ impl Voice {
                         } else if matches!(ev, SpeechEvent::SpeechStart { .. }) {
                             *lock(failures) = Failures::default();
                         }
+                    }
+                    match &ev {
+                        SpeechEvent::Final { .. } if ev.too_long() => {
+                            log_dropped("too long", None);
+                        }
+                        SpeechEvent::Final { text, .. } if locked() => {
+                            log_dropped("locked", Some(text.split_whitespace().count()));
+                        }
+                        SpeechEvent::End { reason, .. } => match reason {
+                            EndReason::Final => {}
+                            EndReason::Empty => log_dropped("no words in it", None),
+                            EndReason::Cancel => log_dropped("the microphone closed", None),
+                            EndReason::Error => log_dropped("not understood", None),
+                        },
+                        _ => {}
                     }
                     let ev = match ev {
                         // Dropped, but not without a word.
@@ -675,8 +745,10 @@ impl Voice {
                     if let Some(s) = session_of(&ev) {
                         next.fetch_max(s + 1, Ordering::SeqCst);
                     }
-                    if let Some(line) = lock(&line).as_ref() {
-                        let _ = line.send(ev);
+                    let is_final = matches!(ev, SpeechEvent::Final { .. });
+                    let sent = (lock(&line).as_ref()).is_some_and(|line| line.send(ev).is_ok());
+                    if is_final && !sent {
+                        log_dropped("atlas off", None);
                     }
                     if over {
                         ended();
@@ -710,8 +782,9 @@ impl Voice {
                 })
             }
         };
-        let open = self.ear.open(self.model.dir(), hold, hear)?;
+        let open = (self.ear.open(self.model.dir(), hold, hear)).map_err(|e| ("the ear", e))?;
         now.open = Some((why, open));
+        now.stays_closed = "";
         Ok(())
     }
 }

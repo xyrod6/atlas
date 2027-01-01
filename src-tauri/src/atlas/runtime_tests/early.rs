@@ -78,7 +78,6 @@ fn probe() -> EarlyAppProbe {
     Box::new(move |n, article| early_app(n, article, &installed).map(str::to_string))
 }
 
-/// Mail in front, early opens on, the user speaking in session 1 with its first screen read.
 fn speaking() -> Sim {
     let mut s = Sim::new();
     s.rt.set_early_open_probe(probe());
@@ -86,7 +85,6 @@ fn speaking() -> Sim {
     s
 }
 
-/// The words so far, then ticks until they have stood long enough.
 fn hear(s: &mut Sim, session: u64, words: &str) -> Vec<Effect> {
     let mut fx = s.step(partial(session, 1, "", words));
     for _ in 0..5 {
@@ -96,7 +94,6 @@ fn hear(s: &mut Sim, session: u64, words: &str) -> Vec<Effect> {
     fx
 }
 
-/// The one open in `fx`: its id, after checking that it is a launch by name and nothing else.
 fn opened(fx: &[Effect], app: &str) -> u64 {
     let p = performs(fx);
     assert_eq!(p.len(), 1, "{fx:?}");
@@ -105,13 +102,11 @@ fn opened(fx: &[Effect], app: &str) -> u64 {
     p[0].id
 }
 
-/// The Mac has Notes in front now.
 fn notes_in_front(s: &mut Sim) {
     s.desk.app = notes_app();
     s.step(Input::Frontmost(notes_app()));
 }
 
-/// Notes was opened early and came to the front.
 fn notes_opened() -> Sim {
     let mut s = speaking();
     let mut fx = hear(&mut s, 1, HEARD);
@@ -136,7 +131,6 @@ fn done_note() -> String {
     format!("{OPENED_EARLY} Open Notes -> delivered_verified. Do not do it again; do only the rest of the request")
 }
 
-/// The planner has the user's own words, one note, and a screen of Notes read after the open.
 fn assert_told(s: &Sim, fx: &[Effect], msg: &str, note: &str) {
     assert!(performs(fx).is_empty(), "opened once: {fx:?}");
     let starts = planner_starts(fx);
@@ -146,8 +140,6 @@ fn assert_told(s: &Sim, fx: &[Effect], msg: &str, note: &str) {
     assert_eq!(starts[0].epoch, s.epoch.current());
     assert_eq!(Some(&starts[0].snapshot), s.last_snapshot.as_ref());
 }
-
-// ---- the sentences ------------------------------------------------------------------------------------
 
 #[derive(serde::Deserialize)]
 struct Said {
@@ -169,7 +161,6 @@ const SILENCE_MS: u64 = 800;
 /// Every app that was opened before the final, with the words heard by then: one word every `pace` ms.
 fn spoken_word_by_word(said: &str, pace: u64) -> Vec<(String, String)> {
     let mut s = speaking();
-    // In front of nobody's sentence.
     s.desk.app = other_app();
     s.step(Input::Frontmost(other_app()));
     let mut out = Vec::new();
@@ -228,8 +219,6 @@ fn no_sentence_of_the_set_opens_an_app_it_should_not() {
     }
 }
 
-// ---- when -----------------------------------------------------------------------------------------------
-
 #[test]
 fn it_opens_at_the_first_whole_word_after_the_join() {
     let mut s = speaking();
@@ -244,14 +233,12 @@ fn it_opens_at_the_first_whole_word_after_the_join() {
         s.advance(5_000);
         assert!(!has_perform(&s.step(Input::Tick)), "a pause: {words}");
     }
-    // Whole when it has stood, counted from the first tick after it...
     s.step(partial(1, 5, "", "open my notes and make"));
     assert!(!has_perform(&s.step(Input::Tick)), "the same pass");
     for (ms, opens) in [(100, false), (219, false), (1, true)] {
         s.advance(ms);
         assert_eq!(has_perform(&s.step(Input::Tick)), opens, "{ms}");
     }
-    // ... or when another one follows.
     let mut s = speaking();
     hear(&mut s, 1, "open my notes and");
     s.step(partial(1, 5, "", HEARD));
@@ -304,7 +291,6 @@ fn an_app_is_known_without_its_makers_name() {
             None => assert!(!has_perform(&fx), "{words}"),
         }
     }
-    // The final names it the same way.
     let mut s = speaking();
     let id = opened(&hear(&mut s, 1, "open word and write a"), "Microsoft Word");
     s.desk.app = AppRef {
@@ -412,14 +398,12 @@ fn a_control_of_that_name_on_the_screen_waits_for_the_final() {
             "{verb}: unread"
         );
         if !opens {
-            // It comes while they speak.
             s.snap();
             assert!(has_perform(&hear(&mut s, 1, &words)), "{verb}: read now");
         }
     }
 }
 
-/// While "go to X" waits for a screen, and with the setting off, nobody is asked anything on every tick.
 #[test]
 fn a_wait_for_the_screen_asks_nobody() {
     let count = |n: &Arc<AtomicUsize>| n.load(Ordering::SeqCst);
@@ -512,8 +496,6 @@ fn an_utterance_whose_end_never_came_is_over_with_the_next_one() {
     assert!(!has_perform(&hear(&mut s, 3, HEARD)));
 }
 
-// ---- the final ------------------------------------------------------------------------------------------
-
 #[test]
 fn the_final_does_the_rest_on_a_new_screen_and_the_planner_knows_what_is_done() {
     let mut s = notes_opened();
@@ -541,7 +523,6 @@ fn the_opened_app_is_read_at_the_final_and_not_before() {
     assert!(snapshot_requests(&fx).is_empty(), "{fx:?}");
     let fx = finish(&mut s, PLAN);
     assert_eq!(snapshot_requests(&fx), vec![&notes_app()], "{fx:?}");
-    // The rest comes as an utterance of its own, whose beginning has the screen read.
     let mut s = notes_opened();
     finish(&mut s, "Open my notes.");
     s.advance(500);
@@ -572,7 +553,6 @@ fn a_screen_that_cannot_be_read_at_the_final_is_remembered_as_ever() {
     }
 }
 
-/// The bubble says how it went from these: the state, the receipt, the end.
 #[test]
 fn a_sentence_that_only_opened_an_app_ends_in_the_words_of_today() {
     let ends = |fx: &[Effect]| {
@@ -652,7 +632,6 @@ fn a_sentence_that_only_opened_an_app_is_over_and_can_go_on() {
         assert_no_actions(&fx);
         assert_eq!(last_state(&fx), Some(UiState::Idle), "{text}");
         assert_eq!(transcripts(&fx).len(), 1, "{text}");
-        // The rest of it after a pause.
         s.advance(500);
         s.step(speech_start(2));
         s.epoch.bump();
@@ -660,7 +639,6 @@ fn a_sentence_that_only_opened_an_app_is_over_and_can_go_on() {
         let fx = s.snap();
         let msg = format!("{text} and make a new one");
         assert_told(&s, &fx, &msg, &done_note());
-        // The next task remembers it.
         s.planner_done();
         s.text("write a mail to Anna about the meeting");
         let fx = s.snap();
@@ -669,7 +647,6 @@ fn a_sentence_that_only_opened_an_app_is_over_and_can_go_on() {
     }
 }
 
-/// The same words with nothing opened before: Mail is still in front.
 fn without_early_open(text: &str) -> Vec<Effect> {
     let mut s = Sim::new();
     heard(&mut s, 1);
@@ -752,7 +729,6 @@ fn stop_cancel_and_an_empty_final_end_it_and_start_nothing() {
             fx.extend(s.step(Input::Tick));
             assert_no_actions(&fx);
             assert_eq!(last_state(&fx), Some(UiState::Idle), "{how} {in_flight}");
-            // The next sentence is as good as any.
             s.advance(3_000);
             heard(&mut s, 2);
             opened(&hear(&mut s, 2, "open calendar and add a"), "Calendar");
@@ -848,8 +824,6 @@ fn one_line_says_how_much_sooner_and_none_of_the_words() {
     );
 }
 
-// ---- whatever is said -----------------------------------------------------------------------------------
-
 /// Written here on their own: the words that must hold an early open back.
 const HELD_BACK: [&str; 19] = [
     "delete", "remove", "erase", "send", "pay", "buy", "quit", "close", "don't", "not", "never",
@@ -872,14 +846,11 @@ fn word() -> impl Strategy<Value = String> {
 enum Happens {
     /// So many of the last words are taken back, these are heard, and so many ticks go by.
     Words(usize, Vec<String>, u64),
-    /// The next utterance begins; this one's final is still to come.
     NextBegins,
     /// The oldest utterance that is not over ends.
     Final,
     Cancel,
-    /// The stop button.
     Stop,
-    /// The user takes the mouse or the keyboard.
     Takeover,
     /// The oldest perform's result comes only now.
     Result,
@@ -900,7 +871,6 @@ fn happens() -> impl Strategy<Value = Happens> {
     ]
 }
 
-/// One utterance of the property below.
 struct Heard {
     session: u64,
     words: Vec<String>,
@@ -909,8 +879,7 @@ struct Heard {
     stopped: bool,
 }
 
-/// Whatever is said and whatever happens: before a final the only action is one open of an installed app, by its
-/// name, in an utterance that nothing speaks against.
+/// Before a final the only action is one open of an installed app, by its name.
 fn only_one_open_each(first: Vec<String>, all: Vec<Happens>) -> Result<usize, TestCaseError> {
     let mut s = Sim::new();
     s.rt.set_early_open_probe(probe());

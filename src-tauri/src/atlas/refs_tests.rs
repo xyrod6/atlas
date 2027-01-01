@@ -1,5 +1,3 @@
-// Refs. API: see the contract at the top of `refs.rs`.
-
 use std::collections::BTreeMap;
 
 use crate::atlas::model::*;
@@ -122,7 +120,6 @@ fn a_ref_from_an_older_snapshot_is_stale() {
         "a snapshot the table never saw"
     );
 
-    // A newer render replaces the table: the old id is stale even though the number still exists.
     let mut t = t;
     t.record(&snap(42), &refs());
     assert_eq!(t.check(SnapshotId(41), 1, &live), Err(RefError::StaleRef));
@@ -183,8 +180,6 @@ fn any_identity_field_mismatch_is_stale() {
 fn an_unlabeled_node_that_moved_to_another_parent_is_stale() {
     let s = snap(41);
     let t = table(&s);
-    // ref 2 is the unlabeled button under Toolbar; the live element now answers with the
-    // identity of the unlabeled button under Sidebar.
     let moved = identity_of(&s, NodeId(5));
     assert_eq!(t.check(SnapshotId(41), 2, &moved), Err(RefError::StaleRef));
     assert_eq!(
@@ -198,7 +193,7 @@ fn a_labeled_node_survives_a_reparent() {
     let s = snap(41);
     let t = table(&s);
     let mut moved = snap(41);
-    moved.nodes[3].parent = Some(NodeId(2)); // Save now lives under Sidebar
+    moved.nodes[3].parent = Some(NodeId(2));
     let live = identity_of(&moved, NodeId(3));
     assert_eq!(t.check(SnapshotId(41), 1, &live), Ok(NodeId(3)));
 }

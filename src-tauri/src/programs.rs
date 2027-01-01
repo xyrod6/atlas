@@ -1,8 +1,6 @@
 //! Programs that the user installed and signed in to themselves: `claude` and `codex`. Atlas runs them as they are. It
 //! never offers a login, never reads, keeps or passes on their sign-in, and never learns whose account it is.
-//!
-//! A program counts only when nobody else could have put or changed it there: the file and its folder belong to the user
-//! or to the system, and nobody else may write to them but an administrator of this Mac. It is always started by its full path.
+//! A program counts only when nobody else could have put or changed it there, and is always started by its full path.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -13,8 +11,8 @@ use serde::Serialize;
 
 use crate::atlas::plan::codex;
 
-/// Where installers put them, below the home folder and elsewhere. An app that is started from the Finder has no `PATH`
-/// of a terminal, and running the user's shell to ask for it would run everything in its start files.
+/// An app that is started from the Finder has no `PATH` of a terminal, and running the user's shell to ask for it would
+/// run everything in its start files.
 const HOME_DIRS: [&str; 9] = [
     ".local/bin",
     ".claude/local",
@@ -27,7 +25,6 @@ const HOME_DIRS: [&str; 9] = [
     "Library/pnpm",
 ];
 const DIRS: [&str; 3] = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
-/// Node versions, each with a `bin` of its own.
 const NODE_DIRS: [&str; 2] = [".nvm/versions/node", ".local/share/fnm/node-versions"];
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -87,7 +84,6 @@ fn find_in(name: &str, folders: &[PathBuf]) -> Option<PathBuf> {
     folders.iter().map(|d| d.join(name)).find(|p| is_program(p))
 }
 
-/// The full path of `name`, when the user has it.
 pub fn find(name: &str) -> Option<PathBuf> {
     find_in(name, &folders())
 }

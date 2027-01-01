@@ -1,11 +1,9 @@
-//! What Atlas hears: the events of the listener, one utterance (`session`) after the other. The listener is a part of
-//! Atlas (`crate::voice`); nothing outside this process can speak for the user.
+//! The listener's events. The listener is part of Atlas: nothing outside this process can speak for the user.
 
 /// A partial counts as stable after this long without change.
 pub const PARTIAL_STABLE_MS: u64 = 220;
-/// The longest request that is taken, spoken or typed.
 pub const MAX_TEXT_BYTES: usize = 16 * 1024;
-/// What the person hears about a request that does not fit: Atlas never works on a part of one.
+/// Atlas never works on a part of a request.
 pub const TOO_LONG: &str =
     "That was too much for me to take in at once. Please say it in two parts.";
 
@@ -53,8 +51,7 @@ pub enum SpeechEvent {
         code: String,
         message: String,
     },
-    /// The text that the `Final` will probably have, sent just before it. Only a hint to warm a planner; the `Final`
-    /// stays the command.
+    /// Only a hint to warm a planner; the `Final` stays the command.
     Speculative {
         session: u64,
         seq: u32,
@@ -64,7 +61,6 @@ pub enum SpeechEvent {
 }
 
 impl SpeechEvent {
-    /// Longer than anybody speaks.
     pub fn too_long(&self) -> bool {
         let long = |s: &String| s.len() > MAX_TEXT_BYTES;
         match self {

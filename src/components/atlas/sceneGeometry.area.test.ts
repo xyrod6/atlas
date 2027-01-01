@@ -1,5 +1,3 @@
-// The overlay windows cover a whole display, but the menu bar, the notch and the Dock cover a part of it: bubbles and
-// cards belong in the usable area. They also keep clear of each other. Everything here is in one window's points.
 import { describe, it, expect } from "vitest";
 import * as fc from "fast-check";
 import { estimateBubbleSize, layoutCards, placeBubble } from "./sceneGeometry";

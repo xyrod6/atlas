@@ -1,4 +1,3 @@
-// Entry of the main window: the setup on the first start, afterwards Home and the settings.
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./app/App";

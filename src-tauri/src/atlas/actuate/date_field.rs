@@ -1,13 +1,9 @@
-//! A date or a time written at once ("2027-03-15", "14:30") into a field that is made of parts: a browser shows
-//! `<input type="date">` as a small number field each for the month, the day and the year, in the order of the
-//! person's region. Each part gets the keyboard by itself, is typed like a person would and is read back, so the order
-//! only matters where a part says nothing about itself. At the end the whole field is read again, and what it shows is
-//! told (`ActOs::tell_shown`): a field that is not filled as asked is never passed over in silence.
+//! Writes a date or time into a field made of parts (a browser's `<input type="date">`), part by part in the
+//! person's region order. A field not filled as asked is reported through `ActOs::tell_shown`.
 
 use super::type_field::{type_by_key, typed, KEY_GAP_MS};
 use super::*;
 
-/// What a part of a date holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unit {
     Year,
@@ -46,22 +42,19 @@ impl Unit {
     }
 }
 
-/// One part of a field, as `ActOs::field_parts` read it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FieldPart {
-    /// Its title and description.
+    /// Title and description.
     pub label: String,
     pub min: Option<f64>,
     pub max: Option<f64>,
     pub frame: Option<Rect>,
 }
 
-/// How long a part may take to show what was typed into it.
 const SHOWS_WITHIN_MS: u64 = 300;
 const BACKSPACE: u16 = 51;
 
-/// A date, a month, a week, a time, or a date with a time, in the one form that means the same everywhere (ISO 8601).
-/// Biggest unit first. `None`: it is something else.
+/// Parses ISO 8601 (date, month, week, time, date with time), biggest unit first.
 pub fn date_of(text: &str) -> Option<Vec<(Unit, u32)>> {
     let text = text.trim();
     let (date, time) = match text.split_once(['T', ' ']) {
@@ -107,7 +100,7 @@ pub fn date_of(text: &str) -> Option<Vec<(Unit, u32)>> {
     Some(units)
 }
 
-/// The order of day, month and year in a date pattern of Unicode ("M/d/y", "y. MM. dd.").
+/// Day, month, year order of a Unicode date pattern ("M/d/y", "y. MM. dd.").
 pub fn order_of(pattern: &str) -> [Unit; 3] {
     let at = |c: &[char]| pattern.find(c).unwrap_or(usize::MAX);
     let mut order = [
@@ -120,7 +113,6 @@ pub fn order_of(pattern: &str) -> [Unit; 3] {
     order.map(|(_, unit)| unit)
 }
 
-/// Every unit in the order of the region. A week comes with its year as the month does.
 fn all_in_order(date: [Unit; 3]) -> impl Iterator<Item = Unit> {
     let month = date.into_iter().flat_map(|u| match u {
         Month => vec![Month, Week],
@@ -129,7 +121,6 @@ fn all_in_order(date: [Unit; 3]) -> impl Iterator<Item = Unit> {
     month.chain([Hour, Minute, Second])
 }
 
-/// The unit that the name of a part says, if it says just one.
 fn by_name(part: &FieldPart) -> Option<Unit> {
     let label = part.label.to_lowercase();
     let mut units: Vec<Unit> = label
@@ -155,7 +146,7 @@ fn by_name(part: &FieldPart) -> Option<Unit> {
     }
 }
 
-/// The unit that the numbers a part takes say. Two kinds of number look the same: of those the one that is `missing`.
+/// Where two units take the same number range, the `missing` one wins.
 fn by_range(part: &FieldPart, missing: impl Fn(Unit) -> bool) -> Option<Unit> {
     let first = |units: [Unit; 2]| units.into_iter().find(|u| missing(*u));
     let from = part.min.unwrap_or(0.0);
@@ -171,9 +162,8 @@ fn by_range(part: &FieldPart, missing: impl Fn(Unit) -> bool) -> Option<Unit> {
     }
 }
 
-/// Which part holds what. By their names, then by the numbers they take; those that say nothing are taken in the order
-/// of the region, and only when they are as many as what is still missing. With it: only the region tells the day from
-/// the month. `None`: this is not the field for it.
+/// Which part holds what: by name, then by number range, then by region order, and that only when the silent parts
+/// are as many as the missing units. The flag: only the region tells day from month.
 fn assign(
     parts: &[FieldPart],
     wanted: &[(Unit, u32)],
@@ -205,7 +195,6 @@ fn assign(
     Some((known, guessed))
 }
 
-/// The number that `text` shows, if it shows one.
 fn number_in(text: &str) -> Option<u32> {
     let text = text.trim();
     if let Ok(n) = text.parse::<f64>() {
@@ -223,7 +212,6 @@ fn numbers_in(text: &str) -> Vec<u32> {
         .collect()
 }
 
-/// A part that is to be filled.
 struct Fill {
     part: usize,
     unit: Unit,
@@ -231,7 +219,7 @@ struct Fill {
 }
 
 impl Fill {
-    /// It shows a placeholder ("dd", "--", "blank"). A month can be a name, and the halves of a day are words.
+    /// Shows a placeholder ("dd", "--", "blank"). Months and day halves can be words.
     fn is_empty(&self, reads: &[String]) -> bool {
         reads.iter().any(|r| {
             let r = r.trim();
@@ -255,7 +243,7 @@ impl Fill {
         })
     }
 
-    /// For the planner: what it shows. An empty part can also read as nothing or as 0.
+    /// An empty part can also read as nothing or as 0.
     fn shows(&self, os: &dyn ActOs) -> String {
         let reads = os.part_reads(self.part);
         let now = match self.unit {
@@ -272,7 +260,6 @@ impl Fill {
     }
 }
 
-/// The field that is being filled.
 struct Field<'a> {
     os: &'a dyn ActOs,
     pid: i32,
@@ -304,8 +291,7 @@ impl Field<'_> {
         self.os.may_continue().map_err(Delivery::Refused)
     }
 
-    /// The part `i` has the keyboard: by accessibility, else by a click on its middle, which for a part of a date
-    /// only puts the cursor there.
+    /// Focus by accessibility, else by a click on the middle, which on a date part only places the cursor.
     fn take_keyboard(&mut self, i: usize) -> Result<bool, Delivery> {
         let os = self.os;
         if os.part_focused(i) {
@@ -354,7 +340,7 @@ impl Field<'_> {
         }
         for key in text.chars() {
             self.may_go_on()?;
-            // A part that is full hands the keyboard on: the rest would go into the next one.
+            // A full part hands the keyboard on: the rest would go into the next one.
             if !(self.os.part_focused(i) || self.os.field_focused()) {
                 return Ok(());
             }
@@ -388,8 +374,7 @@ impl Field<'_> {
     }
 }
 
-/// Fills the field that the target is, or is a part of, with `wanted`. `None`: the target is no such field, and nothing
-/// was done.
+/// `None`: the target is no such field, and nothing was done.
 pub(super) fn fill_date(
     os: &dyn ActOs,
     a: &ResolvedAction,
@@ -468,7 +453,7 @@ fn fill_parts(
         Some(wanted.iter().all(|w| now.contains(w)))
     };
     let right = || match whole_is() {
-        // It says its date itself: that counts, whichever part is which.
+        // The field's own date counts, whichever part is which.
         Some(right) => right,
         None => fills.iter().all(|f| f.is_right(os)),
     };
@@ -493,7 +478,7 @@ fn fill_parts(
     }
 }
 
-/// A field that shows no parts: the digits go into it one after the other, in the order of the region.
+/// A field that shows no parts: digits go in one after another, in region order.
 fn fill_single(
     os: &dyn ActOs,
     a: &ResolvedAction,

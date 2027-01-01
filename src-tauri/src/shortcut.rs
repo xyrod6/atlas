@@ -97,7 +97,6 @@ const KEYS: [(&str, u16); 74] = [
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shortcut {
-    /// `CGEventFlags`.
     pub modifiers: u64,
     pub keycode: u16,
     key: &'static str,
@@ -151,7 +150,6 @@ impl Shortcut {
         })
     }
 
-    /// Is a key press with these `CGEventFlags` this shortcut?
     pub fn is(&self, keycode: i64, flags: u64) -> bool {
         keycode == i64::from(self.keycode) && flags & MODIFIERS == self.modifiers
     }

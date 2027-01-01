@@ -1,6 +1,3 @@
-// Planner backends (`backend.rs`): the choice from the settings, the local request shape, the
-// event stream, and a whole local turn against a throwaway HTTP server.
-
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::atomic::AtomicBool;
@@ -11,8 +8,6 @@ use proptest::prelude::*;
 use crate::atlas::plan::backend::*;
 use crate::atlas::plan::process::TurnOutcome;
 use crate::atlas::usage::SETTINGS_FILE;
-
-// ---- the choice
 
 #[test]
 fn specs_parse_into_choices() {
@@ -81,13 +76,8 @@ proptest! {
     }
 }
 
-// ---- the hedge setting and the process seam -------------------------------------------------------------
-// `load_hedge_after(dir) -> Duration`: `hedge_after_ms` of the settings file. Missing file or key, or a
-// value that is not an integer within 0..=60000, is the default 4500 ms; 0 is "off" and is returned as
-// zero. Read when a task starts, like the planner choice.
-// The default is 4500 ms: at 2200 ms it fired on nearly every turn (the median first text was
-// 1.6-2.5 s), which doubles the API calls and spends the warm spare. With thinking off a healthy turn
-// answers well inside 4.5 s, so the hedge catches stuck primaries only.
+// The hedge default is 4500 ms: at 2200 ms it fired on nearly every turn (median first text 1.6-2.5 s),
+// which doubles the API calls and spends the warm spare.
 
 #[test]
 fn the_hedge_is_four_and_a_half_seconds_unless_the_settings_say_otherwise() {
@@ -152,13 +142,9 @@ fn a_missing_directory_is_the_default_hedge() {
 
 #[test]
 fn only_the_claude_backend_has_a_process_to_hedge_with() {
-    // `process_mut` is how the port reaches the `PlannerProcess` behind a `Planner`; a backend with no
-    // process (the local chat) answers `None`, so it is never hedged.
     let mut local = Chat::local("m", "http://127.0.0.1:1/v1", "SYSTEM").unwrap();
     assert!(Planner::process_mut(&mut local).is_none());
 }
-
-// ---- the request
 
 #[test]
 fn the_local_request_carries_the_image_as_a_data_uri() {
@@ -208,8 +194,6 @@ fn local_chat_sends_the_configured_effort() {
     assert!(sent.contains("\"reasoning_effort\":\"xhigh\""), "{sent}");
 }
 
-// ---- the event stream
-
 #[test]
 fn sse_lines_decode_text_and_the_end() {
     let chunk = |t: &str| {
@@ -249,9 +233,6 @@ proptest! {
     }
 }
 
-// ---- a whole local turn
-
-/// Serves one request: reads it, answers with `status` and `body`, returns what it was sent.
 fn serve_once(status: &str, body: String) -> (String, std::thread::JoinHandle<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -261,7 +242,6 @@ fn serve_once(status: &str, body: String) -> (String, std::thread::JoinHandle<St
         s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let mut got = Vec::new();
         let mut buf = [0u8; 4096];
-        // Headers, then as many body bytes as Content-Length says.
         loop {
             let n = s.read(&mut buf).unwrap_or(0);
             got.extend_from_slice(&buf[..n]);
@@ -350,10 +330,6 @@ fn a_server_error_is_a_failed_turn_with_its_status() {
     server.join().unwrap();
 }
 
-// ---- the speculative start setting -----------------------------------------------------------------------
-// `load_speculative_start(dir) -> bool`: `speculative_start` of the settings file. On unless the file says
-// JSON `false` (a missing file or key, or any value that is not a bool, is on).
-
 #[test]
 fn speculative_start_is_on_unless_the_settings_say_false() {
     let dir = tempfile::tempdir().unwrap();
@@ -403,10 +379,6 @@ fn a_cancelled_local_turn_returns_cancelled() {
     let out = chat.run_turn("x", None, &AtomicBool::new(true), &mut |_| {});
     assert_eq!(out, TurnOutcome::Cancelled);
 }
-
-// ---- selectable planner models and the planner setting ---------------------------------------------------
-// The planner get/set pair reads and writes the `planner` / `local_url` keys while preserving every other key of the
-// settings file.
 
 #[test]
 fn a_lost_or_damaged_setting_is_no_planner_and_never_somebody_elses_computer() {
@@ -514,7 +486,6 @@ fn setting_the_planner_effort_preserves_other_keys_and_refuses_invalid_values() 
     assert_eq!(on_disk["sounds"], false);
     assert_eq!(load_planner_effort(dir.path()), "xhigh");
 
-    // A model change without effort keeps the stored effort.
     set_planner_setting(dir.path(), "claude:haiku", None, None).unwrap();
     assert_eq!(load_planner_effort(dir.path()), "xhigh");
 
@@ -559,7 +530,6 @@ fn setting_the_planner_preserves_the_other_settings_keys() {
     );
     assert_eq!(load_planner_setting(dir.path()), "claude:opus");
 
-    // A missing file is created; an empty file counts as no file.
     let fresh = tempfile::tempdir().unwrap();
     assert_eq!(
         set_planner_setting(fresh.path(), "claude:haiku", None, None).unwrap(),
@@ -651,8 +621,6 @@ fn setting_the_planner_refuses_a_corrupt_settings_file_without_overwriting() {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), junk, "{junk}");
     }
 }
-
-// ---- a turn that is all thinking
 
 #[test]
 fn a_local_turn_leaves_room_for_the_answer_after_the_thinking() {

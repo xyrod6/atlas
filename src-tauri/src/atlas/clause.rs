@@ -1,15 +1,5 @@
-//! The clauses of a spoken sentence: "show me the Dock settings, then open the calculator" is two requests. Fixed
-//! rules over the words, no model; `runtime/clauses.rs` acts on them while the user is still speaking.
-//!
-//! - `first`: a clause ends where a joiner ("and", "then", "after that") or a comma or full stop is followed by a word
-//!   that begins a command (`BEGINS`). Never in quotes, nor after a verb of writing or saying (`says_words`), nor after a
-//!   word that nothing ends with ("open and close"). A plain "and" or comma does not end what is searched for, nor a
-//!   "where I can ..." when a deed follows, which may belong to it ("where I can make it smaller and move it").
-//! - `harmless`: it begins like a request to open, go to, show, look up or scroll (`leads`), no word of it takes
-//!   something back, sets, writes or does anything else, and nothing is joined to it ("and ...", ", ...", "to ..."):
-//!   whatever that is, it may be a deed. In doubt it is not harmless.
-//! - `rest`: what a later text of the same sentence says after the clauses that were taken from an earlier one. Another
-//!   model may have written it, so only the words that say something have to match, and not to the letter (`alike`).
+//! Splits a spoken sentence into requests by fixed rules, so `runtime/clauses.rs` can act while the user is still
+//! speaking. In doubt a clause is not harmless.
 
 use super::condition::waits;
 use super::resolver::{
@@ -17,8 +7,7 @@ use super::resolver::{
 };
 use super::safety::is_risky_label;
 
-/// Words a command begins with. Not the ones that are as often names of things ("book", "like", "order"), nor those
-/// that cannot be undone: a sentence with "and delete it" stays whole and waits.
+/// Left out: words as often names ("book", "order") and what cannot be undone, so "and delete it" stays whole.
 const BEGINS: [&str; 74] = [
     "open",
     "launch",
@@ -96,8 +85,7 @@ const BEGINS: [&str; 74] = [
     "summarize",
 ];
 
-/// Said right after the name of an app these begin the next command also without a joiner: the model that writes while
-/// the user speaks leaves out most commas ("Open Chrome go to Wikipedia").
+/// After an app's name these begin a command without a joiner: the streaming model leaves out most commas.
 const GLUED: [[&str; 2]; 6] = [
     ["go", "to"],
     ["show", "me"],
@@ -112,14 +100,14 @@ const WRITES: [&str; 11] = [
     "write", "type", "dictate", "compose", "draft", "say", "says", "saying", "called", "named",
     "titled",
 ];
-/// The same at the beginning of a clause; elsewhere they are things ("show me my mail").
+/// The same, only at the start of a clause: elsewhere they are things ("show me my mail").
 const TELLS: [&str; 8] = [
     "note", "tell", "mail", "email", "message", "text", "ask", "reply",
 ];
-/// What the model hears for "write" while the user speaks ("Right down milk and eggs"), where a clause may begin.
+/// What the streaming model hears for "write" ("Right down milk and eggs").
 const HEARD_FOR_WRITE: [&str; 3] = ["right", "ride", "rot"];
 
-/// Words that say nothing about what is asked for, and that two models hear differently.
+/// Words that say nothing about the request, and that two models hear differently.
 const SMALL: [&str; 56] = [
     "a", "an", "the", "my", "your", "our", "this", "that", "these", "those", "it", "i", "we",
     "you", "me", "us", "to", "of", "in", "on", "at", "for", "from", "with", "by", "into", "is",
@@ -191,13 +179,13 @@ const WAITS: [&str; 51] = [
     "unless",
 ];
 
-/// What stands between the verb of a request to go somewhere and its "to".
+/// What may stand between a go-somewhere verb and its "to".
 const ON_THE_WAY: [&str; 15] = [
     "me", "us", "back", "forward", "over", "up", "down", "there", "home", "all", "the", "way",
     "left", "right", "straight",
 ];
 
-/// Days and months: one is never another one misheard.
+/// One day or month is never another one misheard.
 const DATES: [&str; 19] = [
     "monday",
     "tuesday",
@@ -253,31 +241,30 @@ const NUMBERS: [&str; 30] = [
     "thousand",
 ];
 
-/// The clause that `text` begins with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Clause<'a> {
     /// Without the joiner before or after it.
     pub text: &'a str,
-    /// The word that begins the next one; `None`: it goes to the end of the text.
+    /// The word that begins the next clause.
     pub next: Option<&'a str>,
-    /// That word is the last one heard, so it may still grow ("show" to "shower").
+    /// `next` is the last word heard, so it may still grow ("show" to "shower").
     pub may_grow: bool,
 }
 
 /// What is said after the clauses that were taken.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rest {
-    /// Nothing more.
     End,
-    /// "stop", "wait", "no". `joined`: after an "and" or a "then", so more words may give it another meaning.
-    Stop { joined: bool },
+    /// "stop", "wait", "no". `joined`: after "and" or "then", so more words may give it another meaning.
+    Stop {
+        joined: bool,
+    },
     /// More to do, from this byte of the text on.
     At(usize),
-    /// The words do not say where the taken ones end.
+    /// The words do not say where the taken clauses end.
     Unclear,
 }
 
-/// The words of a text and where they are in it.
 struct Words<'a> {
     text: &'a str,
     at: Vec<usize>,
@@ -310,26 +297,25 @@ impl<'a> Words<'a> {
         &self.text[self.at[from]..self.at[to - 1] + self.w[to - 1].raw.len()]
     }
 
-    /// The word ends with a comma, or (`stop`) with the end of a sentence.
+    /// Ends with a comma, or with `stop` the end of a sentence.
     fn ends(&self, i: usize, stop: bool) -> bool {
         let marks: &[char] = if stop { &['.', '!', '?', ';'] } else { &[','] };
         let raw = self.w[i].raw.trim_end_matches(['"', '”', '\'', ')']);
         raw.ends_with(marks)
     }
 
-    /// After the fillers and polite openings from `i` on.
+    /// Skips fillers and polite openings.
     fn verb(&self, i: usize) -> usize {
         let i = i.min(self.w.len());
         i + verb_at(&self.w[i..])
     }
 
-    /// Something ended before the word `i`.
     fn after_a_joint(&self, i: usize) -> bool {
         self.is(i - 1, &["and", "then"]) || self.ends(i - 1, true) || self.ends(i - 1, false)
     }
 }
 
-/// A clause from the word `from` on, before `to`, holds words that are to be written, said or named, or an open quote.
+/// Words `from..to` hold something to be written, said or named, or an open quote.
 fn says_words(w: &Words, from: usize, to: usize) -> bool {
     let quotes = |c: char| matches!(c, '"' | '“' | '”');
     let marks: usize = (from..to).map(|i| w.w[i].raw.matches(quotes).count()).sum();
@@ -382,7 +368,7 @@ fn is_whole(w: &Words, from: usize, to: usize) -> bool {
         && (from + 1..to).any(|i| w.is(i, &pointed) || !(w.is(i, &SMALL) || w.is(i, &empty)))
 }
 
-/// The next clause when the one from `from` on ends before the word `i`: where it begins, after its joiner.
+/// If the clause at `from` ends before `i`: where the next one begins, after its joiner.
 fn begins_at(w: &Words, from: usize, i: usize) -> Option<usize> {
     let (stop, comma) = (w.ends(i - 1, true), w.ends(i - 1, false));
     let (mut j, mut and, mut then) = (i, false, false);
@@ -425,7 +411,7 @@ fn begins_at(w: &Words, from: usize, i: usize) -> Option<usize> {
     may.then_some(next)
 }
 
-/// Every clause: its first word after the fillers, and the word after its last.
+/// (first word after the fillers, word after the last) of every clause.
 fn clauses(w: &Words) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut from = w.verb(0);
@@ -446,7 +432,7 @@ fn clauses(w: &Words) -> Vec<(usize, usize)> {
     out
 }
 
-/// The first clause of `text`, which has no spoken address.
+/// `text` has no spoken address.
 pub fn first(text: &str) -> Clause<'_> {
     let w = Words::of(text);
     let all = clauses(&w);
@@ -459,13 +445,13 @@ pub fn first(text: &str) -> Clause<'_> {
     }
 }
 
-/// Whether a clause may be all that is said: it does not end in the middle of something.
+/// It does not end in the middle of something.
 pub fn is_complete(clause: &str) -> bool {
     let w = Words::of(clause);
     is_whole(&w, w.verb(0), w.w.len())
 }
 
-/// Whether a clause only opens, finds or shows something, or goes somewhere.
+/// It only opens, finds or shows something, or goes somewhere.
 pub fn harmless(clause: &str) -> bool {
     let w = Words::of(clause);
     let (from, n) = (w.verb(0), w.w.len());
@@ -488,8 +474,8 @@ pub fn harmless(clause: &str) -> bool {
         ]),
         _ => false,
     };
-    // A second action. After an "and" or a comma any word may be one ("and email Anna"), and so may what follows a "to"
-    // that is not the lead's own ("go to Settings to ..."). In "where I can ..." a verb says what is looked for.
+    // After "and", a comma or a "to" that is not the lead's own, any word may be a second action ("and email Anna").
+    // In "where I can ..." a verb only says what is looked for.
     let asked = (from..n)
         .find(|&i| w.is(i, &["where", "how", "way", "which"]))
         .unwrap_or(n);
@@ -518,7 +504,7 @@ fn edits(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
-/// How a number that is said in `words` is written: "twenty twenty seven" is 2027, "two thousand twenty seven" too.
+/// "twenty twenty seven" and "two thousand twenty seven" are both 2027.
 fn written(words: &str) -> [String; 2] {
     let (mut row, mut whole, mut part) = (Vec::<usize>::new(), 0, 0);
     for word in words.split(' ') {
@@ -547,15 +533,13 @@ fn written(words: &str) -> [String; 2] {
 #[derive(Clone, Debug)]
 struct Told {
     word: String,
-    /// It is written like a name, within a clause.
+    /// Written like a name, within a clause.
     name: bool,
-    /// The place after it.
     end: usize,
 }
 
-/// Two spellings of one spoken word: an ending more ("docks", "Dock"), or another letter in a long one. A number may
-/// be written in words. `loosely`: half of the letters may be others ("sign", "sine"). What stands for another day,
-/// name or number is another word, however alike.
+/// Two spellings of one spoken word (another model may have written it). `loosely`: half the letters may differ
+/// ("sign", "sine"). A different day, name or number is another word, however alike.
 fn alike(x: &Told, y: &Told, loosely: bool) -> bool {
     let (a, b) = (x.word.as_str(), y.word.as_str());
     if a == b {
@@ -583,7 +567,7 @@ fn alike(x: &Told, y: &Told, loosely: bool) -> bool {
     (off == 1 && few >= 5) || (loosely && off <= many / 2)
 }
 
-/// The words that say something; spoken numbers in a row are one word.
+/// Spoken numbers in a row are one word.
 fn telling(w: &Words) -> Vec<Told> {
     let mut out: Vec<Told> = Vec::new();
     for i in 0..w.w.len() {
@@ -607,13 +591,13 @@ fn telling(w: &Words) -> Vec<Told> {
     out
 }
 
-/// The word of `w` after the last one that the taken clauses account for.
+/// The word after the last one the taken clauses account for.
 fn after_taken(taken: &[&str], w: &Words) -> Option<usize> {
     let heard = telling(w);
     let mut j = 0;
     for clause in taken {
         let told = telling(&Words::of(clause));
-        // Of enough words one may have been heard as another that sounds like it.
+        // One word in four may have been heard as another that sounds like it.
         let mut spare = told.len() / 4;
         let mut i = 0;
         while i < told.len() {
@@ -650,7 +634,7 @@ fn is_stop(text: &str, no: bool) -> bool {
     }
 }
 
-/// What `text` says after the clauses `taken`; none of them has a spoken address.
+/// Neither `text` nor `taken` has a spoken address.
 pub fn rest(taken: &[&str], text: &str) -> Rest {
     let w = Words::of(text);
     let n = w.w.len();
@@ -670,15 +654,13 @@ pub fn rest(taken: &[&str], text: &str) -> Rest {
     }
     let small = |to: usize| (after..to).all(|i| w.low(i).is_empty() || w.is(i, &SMALL));
     match clauses(&w).iter().find(|c| c.0 >= after) {
-        // Nothing that says anything was between the two.
         Some(&(at, _)) if small(at) => Rest::At(w.at[at]),
         None if small(n) => Rest::End,
         _ => Rest::Unclear,
     }
 }
 
-/// The request in `text` when it says by itself what to do, without what joins it to the one before it: "make it pink"
-/// of "and then make it pink". Not "the blue one", "add 3" or what is to be written: those need the words before them.
+/// "make it pink" of "and then make it pink". `None` for "the blue one" or "add 3", which need the words before.
 pub fn request_by_itself(text: &str) -> Option<&str> {
     let w = Words::of(strip_address(text));
     let (from, n) = (joined_verb_at(&w.w), w.w.len());
@@ -687,13 +669,12 @@ pub fn request_by_itself(text: &str) -> Option<&str> {
     (whole && !says_words(&w, from, from + 1)).then(|| w.slice(from, n))
 }
 
-/// Whether the text goes on after the sentence before it: "then ...", "and ...".
+/// "then ...", "and ...".
 pub fn goes_on(text: &str) -> bool {
     Words::of(strip_address(text)).is(0, &["and", "then"])
 }
 
-/// Besides `DEEDS`: what gives something up, starts something that cannot be stopped or answers for the user, and to go
-/// into or out of an account in one word.
+/// Besides `DEEDS`: gives something up, cannot be stopped, answers for the user, or enters or leaves an account.
 const GIVES_UP: [&str; 26] = [
     "discard",
     "uninstall",
@@ -723,8 +704,7 @@ const GIVES_UP: [&str; 26] = [
     "signup",
 ];
 
-/// Whether the request, or what is called `text`, does something that cannot be taken back, or goes into or out of an
-/// account.
+/// Cannot be taken back, or goes into or out of an account.
 pub fn is_a_deed(text: &str) -> bool {
     let w = Words::of(text);
     let two = |i: usize| {
@@ -739,13 +719,13 @@ fn signs(w: &Words, i: usize) -> bool {
     w.is(i, &["sign", "log"]) && w.is(i + 1, &["in", "out", "off", "on", "up", "into"])
 }
 
-/// Requests that begin with these are no clause to cut at, but can be taken back.
+/// No clause to cut at, but can be taken back.
 const DEEDS: [&str; 20] = [
     "delete", "remove", "send", "buy", "order", "pay", "book", "quit", "empty", "erase", "archive",
     "install", "download", "upload", "submit", "post", "share", "print", "call", "tidy",
 ];
 
-/// A "stop" after one of these is a thing ("bus stop", "the next stop") or part of what is said ("do not stop").
+/// A "stop" after one of these is a thing ("bus stop") or part of what is said ("do not stop").
 const FINISHED_BY_STOP: [&str; 60] = [
     "word",
     "button",
@@ -809,7 +789,7 @@ const FINISHED_BY_STOP: [&str; 60] = [
     "do",
 ];
 
-/// Where the words at the end begin that take back what was said before them; `true`: they are a "never mind".
+/// Where the closing words that take everything back begin; `true`: a "never mind".
 fn stop_at_the_end(w: &Words) -> Option<(usize, bool)> {
     let n = w.w.len();
     let two = |of: &[&str]| n > 1 && w.is(n - 1, of);
@@ -828,9 +808,8 @@ fn stop_at_the_end(w: &Words) -> Option<(usize, bool)> {
     Some((at, mind))
 }
 
-/// Whether the last words of a whole sentence take it back: "open the calculator stop". After a comma or a full stop
-/// they do, but for words that are to be written. Without one only if the clause before them is a request by itself
-/// and "stop" does not finish what it says ("show me the next bus stop", "how do I make it stop").
+/// "open the calculator stop". Without a comma or full stop only when the clause before is a request by itself and
+/// "stop" does not finish what it says ("show me the next bus stop").
 pub fn taken_back(text: &str) -> bool {
     let w = Words::of(text);
     let n = w.w.len();
@@ -868,29 +847,26 @@ pub fn taken_back(text: &str) -> bool {
     (w.is(from, &BEGINS) || w.is(from, &DEEDS))
         && is_whole(&before, from, to)
         && !w.is(at - 1, &FINISHED_BY_STOP)
-        // The model writes a name like one.
+        // A capital: the model wrote a name.
         && !w.w[at].raw.starts_with(char::is_uppercase)
         && !causes
         && !(query && mind)
 }
 
-/// Where what is said after the last stop within `text` begins: "open the calculator" of "..., then open Chess. Stop. Open
-/// the calculator." The stop is a sentence of its own, or a plain "stop" or "never mind" that a comma sets apart, or
-/// that `taken_back` knows without one, right before the next command. What may be a step of the request, or about a
-/// thing in it, is none: "press start, stop", "show me the timer, stop it, then ...", "wait", "when it rings, stop".
+/// Where the text after the last stop begins. A stop that may be a step of the request or about a thing in it does
+/// not count: "press start, stop", "show me the timer, stop it", "when it rings, stop".
 pub fn after_a_stop(text: &str) -> Option<usize> {
     let w = Words::of(text);
     (1..w.w.len())
         .rev()
         .find(|&next| ends_a_stop(&w, next))
         .map(|next| match w.verb(joints(&w, next)) {
-            // Only fillers and joiners are left out, and not the last word.
             to if to < w.w.len() => w.at[to],
             _ => w.at[next],
         })
 }
 
-/// After the "and", "then" and "also" from `i` on.
+/// Skips "and", "then" and "also".
 fn joints(w: &Words, i: usize) -> usize {
     (i..w.w.len())
         .find(|&i| !w.is(i, &["and", "then", "also"]))
@@ -904,7 +880,7 @@ fn ends_a_stop(w: &Words, next: usize) -> bool {
         return false;
     };
     let sentence = w.ends(next - 1, true) && (at == 0 || w.ends(at - 1, true));
-    // "stop" and "never mind" say it for certain; "stop it" and "cancel" may be about something in the request.
+    // "stop" and "never mind" are certain; "stop it" and "cancel" may be about something in the request.
     let plain = w.is(next - 1, &["stop", "mind", "nevermind"]);
     let apart = w.ends(next - 1, true) || w.ends(next - 1, false);
     let command = w.verb(joints(w, next));
@@ -928,7 +904,6 @@ fn ends_a_stop(w: &Words, next: usize) -> bool {
 mod tests {
     use super::*;
 
-    /// All clauses of a text, one after the other, as the runtime takes them.
     fn cut(text: &str) -> Vec<&str> {
         let mut out: Vec<&str> = Vec::new();
         while let Rest::At(i) = rest(&out, text) {

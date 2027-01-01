@@ -1,6 +1,5 @@
-// Typed wrappers over the app's own Tauri commands: setup, planner, downloads, voice and logs (the engine's
-// `atlas_*` commands are in atlasIpc.ts). Nothing here rejects: a refusal comes back as `{ ok: false, error }` with the
-// backend's own sentence, because the windows show it. A reply with an unknown shape counts as a refusal.
+// The app's own commands (the engine's are in atlasIpc.ts). Nothing rejects: a refusal, or a reply of an unknown
+// shape, comes back as `{ ok: false, error }`.
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { errorText, parsePlanner, parsePolicy, type AtlasPlannerSetting, type AtlasPolicyStatus } from "./atlasIpc";
@@ -16,8 +15,7 @@ export interface AppInfo {
   onboarding_done: boolean;
 }
 
-/** A program the person installed and signed in to themselves (`claude`, `codex`). `signed_in` null: cannot tell.
- *  `supported` false: Atlas does not use this version, because it was checked only up to `checked_version`. */
+/** `signed_in` null: cannot tell. `supported` false: checked only up to `checked_version`. */
 export interface CliProbe {
   installed: boolean;
   path: string | null;
@@ -30,13 +28,12 @@ export interface CliProbe {
 const PRESETS = ["openai", "anthropic", "openrouter", "custom"] as const;
 export type Preset = (typeof PRESETS)[number];
 
-/** What a window knows of the API provider. The key itself never comes back. */
+/** The key itself never comes back. */
 export interface Provider {
   preset: Preset;
   base_url: string;
   model: string;
   has_key: boolean;
-  /** Why it cannot be told whether there is a key. */
   key_error: string | null;
 }
 
@@ -49,21 +46,22 @@ export interface PlannerTest {
 const DOWNLOAD_STATES = ["unsupported", "absent", "installing", "ready", "failed"] as const;
 export type DownloadState = (typeof DOWNLOAD_STATES)[number];
 
-/** Something big that is fetched once: the fast model, or the speech model. */
 export interface Download {
   state: DownloadState;
-  /** `tools | python | packages | model | check`, or a step this window does not know by name. */
+  /** `tools | python | packages | model | check`, or one this window does not know. */
   step: string | null;
   done_bytes: number;
   total_bytes: number;
   free_bytes: number | null;
-  /** The free space that is still needed, with what unpacking takes. null: not told. */
+  /** Includes what unpacking takes. */
   need_bytes: number | null;
   error: string | null;
 }
 
 export interface ModelStatus extends Download {
   version: string | null;
+  /** The person's own model, used in place of Sleight-2B. */
+  other_model: { folder: string; problem: string | null } | null;
 }
 
 const MICROPHONE = ["granted", "denied", "undetermined"] as const;
@@ -77,19 +75,17 @@ export interface VoiceStatus extends Download {
   listening: boolean;
 }
 
-/** While the voice test is on: how loud it is (0 to 1) and the words so far. */
+/** The level is 0 to 1. */
 export interface VoiceLevel {
   level: number;
   text: string;
 }
 
-/** An app on this Mac, for the rules about apps. */
 export interface InstalledApp {
   name: string;
   bundle_id: string;
 }
 
-/** Someone's work that is in Atlas, and the terms it is used under. */
 export interface Credit {
   name: string;
   license: string;
@@ -97,8 +93,6 @@ export interface Credit {
 }
 
 const SCREEN_ERRORS = ["permission", "declined", "unanswered", "failed"] as const;
-/** Whether Atlas got a picture of the screen, and if not, why: Screen Recording is off, the person did not allow it or did
- *  not answer, or something else. */
 export type ScreenCheck = { ok: true; error: null } | { ok: false; error: (typeof SCREEN_ERRORS)[number] };
 
 type Obj = Record<string, unknown>;
@@ -163,7 +157,9 @@ function parseDownload(v: unknown): Download | null {
 
 function parseModel(v: unknown): ModelStatus | null {
   const d = parseDownload(v);
-  return d && { ...d, version: strOrNull((v as Obj).version) };
+  if (!d || !isObj(v)) return null;
+  const other = v.other_model;
+  return { ...d, version: strOrNull(v.version), other_model: isObj(other) && isStr(other.folder) ? { folder: other.folder, problem: strOrNull(other.problem) } : null };
 }
 
 function parseVoice(v: unknown): VoiceStatus | null {
@@ -216,11 +212,10 @@ export const onboardingSet = (isDone: boolean) => ask("onboarding_set", parseInf
 export type Cli = "claude" | "codex";
 export const cliProbe = (cli: Cli) => ask(cli === "claude" ? "claude_probe" : "codex_probe", parseProbe);
 
-/** Takes a picture of the screen and drops it, so that macOS asks the person now and not in a task. It waits for their answer,
- *  up to two minutes. */
+/** Takes a picture and drops it, so that macOS asks now and not in a task. Waits up to two minutes. */
 export const screenCheck = () => ask("screen_check", parseScreenCheck);
 
-/** Puts this window beside System Settings, which may take it two seconds to open, or back to where it was. */
+/** System Settings may take two seconds to open. */
 export const windowBeside = (on: boolean) => ask("window_beside_settings", done, { on });
 
 export const providerGet = () => ask("provider_get", parseProvider);
@@ -230,8 +225,6 @@ export const providerSet = (preset: Preset, baseUrl: string, model: string) =>
 export const providerKeySet = (key: string) => ask("provider_key_set", parseProvider, { key });
 export const providerKeyClear = () => ask("provider_key_clear", parseProvider);
 
-/** Sets the planner (`local:<model>` with `localUrl` for a local server) and, when given, its effort. The value is what is
- *  now in force. */
 export function plannerChoose(planner: string, more: { localUrl?: string; effort?: string } = {}): Promise<Result<AtlasPlannerSetting>> {
   const args: Obj = { planner };
   if (more.localUrl !== undefined) args.localUrl = more.localUrl;
@@ -248,7 +241,6 @@ export const modelStatus = () => ask("model_status", parseModel);
 export const modelInstall = () => ask("model_install", parseModel);
 export const modelCancel = () => ask("model_cancel", parseModel);
 export const modelRemove = () => ask("model_remove", parseModel);
-/** Shows in the Finder what a failed installation wrote down, if it did. */
 export const modelLogOpen = () => ask("model_log_open", done);
 export const onModel = (cb: (m: ModelStatus) => void) => subscribe("atlas://model", parseModel, cb);
 
@@ -259,13 +251,12 @@ export const voiceRemove = () => ask("voice_remove", parseVoice);
 export const voiceLogOpen = () => ask("voice_log_open", done);
 export const voiceSet = (mode: VoiceMode, shortcut: string) => ask("voice_set", parseVoice, { mode, shortcut });
 export const voiceMicRequest = () => ask("voice_mic_request", parseVoice);
-/** Opens the microphone for a test (or closes it): `onVoiceLevel` then reports. Nothing is asked of Atlas by it. */
+/** Only a test: nothing is asked of Atlas by it. */
 export const voiceTest = (on: boolean) => ask("voice_test", done, { on });
 export const onVoice = (cb: (v: VoiceStatus) => void) => subscribe("atlas://voice-model", parseVoice, cb);
 export const onVoiceLevel = (cb: (v: VoiceLevel) => void) => subscribe("atlas://voice-level", parseLevel, cb);
 
 export const appCredits = () => ask("app_credits", parseCredits);
-/** Opens the full text of every license (`THIRD-PARTY-LICENSES.txt`, which the app carries). */
 export const licensesOpen = () => ask("licenses_open", done);
 
 export const logsOpen = () => ask("logs_open", done);

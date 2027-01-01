@@ -1,7 +1,3 @@
-// the two commands the General page of Settings calls (backend: commands.rs `atlas_settings_get`
-// and `atlas_settings_set`). Same rules as the rest of atlasIpc: arguments by name, a reply that does not
-// have the exact shape is dropped to null, and nothing ever rejects.
-
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
 const mockInvoke = vi.fn();
@@ -85,8 +81,6 @@ describe("atlasSettingsSet", () => {
   });
 });
 
-// Atlas selectable planner models: `atlas_planner_get` / `atlas_planner_set`, the planner
-// commands the Planner page uses. Same rules: arguments by name, reply shape checked, null on refusal.
 describe("atlasPlannerGet", () => {
   it("calls its command with no arguments and returns the planner and effort", async () => {
     mockInvoke.mockResolvedValue({ planner: "claude:haiku", effort: "high" });
@@ -166,10 +160,21 @@ describe("what the setup is told", () => {
   });
 
   it("reads the space that a download needs, and takes a status without that", async () => {
-    const status = { state: "absent", step: null, done_bytes: 0, total_bytes: 10, free_bytes: 5, error: null, version: null };
+    const status = { state: "absent", step: null, done_bytes: 0, total_bytes: 10, free_bytes: 5, error: null, version: null, other_model: null };
     mockInvoke.mockResolvedValue({ ...status, need_bytes: 20 });
     await expect(a.modelStatus()).resolves.toEqual({ ok: true, value: { ...status, need_bytes: 20 } });
     mockInvoke.mockResolvedValue(status);
     await expect(a.modelStatus()).resolves.toEqual({ ok: true, value: { ...status, need_bytes: null } });
+  });
+
+  it("reads the person's own model, and takes a status without one", async () => {
+    const own = async (other_model: unknown) => {
+      mockInvoke.mockResolvedValue({ state: "ready", other_model });
+      const r = await a.modelStatus();
+      return r.ok ? r.value.other_model : r.error;
+    };
+    expect(await own({ folder: "/Users/dev/m", problem: null })).toEqual({ folder: "/Users/dev/m", problem: null });
+    expect(await own({ folder: "/Users/dev/m", problem: "No config.json." })).toEqual({ folder: "/Users/dev/m", problem: "No config.json." });
+    for (const none of [null, undefined, "x", {}, { folder: 1, problem: null }]) expect(await own(none)).toBeNull();
   });
 });

@@ -1,11 +1,9 @@
-//! How an action reads to a person (the confirm sheet, receipts, history): one clipped line per action,
-//! naming its target by title, description or role. UI text is untrusted and made safe here.
+//! How an action reads to a person (confirm sheet, receipts, history). UI text is untrusted and made safe here.
 
 use super::*;
 use crate::atlas::hidden::{is_hidden, write_code};
 
-/// One line for a person; UI text is untrusted: control characters become spaces, characters that nobody sees are
-/// written as their code.
+/// UI text is untrusted: control characters become spaces, invisible characters are written as their code.
 pub(super) fn visible(s: &str) -> String {
     let mut out = String::new();
     for c in s.chars() {
@@ -20,7 +18,6 @@ pub(super) fn visible(s: &str) -> String {
     out
 }
 
-/// `visible`, cut when it is long (at `SUMMARY_CLIP` source characters).
 pub(super) fn clip(s: &str) -> String {
     match s.char_indices().nth(SUMMARY_CLIP) {
         Some((end, _)) => visible(&s[..end]) + "…",
@@ -45,7 +42,6 @@ fn key_name(k: &KeyCombo) -> String {
     parts.join("+")
 }
 
-/// What a person would call the element: its label, else the first text in it, else its role.
 pub(super) fn name_or_role(snap: &Snapshot, id: NodeId) -> String {
     let role = snap.nodes.get(id.0 as usize).map(|n| n.role.clone());
     clip(
@@ -57,7 +53,6 @@ pub(super) fn name_or_role(snap: &Snapshot, id: NodeId) -> String {
     )
 }
 
-/// The name of the element at a point when it is a risky one ("Delete").
 fn risky_at(snap: &Snapshot, (x, y): (f64, f64)) -> Option<String> {
     let id = node_at(snap, x, y)?;
     let n = snap.nodes.get(id.0 as usize)?;
@@ -69,14 +64,11 @@ fn risky_at(snap: &Snapshot, (x, y): (f64, f64)) -> Option<String> {
         .next()
 }
 
-/// What the confirm sheet says will happen.
 pub(super) fn describe(a: &ResolvedAction, snap: &Snapshot) -> String {
     describe_as_seen(a, snap, None)
 }
 
-/// `describe`, naming the target as the plan saw it (`anchor`, recorded on an older view of the
-/// screen) when there is one: the node ids of `snap` need not mean the same elements, and a line
-/// refused as `stale_target` before it could be relocated must still name the command it was.
+/// `anchor` names the target as the plan saw it: the node ids of `snap` need not mean the same elements.
 pub(super) fn describe_as_seen(
     a: &ResolvedAction,
     snap: &Snapshot,
@@ -169,7 +161,6 @@ pub(super) fn describe_as_seen(
             .map(|(_, name)| *name)
             .collect();
             let verb = format!("{held}{verb}");
-            // The element it names (`click @3 cmd`), else the one the point lies in.
             if let (Some(l), Some(on)) = (&label, risky_at(snap, (*x, *y))) {
                 if *l != on {
                     return format!("{verb} \"{l}\" (on \"{on}\")");

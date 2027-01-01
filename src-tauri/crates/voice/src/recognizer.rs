@@ -7,7 +7,6 @@ use std::ptr;
 use crate::{ffi, model, SAMPLE_RATE};
 
 pub trait Recognize {
-    /// The words in `clip`, or nothing when there are none.
     fn words(&mut self, clip: &[f32]) -> Result<String, String>;
 }
 

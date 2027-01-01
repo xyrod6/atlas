@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 
-/** The small shapes that say what Atlas is doing, for the mic and for the rows of its speech bubble. */
 export type Glyph = "ready" | "mic" | "wave" | "lock" | "pause" | "stop" | "question" | "dots" | "cursor" | "alert" | "check" | "say" | "power";
 
 const MIC = (

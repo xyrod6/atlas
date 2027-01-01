@@ -19,7 +19,6 @@ struct Listeners {
 }
 
 impl Listeners {
-    /// The listener for `event`.
     fn take(&mut self, event: &SpeechEvent) -> Option<Arc<Hear>> {
         match event {
             SpeechEvent::SpeechStart { session, .. } => {
@@ -47,7 +46,6 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[derive(Default)]
 pub struct MacEar {
-    /// Runs from the first need on, with the model in memory.
     engine: Shared<Option<heard::Voice>>,
     listeners: Shared<Listeners>,
     /// The listener could not load the model, and never will.
@@ -263,7 +261,6 @@ mod tests {
                 assert!(Instant::now() < end, "{n}: it does not say so");
                 std::thread::sleep(Duration::from_millis(5));
             }
-            // Only a new listener says it once more.
             assert!(lock(&ear.engine).is_some());
         }
         ear.forget();

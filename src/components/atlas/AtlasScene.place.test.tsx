@@ -1,4 +1,3 @@
-// Where the scene puts things, and when it takes them away again.
 import { readFileSync } from "fs";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, act } from "@testing-library/react";

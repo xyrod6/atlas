@@ -75,6 +75,25 @@ describe("AtlasHud: every state has its own shape", () => {
     expect(dot()).toHaveAttribute("aria-label", "Waiting for your yes or no");
   });
 
+  it("waits for a moment on the screen as if it thought, but without a beat, and says so", async () => {
+    vi.useFakeTimers();
+    try {
+      render(<AtlasHud />);
+      await flush();
+      emit("state", state("waiting"));
+      expect(dot()).toHaveAttribute("data-activity", "thinking");
+      expect(dot()).toHaveAttribute("aria-label", "Waiting for the right moment");
+      const pulses = new Set<string | null>();
+      for (let i = 0; i < 5; i++) {
+        pulses.add(dot().getAttribute("data-pulse"));
+        act(() => void vi.advanceTimersByTime(900));
+      }
+      expect(pulses.size).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("does not claim to hear the person once the voice is gone", async () => {
     render(<AtlasHud />);
     await flush();
@@ -87,7 +106,6 @@ describe("AtlasHud: every state has its own shape", () => {
     const { container } = render(<AtlasHud />);
     await flush();
     const live = () => container.querySelector('[data-testid="atlas-hud-live"] svg[data-glyph="mic"]') !== null;
-    // The big mic itself says so.
     mic(true);
     expect(live()).toBe(false);
     for (const st of ["paused", "killed", "thinking", "acting", "confirming"]) {

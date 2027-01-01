@@ -1,10 +1,8 @@
-// The few controls that every page shares.
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { LINKS, openLink, type LinkName } from "../lib/links";
 import { fromKeyPress, keycaps, spokenShortcut } from "../lib/shortcut";
 import Icon, { type IconName } from "./Icon";
 
-/** A rounded group of rows, as in System Settings. */
 export function Group({ title, children, foot }: { title?: string; children: ReactNode; foot?: ReactNode }) {
   const id = useId();
   return (
@@ -55,7 +53,6 @@ export function SwitchRow({ label, hint, ...rest }: { label: string; hint?: Reac
   );
 }
 
-/** One of a few, side by side. */
 export function Segmented<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: readonly { value: T; label: string }[]; onChange: (v: T) => void }) {
   const name = useId();
   return (
@@ -72,7 +69,7 @@ export function Segmented<T extends string>({ label, value, options, onChange }:
 
 const NOTICE_ICON: Record<string, IconName> = { good: "check", warn: "warning", bad: "warning", plain: "about", private: "lock" };
 
-/** A line that says how something is. Errors are read out at once, the rest when there is time. */
+/** Errors are read out at once, the rest when there is time. */
 export function Notice({ kind, children, action }: { kind: "good" | "warn" | "bad" | "plain" | "private"; children: ReactNode; action?: ReactNode }) {
   return (
     <div className={`notice notice-${kind}`} role={kind === "bad" ? "alert" : kind === "private" || kind === "plain" ? undefined : "status"}>
@@ -102,7 +99,6 @@ export function ExternalLink({ to, children }: { to: LinkName; children: ReactNo
   );
 }
 
-/** A command for the Terminal app, with a button to copy it. */
 export function CopyLine({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
   const field = useRef<HTMLElement>(null);
@@ -131,10 +127,9 @@ export function CopyLine({ text }: { text: string }) {
   );
 }
 
-/** The words that stand on the keys of a Mac keyboard, for those who do not know the signs. */
+/** For those who do not know the signs. */
 const KEY_WORD: Record<string, string> = { "⌃": "control", "⌥": "option", "⌘": "command", "⇧": "shift" };
 
-/** A shortcut, drawn as its keys. */
 export function Keys({ shortcut, big, down }: { shortcut: string; big?: boolean; down?: boolean }) {
   return (
     <span className={big ? "keys keys-big" : "keys"} data-down={down} role="img" aria-label={spokenShortcut(shortcut)}>
@@ -154,7 +149,6 @@ export function Keys({ shortcut, big, down }: { shortcut: string; big?: boolean;
   );
 }
 
-/** Shows a shortcut and records a new one. Esc leaves it as it is. */
 export function ShortcutField({ label, value, onChange }: { label: string; value: string; onChange: (accelerator: string) => void }) {
   const [recording, setRecording] = useState(false);
   const [hint, setHint] = useState<string | null>(null);

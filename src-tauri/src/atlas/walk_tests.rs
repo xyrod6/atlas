@@ -1,9 +1,4 @@
-// AX walker, Chromium/Electron enablement plan, may_set_value. Wired into `atlas/mod.rs` as
-// `#[cfg(test)] mod walk_tests;`. The contract is documented at the top of `walk.rs`.
-//
-// The walker runs against an in-memory fake source and a fake clock: the fake source advances
-// the clock by a configured cost per call (and honours the deadline it is handed, like the
-// real reader), so nothing here sleeps.
+// The fake source advances a fake clock by a cost per call, so nothing here sleeps.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,10 +11,6 @@ use crate::atlas::model::*;
 use crate::atlas::walk::*;
 
 const T0_WALL_MS: u64 = 1_700_000_000_000;
-
-// ---------------------------------------------------------------------------
-// Fake clock and fake AX source
-// ---------------------------------------------------------------------------
 
 struct FakeClock {
     base: Instant,
@@ -60,9 +51,7 @@ enum Kind {
 struct Call {
     kind: Kind,
     el: usize,
-    /// Clock reading (ms since the walk started) when the call was made.
     at_ms: u64,
-    /// `deadline - now` the walker handed over.
     slice_ms: u64,
 }
 
@@ -79,27 +68,18 @@ struct FakeSrc {
     read_cost_ms: u64,
     children_cost_ms: u64,
     calls: Mutex<Vec<Call>>,
-    /// What `AxNodeSource::focused` answers: the app's own `AXFocusedUIElement`.
     focus: FocusProbe<usize>,
-    /// Slice (ms) handed to each `focused` call. Kept apart from `calls` so the read/children
-    /// accounting of the other tests does not include them.
+    /// Kept apart from `calls` so the read and children accounting does not include them.
     focus_calls: Mutex<Vec<u64>>,
     /// What each focus probe costs; more than its slice: it is unreadable.
     focus_cost_ms: u64,
     /// The answers of the next `focused` calls, before `focus` applies.
     focus_script: Mutex<Vec<FocusProbe<usize>>>,
-    /// `AxNodeSource::parent` answers from `kids` (first parent wins) when set; unset it
-    /// answers `None`, which is also the trait's default, so the other tests see no parents.
     parents_known: bool,
     /// Per-element overrides of `parent` (`Some(None)` = "this element's parent cannot be read").
     parent_override: HashMap<usize, Option<usize>>,
-    /// Slice (ms) handed to each `parent` call, with the element asked about.
     parent_calls: Mutex<Vec<(usize, u64)>>,
-    /// Every `parent` call costs this many ms of the clock (capped at the slice it was
-    /// handed, like a read that times out).
     parent_cost_ms: u64,
-    /// Replies for the next `read`s of an element, consumed front to back before the
-    /// element's own `attrs` apply.
     read_script: Mutex<HashMap<usize, std::collections::VecDeque<Result<RawAttrs, ReadErr>>>>,
     /// Two handles with one key are two elements (`with_hash_collision`). Unset, they are one.
     hashes_collide: bool,
@@ -108,16 +88,12 @@ struct FakeSrc {
     in_view_err: ReadErr,
     /// These elements move down by so much once so many elements were read.
     moves: Option<(usize, HashSet<usize>, f64)>,
-    /// The elements that were read.
     seen: Mutex<HashSet<usize>>,
-    /// Elements `in_view` was asked about.
     in_view_calls: Mutex<Vec<usize>>,
     /// What `seen_in_page` answers per page, and what an answer costs; not listed: unsupported.
     page_says: HashMap<usize, Vec<usize>>,
     page_cost_ms: u64,
-    /// The pages that were asked, with the time they got.
     page_calls: Mutex<Vec<(usize, u64)>>,
-    /// What `page_loaded` answers per page; and the pages that were asked, with the time they got.
     loaded: HashMap<usize, bool>,
     loaded_calls: Mutex<Vec<(usize, u64)>>,
     /// The button `default_button` names per window or sheet.
@@ -189,13 +165,11 @@ impl FakeSrc {
         self
     }
 
-    /// The source can report parents (like the real AX reader).
     fn with_parents(mut self) -> FakeSrc {
         self.parents_known = true;
         self
     }
 
-    /// The next reads of `el` answer these, in order, then fall back to the element's own attrs.
     fn script_reads(self, el: usize, replies: Vec<Result<RawAttrs, ReadErr>>) -> FakeSrc {
         self.read_script.lock().unwrap().insert(el, replies.into());
         self
@@ -205,7 +179,6 @@ impl FakeSrc {
         self.count(Kind::Read, el)
     }
 
-    /// The app reports element `el` as its focused element.
     fn with_focus(mut self, el: usize) -> FakeSrc {
         self.focus = FocusProbe::Element { el, secure: false };
         self
@@ -395,8 +368,7 @@ fn depth_of(s: &Snapshot, id: NodeId) -> usize {
     d
 }
 
-/// The structural invariants of `model.rs`, plus DFS pre-order numbering. Shared with the
-/// hardware tests.
+/// Shared with the hardware tests.
 pub(crate) fn check_invariants(s: &Snapshot) {
     if s.nodes.is_empty() {
         assert_eq!(s.focus, None, "an empty snapshot has no focus");
@@ -440,7 +412,6 @@ pub(crate) fn check_invariants(s: &Snapshot) {
             assert_eq!(n.id, NodeId(0), "only the root may lack a parent");
         }
     }
-    // Pre-order over `children` must visit the ids in order 0, 1, 2, ...
     let mut order = vec![];
     let mut stack = vec![NodeId(0)];
     while let Some(id) = stack.pop() {
@@ -459,23 +430,17 @@ pub(crate) fn check_invariants(s: &Snapshot) {
     }
 }
 
-/// `n` elements in a chain: 0 -> 1 -> ... -> n-1.
 fn chain(n: usize) -> Vec<Vec<usize>> {
     (0..n)
         .map(|i| if i + 1 < n { vec![i + 1] } else { vec![] })
         .collect()
 }
 
-/// Root 0 with `n` leaf children 1..=n.
 fn star(n: usize) -> Vec<Vec<usize>> {
     let mut k = vec![(1..=n).collect::<Vec<_>>()];
     k.extend((0..n).map(|_| vec![]));
     k
 }
-
-// ---------------------------------------------------------------------------
-// Basic shape and invariants
-// ---------------------------------------------------------------------------
 
 #[test]
 fn small_tree_comes_back_in_dfs_preorder_with_invariants() {
@@ -634,13 +599,6 @@ fn an_element_with_no_attributes_still_makes_a_node() {
     assert!(s.complete);
 }
 
-// ---------------------------------------------------------------------------
-// Focus and secure focus
-// ---------------------------------------------------------------------------
-
-// Focus comes from `AxNodeSource::focused` (the app's AXFocusedUIElement), not from the first
-// `RawAttrs::focused` in DFS order.
-
 #[test]
 fn the_focused_element_becomes_snapshot_focus() {
     let src = FakeSrc::new(&[vec![1, 2], vec![3], vec![], vec![]]).with_focus(3);
@@ -711,10 +669,6 @@ fn an_unfocused_password_field_is_not_secure_focus() {
     assert_eq!(s.focus, Some(NodeId(2)));
     assert!(!s.secure_focus);
 }
-
-// ---------------------------------------------------------------------------
-// focus comes from the app's AXFocusedUIElement
-// ---------------------------------------------------------------------------
 
 fn text_field_attrs(role: &str, subrole: Option<&str>) -> Result<RawAttrs, ReadErr> {
     Ok(RawAttrs {
@@ -817,12 +771,9 @@ fn a_focused_ordinary_field_outside_the_budget_is_no_secure_focus_and_no_focus()
     assert!(!s.secure_focus);
 }
 
-// ---- the probe's own secure bit is OR'd into the walk's decision -----------
-
 #[test]
 fn a_probe_that_saw_a_secure_field_wins_over_an_ordinary_walked_node() {
-    // The walk re-read element 1 as an ordinary text field (a race, or a role the probe saw
-    // differently): the probe said secure, so typing stays blocked.
+    // A race: the walk reads an ordinary field where the probe said secure, so typing stays blocked.
     let mut src = FakeSrc::new(&[vec![1], vec![]]).with_secure_focus(1, true);
     src.els[1].attrs = text_field_attrs("AXTextField", None);
     let s = run(&src, &unlimited());
@@ -882,7 +833,6 @@ fn a_focused_element_that_cannot_be_read_fails_closed() {
     assert_eq!(s.focus, None);
     assert!(s.secure_focus);
 
-    // Walked-but-failed (its read failed during the walk, so it has no node) is the same case.
     let mut src = FakeSrc::new(&[vec![1, 2], vec![], vec![]]).with_focus(1);
     src.els[1].attrs = Err(ReadErr::Gone);
     let s = run(&src, &unlimited());
@@ -928,8 +878,6 @@ fn the_focus_is_probed_once_per_walk_with_a_bounded_slice() {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(200))]
 
-    /// Whatever the tree (cycles, duplicates): the focus is the walked node of the probed element,
-    /// and an element the walk never reached is no focus (and, being an ordinary group, not secure).
     #[test]
     fn the_focus_is_the_walked_node_of_the_probed_element(w in arb_world(false), pick in 0usize..60) {
         let n = w.kids.len();
@@ -948,10 +896,6 @@ proptest! {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Secure role decision
-// ---------------------------------------------------------------------------
-
 fn text(s: &str) -> AttrProbe {
     AttrProbe::Text(s.to_string())
 }
@@ -960,7 +904,6 @@ fn text(s: &str) -> AttrProbe {
 fn secure_role_decision_table() {
     use AttrProbe::*;
     let secure = "AXSecureTextField";
-    // (role, subrole, secure?)
     let table: Vec<(AttrProbe, AttrProbe, bool)> = vec![
         (text(secure), Missing, true),
         (text(secure), text("AXTextField"), true),
@@ -1048,14 +991,9 @@ fn only_no_value_and_attribute_unsupported_codes_are_a_missing_attribute() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Enablement attempts: a timeout is never cached as a refusal
-// ---------------------------------------------------------------------------
-
 #[test]
 fn attr_attempt_table() {
     use AttrAttempt::*;
-    // (set code, read-back, expected)
     let table: [(i32, Option<bool>, AttrAttempt); 14] = [
         (0, Some(true), Accepted),
         (0, Some(false), Declined),
@@ -1104,7 +1042,6 @@ fn classify_enable_attempt_caches_only_what_the_app_really_answered() {
         classify_enable_attempt(&[Declined, Declined]),
         Some(EnableOutcome::Refused)
     );
-    // A timeout among the answers: not a refusal, so not cached (the next snapshot retries).
     assert_eq!(classify_enable_attempt(&[NoAnswer]), None);
     assert_eq!(classify_enable_attempt(&[Declined, NoAnswer]), None);
     assert_eq!(classify_enable_attempt(&[NoAnswer, NoAnswer]), None);
@@ -1124,10 +1061,6 @@ proptest! {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Action names: non-strings are dropped, strings kept
-// ---------------------------------------------------------------------------
 
 #[test]
 fn action_names_drop_non_strings_and_keep_the_rest_verbatim_in_order() {
@@ -1165,10 +1098,6 @@ proptest! {
         prop_assert_eq!(out.iter().collect::<Vec<_>>(), expect);
     }
 }
-
-// ---------------------------------------------------------------------------
-// Budgets: nodes, depth
-// ---------------------------------------------------------------------------
 
 #[test]
 fn node_budget_keeps_the_first_n_nodes_in_dfs_order() {
@@ -1254,10 +1183,6 @@ fn the_depth_budget_cuts_one_branch_and_keeps_the_others() {
     assert!(!s.complete);
 }
 
-// ---------------------------------------------------------------------------
-// Cycles and duplicates
-// ---------------------------------------------------------------------------
-
 #[test]
 fn a_cycle_back_to_an_ancestor_terminates_and_visits_each_element_once() {
     // 0 -> 1 -> 2 -> 0 (cycle) and 2 -> 1 (cycle)
@@ -1316,9 +1241,7 @@ fn elements_with_equal_keys_are_the_same_element() {
     assert_eq!(src.count(Kind::Read, 2), 0, "the alias is never read");
 }
 
-// ---------------------------------------------------------------------------
-// Different elements that share a CFHash (seen in Reminders)
-// ---------------------------------------------------------------------------
+// Different elements can share a CFHash (seen in Reminders).
 
 #[test]
 fn different_elements_sharing_a_hash_are_all_read() {
@@ -1357,8 +1280,7 @@ fn the_focus_is_the_focused_element_not_another_with_its_hash() {
 
 #[test]
 fn a_shared_hash_does_not_misplace_or_lose_the_focus_chain() {
-    // 0 -> [1, 2], 2 -> 3 -> 4; the walk stops at depth 1 and the focus is on 4. Its parent shares a
-    // hash with a walked node (1), then with the focus itself.
+    // The focus's parent shares a hash with a walked node (1), then with the focus itself.
     for (a, b) in [(1, 3), (3, 4)] {
         let src = FakeSrc::new(&[vec![1, 2], vec![], vec![3], vec![4], vec![]])
             .with_hash_collision(a, b)
@@ -1382,10 +1304,6 @@ fn a_siblings_place_is_found_among_others_with_its_hash() {
     assert_eq!(place(&[2, 3], 2), Some(0));
     assert_eq!(place(&[2, 3], 1), None);
 }
-
-// ---------------------------------------------------------------------------
-// Failures: a bad subtree does not abort its siblings
-// ---------------------------------------------------------------------------
 
 #[test]
 fn a_failed_read_drops_that_subtree_and_keeps_the_siblings() {
@@ -1482,10 +1400,6 @@ fn an_unreadable_root_gives_an_empty_incomplete_snapshot() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Time: read slice and the global deadline
-// ---------------------------------------------------------------------------
-
 #[test]
 fn the_default_budget_slices_reads_at_250_ms() {
     assert_eq!(READ_SLICE_MS, 250);
@@ -1545,8 +1459,7 @@ fn a_custom_read_slice_is_honoured() {
 
 #[test]
 fn children_calls_are_sliced_like_reads() {
-    // Total 450 ms, reads cost 200: root read 0..200, leaf e1 read 200..400, then the
-    // children call of e1 happens at 400 with only 50 ms left.
+    // The children call of e1 happens at 400 ms with only 50 ms left.
     let src = FakeSrc::new(&star(3)).with_costs(200, 0);
     run(&src, &budget(100, 100, 450));
     let calls = src.calls();
@@ -1568,8 +1481,7 @@ fn children_calls_are_sliced_like_reads() {
 
 #[test]
 fn running_past_the_deadline_returns_what_was_read_and_stops_calling() {
-    // Root + nine leaves, each read costs 200 ms, total 700 ms.
-    // t=0 root ok (0..200), leaf1 ok (..400), leaf2 ok (..600), leaf3 gets 100 ms and times out at 700.
+    // Root, leaf1 and leaf2 take 200 ms each; leaf3 gets 100 ms and times out at 700.
     let src = FakeSrc::new(&star(9)).with_costs(200, 0);
     let s = run(&src, &budget(100, 100, 700));
     check_invariants(&s);
@@ -1597,8 +1509,7 @@ fn a_zero_total_budget_does_no_reads() {
 
 #[test]
 fn a_deadline_hit_in_children_keeps_the_node_and_what_came_before() {
-    // Root reads fine (0..100); its children call gets 200 ms, needs 5 s and times out at the
-    // global deadline (300 ms).
+    // The children call needs 5 s, gets 200 ms and times out at the global deadline.
     let src = FakeSrc::new(&star(3)).with_costs(100, 5_000);
     let s = run(&src, &budget(100, 100, 300));
     assert_eq!(titles(&s), ["e0"]);
@@ -1606,10 +1517,6 @@ fn a_deadline_hit_in_children_keeps_the_node_and_what_came_before() {
     check_invariants(&s);
     assert_eq!(src.count(Kind::Read, 1), 0);
 }
-
-// ---------------------------------------------------------------------------
-// Properties
-// ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug)]
 struct World {
@@ -1692,7 +1599,6 @@ proptest! {
         // Elements beyond a budget are not read: only failed reads may exceed it.
         let ok_reads = src.calls().iter().filter(|c| c.kind == Kind::Read && !w.read_fail[c.el]).count();
         prop_assert!(ok_reads <= max_nodes, "{ok_reads} successful reads for a budget of {max_nodes}");
-        // Every element once at most, whatever the cycles and duplicates.
         for el in 0..w.kids.len() {
             prop_assert!(src.count(Kind::Read, el) <= 1, "element {el} read twice");
             prop_assert!(src.count(Kind::Children, el) <= 1, "element {el} expanded twice");
@@ -1717,7 +1623,6 @@ proptest! {
         let src = build(&w);
         let s = run(&src, &unlimited());
         check_invariants(&s);
-        // An element with a healthy chain of ancestors (first-visit tree) is present.
         // Root never fails here, so the snapshot is never empty.
         prop_assert!(!s.nodes.is_empty());
         let has_failure = w.read_fail.iter().chain(&w.kids_fail).any(|f| *f);
@@ -1748,17 +1653,11 @@ proptest! {
             prop_assert_eq!(c.slice_ms, (total - c.at_ms).min(READ_SLICE_MS), "{:?}", c);
         }
         if s.complete {
-            // Complete means nothing was dropped: the node set is the full oracle tree
-            // cut by the node budget only when that budget was not hit.
             prop_assert_eq!(s.nodes.len(), oracle_order(&w.kids).len().min(max_nodes));
             prop_assert!(oracle_order(&w.kids).len() <= max_nodes);
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// classify_app and the enablement plan
-// ---------------------------------------------------------------------------
 
 fn facts(pid: i32, start: u64, bundle: &str, frameworks: &[&str]) -> AppFacts {
     AppFacts {
@@ -1856,8 +1755,6 @@ fn enabled_is_remembered_per_pid_and_start_time() {
 
 #[test]
 fn a_refusal_is_not_retried_inside_the_retry_window() {
-    // It is retried once `ENABLE_RETRY_MS` has passed (see the tests below); before that the
-    // same snapshots never write to the app again.
     let mut c = EnableCache::new();
     let chrome = facts(300, 5, "com.google.Chrome", &[]);
     assert!(matches!(c.plan(&chrome, 0), EnablePlan::Attempt(_)));
@@ -1865,7 +1762,6 @@ fn a_refusal_is_not_retried_inside_the_retry_window() {
     for _ in 0..5 {
         assert_eq!(c.plan(&chrome, 1_000), EnablePlan::Refused);
     }
-    // A different app, and the same pid after a restart, still get their attempt.
     assert!(matches!(
         c.plan(&facts(301, 5, "com.google.Chrome", &[]), 0),
         EnablePlan::Attempt(_)
@@ -1937,10 +1833,6 @@ fn many_pids_stay_independent() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// A Chromium that refused is asked again after a minute; the web area decides the outcome
-// ---------------------------------------------------------------------------
-
 const BOTH_SWITCHES: [&str; 2] = ["AXManualAccessibility", "AXEnhancedUserInterface"];
 
 #[test]
@@ -1973,7 +1865,6 @@ fn the_window_runs_from_when_the_refusal_was_recorded() {
     c.record(300, 5, EnableOutcome::Refused, 10_000);
     assert_eq!(c.plan(&chrome, 69_999), EnablePlan::Refused);
     assert!(matches!(c.plan(&chrome, 70_000), EnablePlan::Attempt(_)));
-    // A second refusal starts a new window of its own.
     c.record(300, 5, EnableOutcome::Refused, 70_000);
     assert_eq!(c.plan(&chrome, 129_999), EnablePlan::Refused);
     assert!(matches!(c.plan(&chrome, 130_000), EnablePlan::Attempt(_)));
@@ -2095,10 +1986,6 @@ proptest! {
         prop_assert_eq!(enable_outcome(&attempts, false), classify_enable_attempt(&attempts));
     }
 }
-
-// ---------------------------------------------------------------------------
-// may_set_value and inside_web_area
-// ---------------------------------------------------------------------------
 
 fn sv(role: &str, kind: AppKind, in_web: bool, settable: bool) -> SetValueFacts {
     SetValueFacts {
@@ -2298,10 +2185,6 @@ fn inside_web_area_follows_the_ancestors() {
     assert!(inside_web_area(&s, NodeId(5)));
 }
 
-// ---------------------------------------------------------------------------
-// Chromium embedders (WebView2, CEF) are Chromium-like, so their accessibility is switched on.
-// ---------------------------------------------------------------------------
-
 #[test]
 fn webview2_and_cef_embedders_are_chromium() {
     let cases: &[(&str, &[&str])] = &[
@@ -2383,13 +2266,6 @@ fn electron_still_wins_over_an_embedded_webview2() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// The focused element is in the snapshot even when the walk budget stopped before it. The
-// source reports parents (`AxNodeSource::parent`), the walker climbs from the focused element to a
-// walked node and appends that chain, so `focus` is `Some` and the parent links resolve.
-// ---------------------------------------------------------------------------
-
-/// Titles from `id` up to the root.
 fn ancestors_titles(s: &Snapshot, id: NodeId) -> Vec<String> {
     let mut out = vec![];
     let mut cur = s.nodes[id.0 as usize].parent;
@@ -2401,8 +2277,7 @@ fn ancestors_titles(s: &Snapshot, id: NodeId) -> Vec<String> {
     out
 }
 
-/// Links only: ids are positions, `parent` and `children` are inverse, every node reaches the root.
-/// (Appended ancestors may break DFS numbering; the focus chain is added after the walk.)
+/// Links only: the focus chain is added after the walk, so DFS numbering may not hold.
 fn check_links(s: &Snapshot) {
     for (i, n) in s.nodes.iter().enumerate() {
         assert_eq!(n.id, NodeId(i as u32), "nodes[{i}].id");
@@ -2443,7 +2318,6 @@ fn a_focused_element_below_the_depth_budget_is_added_with_its_ancestor_chain() {
     assert!(!s.complete, "the budget still dropped nodes");
     assert!(!s.secure_focus);
     check_links(&s);
-    // The actuator acts on these elements: one per node, the focus node's is the focused element.
     assert_eq!(els.len(), s.nodes.len());
     assert_eq!(els[f.0 as usize], 4);
     for (n, el) in s.nodes.iter().zip(&els) {
@@ -2493,8 +2367,7 @@ fn a_focused_ordinary_field_beyond_the_budget_is_in_the_snapshot_and_not_secure(
 
 #[test]
 fn a_focus_chain_that_cannot_be_resolved_adds_nothing_but_keeps_the_secure_decision() {
-    // Element 3's parent cannot be read: the chain never reaches a walked node, so there is no honest
-    // place for the focus. No orphans are added; a password field there still blocks typing.
+    // No orphans are added for a chain that ends nowhere; a password field there still blocks typing.
     for secure in [false, true] {
         let mut src = FakeSrc::new(&chain(5)).with_parents().with_focus(4);
         src.parent_override.insert(3, None);
@@ -2534,8 +2407,7 @@ fn a_very_deep_focus_climb_is_bounded() {
 
 #[test]
 fn a_slow_focus_climb_stops_at_its_own_time_budget_and_adds_nothing() {
-    // Every `parent` read takes its whole slice (a busy app). 200 of them would
-    // hold the snapshot for 50 s; the climb has its own deadline of a few slices.
+    // A busy app: 200 parent reads of a whole slice each would hold the snapshot for 50 s.
     let mut src = FakeSrc::new(&chain(5000)).with_parents().with_focus(4999);
     src.parent_cost_ms = READ_SLICE_MS;
     let s = run(&src, &budget(100, 1, BIG));
@@ -2554,9 +2426,7 @@ fn a_slow_focus_climb_stops_at_its_own_time_budget_and_adds_nothing() {
 
 #[test]
 fn a_fast_but_endless_focus_climb_stops_near_the_depth_budget() {
-    // Costless reads, so only the step cap bounds it: a real focus is at most about `max_depth` levels (plus a few of
-    // slack) below the root. The cap must still reach a chain a few levels deeper than a tiny
-    // `max_depth` (the 4-step chain test above uses max_depth 1).
+    // Costless reads, so only the step cap bounds the climb.
     let src = FakeSrc::new(&chain(5000)).with_parents().with_focus(4999);
     let s = run(&src, &budget(100, 10, BIG));
     let calls = src.parent_calls.lock().unwrap().len();
@@ -2590,14 +2460,8 @@ fn a_focus_that_is_already_in_the_snapshot_costs_no_parent_reads() {
     assert!(src.parent_calls.lock().unwrap().is_empty());
 }
 
-// ---------------------------------------------------------------------------
-// A role read that times out is retried once before it counts as a secure field. A real
-// secure field, and every other failure, stays secure at once.
-// ---------------------------------------------------------------------------
-
 #[test]
 fn a_timed_out_focus_read_outside_the_snapshot_is_retried_once() {
-    // (script for the focused element's reads, secure?, expected reads)
     type Reply = Result<RawAttrs, ReadErr>;
     let ok = || -> Reply { text_field_attrs("AXTextArea", None) };
     let secure = || -> Reply { text_field_attrs("AXSecureTextField", None) };
@@ -2686,7 +2550,7 @@ fn probed(role: &str, subrole: Option<&str>) -> RoleRead {
     }
 }
 
-/// Runs `secure_with_one_retry` over the scripted reads; panics when it reads more often than scripted.
+/// Panics when `secure_with_one_retry` reads more often than scripted.
 fn secure_over(reads: Vec<RoleRead>) -> (bool, usize) {
     let n = reads.len();
     let mut q: std::collections::VecDeque<RoleRead> = reads.into();
@@ -2770,7 +2634,6 @@ fn only_a_timeout_is_retried_every_other_read_failure_fails_closed_at_once() {
 
 #[test]
 fn a_snapshot_with_a_secure_walked_focus_never_re_reads_it() {
-    // The walked node already carries the role: a secure field in the snapshot is secure with no retry.
     let mut src = FakeSrc::new(&[vec![1], vec![]]).with_focus(1);
     src.els[1].attrs = text_field_attrs("AXSecureTextField", None);
     let s = run(&src, &unlimited());
@@ -2791,12 +2654,7 @@ fn a_snapshot_without_web_areas_has_none() {
     }
 }
 
-// ---- the web-area poll belongs to the FIRST attempt only ----------------------------
-// The poll after the enable switches (a wait for the web tree to build) runs for the first attempt on a
-// (pid, start_time) only, not on the 60 s retries: a retry that is refused again must not stall the walk.
-// `poll_after_attempt(attempts, is_retry)` = `!is_retry && poll_after(attempts)`;
-// `EnableCache::is_retry(&self, pid, start_time)` is true when a refusal is on record for that pair
-// (the caller reads it before `record`ing the new outcome). `poll_after` itself stays as it is.
+// The wait for the web tree runs on the first attempt only: a retry that is refused again must not stall the walk.
 
 #[test]
 fn a_retry_never_polls_whatever_the_switches_said() {
@@ -2845,13 +2703,11 @@ fn the_cache_knows_a_retry_from_a_first_attempt() {
         c.is_retry(300, 5),
         "a refusal is on record: the next attempt is a retry"
     );
-    // Also when the window has passed and the plan says Attempt again.
     assert!(matches!(
         c.plan(&chrome, ENABLE_RETRY_MS),
         EnablePlan::Attempt(_)
     ));
     assert!(c.is_retry(300, 5));
-    // A refused retry stays a retry.
     c.record(300, 5, EnableOutcome::Refused, ENABLE_RETRY_MS);
     assert!(c.is_retry(300, 5));
 }
@@ -2877,8 +2733,7 @@ fn an_enabled_app_is_not_a_retry() {
 
 #[test]
 fn an_attempt_that_got_no_answer_is_still_a_first_attempt() {
-    // `enable_outcome(.., false)` is None for a pure no-answer: nothing is recorded, so the next
-    // snapshot's attempt is the first that got an answer and may poll.
+    // A pure no-answer records nothing, so the next attempt may still poll.
     let mut c = EnableCache::new();
     if let Some(o) = enable_outcome(&[NoAnswer], false) {
         c.record(300, 5, o, 0);
@@ -2908,8 +2763,7 @@ fn a_focus_whose_parent_is_the_app_itself_is_put_under_the_window() {
 
 #[test]
 fn a_focus_that_cannot_be_read_for_a_moment_is_asked_again_before_it_counts_as_secure() {
-    // An app that is just opening a sheet does not answer in time: one unanswered
-    // question must not make the whole screen look like a password prompt.
+    // An app just opening a sheet does not answer in time: that must not make the screen a password prompt.
     let src = FakeSrc::new(&star(4)).with_focus(2);
     *src.focus_script.lock().unwrap() = vec![FocusProbe::Unreadable, FocusProbe::Unreadable];
     let s = run(&src, &unlimited());
@@ -2942,8 +2796,7 @@ fn a_focus_in_another_window_is_not_put_under_this_one() {
     assert_eq!(s.nodes.len(), 2);
 }
 
-/// macOS 27 drops the content of a sidebar row out of view while the next rows are read: the element is
-/// gone, the cell around it is not, and reading the cell again brings an element of the same name.
+/// macOS 27 recycles the content of a sidebar row out of view: reading its cell again brings an element of that name.
 #[test]
 fn an_element_that_was_recycled_is_found_again_by_its_name() {
     // list 0 > row 1 > cell 2 > (button 3, button 4), row 5 > button 6
@@ -3008,7 +2861,7 @@ fn an_element_that_was_recycled_is_found_again_by_its_name() {
     src.els[2].kids = Ok(vec![7, 7]);
     assert_eq!(find_again(&src, &nodes, &elements, NodeId(4), until), None);
 
-    // Only in its own row: with that gone too, the same name in the list is another control.
+    // With its cell gone too, the same name in the list is another control.
     src.els[2].attrs = Err(ReadErr::Gone);
     src.els[1].attrs = Err(ReadErr::Gone);
     src.els[5].kids = Ok(vec![7]);
@@ -3023,7 +2876,6 @@ fn a_walk_that_a_budget_ended_is_cut_and_one_with_a_failed_read_is_not() {
     let deep = |max| run(&FakeSrc::new(&chain(4)), &budget(100, max, BIG));
     assert!(deep(2).cut, "depth");
     assert!(!deep(3).cut);
-    // Time: between two elements, in a list of children, at the very last element, and at once.
     let slow = |read, kids, total| {
         let src = FakeSrc::new(&star(2)).with_costs(read, kids);
         run(&src, &budget(100, 100, total))
@@ -3043,11 +2895,9 @@ fn a_walk_that_a_budget_ended_is_cut_and_one_with_a_failed_read_is_not() {
     src.els[1].attrs = Err(ReadErr::Timeout);
     assert!(run(&src, &unlimited()).cut);
     src.els[1].attrs = Err(ReadErr::Gone);
-    // A list of children that did not come in time is a part of the tree of unknown size.
     src.els[2].kids = Err(ReadErr::Timeout);
     assert!(run(&src, &unlimited()).cut);
     src.els[2].kids = Ok(vec![]);
-    // Nothing was read: nothing is known about what is there.
     src.root = Err(ReadErr::Denied);
     assert!(run(&src, &unlimited()).cut);
 }
@@ -3088,7 +2938,6 @@ fn a_walk_in_time_gives_the_focus_only_what_is_left_of_its_time() {
             .with_costs(20, 0)
     };
     let small = budget(3, 100, 125);
-    // The probe itself, the read of the focused element, and the climb from it.
     let mut probe = src();
     probe.focus_cost_ms = 5_000;
     let mut read = src();
@@ -3106,15 +2955,11 @@ fn a_walk_in_time_gives_the_focus_only_what_is_left_of_its_time() {
     assert!(got.focus.is_some() && !got.secure_focus);
 }
 
-// ---------------------------------------------------------------------------
-// What is in view is read first
-// ---------------------------------------------------------------------------
-
 fn at(x: f64, y: f64, w: f64, h: f64) -> Rect {
     Rect { x, y, w, h }
 }
 
-/// A window of 400 x 300 at the origin around `kids` (elements 1 and on, as in `FakeSrc::new`).
+/// A window of 400 x 300 at the origin.
 fn window(kids: &[Vec<usize>]) -> FakeSrc {
     FakeSrc::new(kids).with_frame(0, at(0.0, 0.0, 400.0, 300.0))
 }
@@ -3137,8 +2982,7 @@ fn scrolled_rows() -> FakeSrc {
     src
 }
 
-/// 0 window; 1 table with a header (2, with the button 3) and then `n` rows of one cell each; row `i` is
-/// element `4 + 2 * i`, its cell the one after. The rows `seen` stand in the window.
+/// 0 window, 1 table, 2 header, 3 its button; row `i` is element `4 + 2 * i`, its cell the one after.
 fn long_table(n: usize, seen: std::ops::Range<usize>) -> FakeSrc {
     let mut kids = vec![vec![1], vec![], vec![3], vec![]];
     for i in 0..n {
@@ -3163,7 +3007,6 @@ fn rows(i: std::ops::Range<usize>) -> Vec<usize> {
     i.map(|i| 4 + 2 * i).collect()
 }
 
-/// The cells of the rows `i` that are in the snapshot.
 fn cells(s: &Snapshot, i: std::ops::Range<usize>) -> usize {
     let have = titles(s);
     i.filter(|i| have.contains(&format!("e{}", 5 + 2 * i)))
@@ -3175,11 +3018,9 @@ fn what_is_in_view_is_read_before_the_budget_ends_the_walk() {
     let src = scrolled_rows();
     let s = run(&src, &budget(6, 100, BIG));
     check_invariants(&s);
-    // In the order of the page, not of the reading.
     assert_eq!(titles(&s), ["e0", "e1", "e2", "e6", "e7", "e3"]);
     assert!(s.cut && !s.complete);
     assert!(!s.view_cut, "only what is scrolled away is missing");
-    // With more room the rest follows from the top.
     let s = run(&scrolled_rows(), &budget(8, 100, BIG));
     assert_eq!(titles(&s), ["e0", "e1", "e4", "e5", "e2", "e6", "e7", "e3"]);
     assert!(s.cut && !s.view_cut);
@@ -3199,14 +3040,12 @@ fn a_cut_in_what_is_in_view_is_said() {
         assert!(s.cut && !s.complete);
         assert!(s.view_cut, "{total} ms");
     }
-    // One element that did not answer, in view and not.
     for (el, in_view) in [(6, true), (8, false)] {
         let mut src = scrolled_rows();
         src.els[el].attrs = Err(ReadErr::Timeout);
         let s = run(&src, &unlimited());
         assert_eq!((s.cut, s.view_cut), (true, in_view), "e{el}");
     }
-    // One that said what it is, and not what can be done with it.
     for (el, in_view) in [(6, true), (8, false)] {
         let mut src = scrolled_rows();
         src.els[el].attrs.as_mut().unwrap().late = true;
@@ -3292,7 +3131,6 @@ fn a_list_hides_what_is_scrolled_out_of_it_and_a_menu_reaches_beyond_the_window(
         assert_eq!(titles(&s), have, "{menu}");
         assert!(s.cut && !s.view_cut);
     }
-    // A plain group hides nothing, and lies outside of the window itself.
     let s = run(&src("AXGroup", "AXGroup"), &budget(8, 100, BIG));
     assert_eq!(titles(&s), ["e0", "e1", "e3", "e5", "e4", "e6", "e2", "e7"]);
     assert!(s.cut && !s.view_cut);
@@ -3324,9 +3162,8 @@ fn the_rows_an_app_says_are_in_view_are_read_before_the_others() {
         src.in_view.insert(1, said);
         src
     };
-    // The 199 rows above, one of which may float in view, are looked at after what is in view.
+    // One of the 199 rows above may float in view.
     let above = 199;
-    // Window, table, header with its button, 20 rows with a cell, and the rows next to them.
     let src = table();
     let s = run(&src, &budget(46, 100, BIG));
     check_invariants(&s);
@@ -3340,7 +3177,6 @@ fn the_rows_an_app_says_are_in_view_are_read_before_the_others() {
     let s = run(&table(), &budget(45 + above, 100, BIG));
     assert!(s.view_cut);
 
-    // At the top of the list there are none, and the ones below are known.
     let mut src = long_table(500, 0..20);
     let (of, shown) = (Some(rows(0..500)), rows(0..20));
     src.in_view.insert(1, InView { of, shown });
@@ -3354,13 +3190,11 @@ fn the_rows_an_app_says_are_in_view_are_read_before_the_others() {
     let s = run(&src, &budget(46, 100, BIG));
     assert_eq!(cells(&s, 200..220), 20);
 
-    // The rows are the children here, all of them.
     let mut src = table();
     src.in_view.get_mut(&1).unwrap().of = None;
     let s = run(&src, &budget(100, 100, BIG));
     assert_eq!(cells(&s, 200..220), 20);
 
-    // A short list is not asked about.
     let src = long_table(MANY_KIDS - 1, 0..10);
     run(&src, &unlimited());
     assert!(src.in_view_calls.lock().unwrap().is_empty());
@@ -3390,16 +3224,13 @@ fn a_wrong_answer_about_what_is_in_view_is_not_used() {
             }
             src
         };
-        // Room for every row, but not for every cell.
         let s = run(&table(), &budget(140, 100, BIG));
         check_invariants(&s);
         assert_eq!(cells(&s, 80..90), 10, "{why}");
         assert!(s.cut && !s.view_cut, "{why}");
-        // Too little room for the rows: one of them, or the header, may be in view and is missing.
         let s = run(&table(), &budget(60, 100, BIG));
         assert!(s.view_cut, "{why}");
     }
-    // A hole in the answer.
     let mut src = long_table(120, 80..90);
     let shown = [rows(80..83), rows(87..90)].concat();
     src.in_view.insert(1, InView { of: None, shown });
@@ -3412,7 +3243,6 @@ fn a_walk_of_real_screens_that_fits_is_the_same_as_ever() {
     for line in include_str!("plan/fixtures/steps-cases.jsonl").lines() {
         let case: serde_json::Value = serde_json::from_str(line).unwrap();
         let controls = case["controls"].as_array().unwrap();
-        // The controls in groups of four, in a window that shows the upper half of them.
         let n = controls.len();
         let mut kids: Vec<Vec<usize>> = vec![(n + 1..=n + n.div_ceil(4)).collect()];
         kids.extend(vec![vec![]; n]);
@@ -3455,8 +3285,6 @@ fn a_walk_of_real_screens_that_fits_is_the_same_as_ever() {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(300))]
 
-    /// Whatever the places, the cycles and the answers about what is in view: a tree that fits is the tree
-    /// in the order of the app, and one that does not fit never costs more reads.
     #[test]
     fn the_order_of_reading_never_shows_in_the_result(
         w in arb_world(false),
@@ -3468,7 +3296,6 @@ proptest! {
     ) {
         let mut kids = w.kids.clone();
         if many {
-            // A list of a hundred, with leaves of the rest of the tree among them.
             let n = kids.len();
             kids[n - 1].extend(n..n + 100);
             kids.extend((0..100).map(|i| vec![i % n, n + (i * 7) % 100]));
@@ -3496,7 +3323,6 @@ proptest! {
         let s = run(&src, &budget(max_nodes, max_depth, BIG));
         check_invariants(&s);
         prop_assert!(s.nodes.len() <= max_nodes);
-        // The second look at the frames reads nothing new.
         prop_assert!(src.seen.lock().unwrap().len() <= max_nodes);
         prop_assert!(s.nodes.iter().all(|n| depth_of(&s, n.id) <= max_depth));
         prop_assert_eq!(s.cut, !s.complete);
@@ -3507,7 +3333,7 @@ proptest! {
     }
 }
 
-// ---- `view_cut` is false only when it is known ----------------------------------------------------
+// `view_cut` is false only when it is known.
 
 #[test]
 fn what_is_inside_something_out_of_view_may_be_in_view() {
@@ -3522,7 +3348,6 @@ fn what_is_inside_something_out_of_view_may_be_in_view() {
     let s = run(&page("AXGroup"), &budget(3, 100, BIG));
     assert!(s.cut && s.view_cut);
     assert!(!run(&page("AXGroup"), &budget(4, 100, BIG)).cut);
-    // The same by depth, and by time.
     assert!(run(&page("AXGroup"), &budget(100, 1, BIG)).view_cut);
     let slow = page("AXGroup").with_costs(100, 0);
     assert!(run(&slow, &budget(100, 100, 300)).view_cut);
@@ -3575,7 +3400,7 @@ fn a_long_page_whose_parts_were_all_looked_into_is_not_cut_in_view() {
 
 #[test]
 fn an_answer_that_no_place_confirms_is_not_used() {
-    // The app always names the first ten rows; these, or all rows, do not say where they are.
+    // The app always names the first ten rows.
     for silent in [10, 100] {
         let mut src = long_table(100, 50..60);
         for row in rows(0..silent) {
@@ -3621,7 +3446,6 @@ fn a_header_that_the_answer_leaves_out_is_not_taken_for_out_of_view() {
     let s = run(&table(), &budget(100, 100, BIG));
     assert!(!titles(&s).contains(&"e2".into()));
     assert!(s.view_cut);
-    // Every row was looked at: what is missing are cells of rows out of view.
     let s = run(&table(), &budget(530, 100, BIG));
     assert!(titles(&s).contains(&"e3".into()));
     assert!(s.cut && !s.view_cut);
@@ -3644,9 +3468,7 @@ fn the_controls_of_the_window_do_not_vouch_for_the_places_of_an_app() {
         run(&src, &budget(4, 100, BIG))
     };
     assert!(app(0).cut && app(0).view_cut);
-    // A button of the app itself does.
     assert!(app(2).cut && !app(2).view_cut);
-    // Something without a place does not.
     let src = window(&[vec![1, 2], vec![3], vec![], vec![]])
         .with_frame(1, at(5_000.0, 5_000.0, 400.0, 40.0));
     let s = run(&with_role(src, 1, "AXRow"), &budget(3, 100, BIG));
@@ -3660,7 +3482,6 @@ fn an_element_in_view_that_cannot_be_read_is_missing_in_view() {
             let mut src = scrolled_rows();
             src.els[el].attrs = Err(err);
             let s = run(&src, &unlimited());
-            // `cut` is still about budgets and answers that did not come.
             assert_eq!((s.complete, s.cut), (false, false));
             assert_eq!(s.view_cut, in_view, "e{el} {err:?}");
         }
@@ -3745,7 +3566,6 @@ fn a_toolbar_does_not_vouch_for_a_page_in_which_nothing_is_in_view() {
     let s = run(&src, &budget(5, 100, BIG));
     assert_eq!(titles(&s), ["e0", "e1", "e2", "e3", "e4"]);
     assert!(s.cut && s.view_cut);
-    // Its scroll bar is no content.
     let mut src = page(area).with_frame(1, at(390.0, 40.0, 10.0, 260.0));
     src.els[0].kids = Ok(vec![3]);
     src.els[3].kids = Ok(vec![1, 4]);
@@ -3768,7 +3588,6 @@ fn a_page_that_moves_during_the_walk_may_hide_what_came_into_view() {
     // What is in view stays where it is, like the header and the footer of a page.
     assert!(moved(&[1, 3, 4, 5, 8, 9], 4));
     assert!(!moved(&[1, 3, 4, 5, 8, 9], 6), "after the walk");
-    // One of them is gone when it is looked at again.
     let mut gone = scrolled_rows().els[6].attrs.clone();
     gone.as_mut().unwrap().title = "e6".into();
     let src = scrolled_rows().script_reads(6, vec![gone, Err(ReadErr::Gone)]);
@@ -3785,7 +3604,6 @@ fn the_second_look_takes_one_slice_at_most() {
     };
     let (view_cut, took) = total(1, BIG);
     assert!(!view_cut && (1..=6).contains(&took), "{took} ms");
-    // Too slow to look at all of them, or no time left: not known.
     assert_eq!(total(100, BIG), (true, READ_SLICE_MS));
     assert_eq!(total(100, 700), (true, 100));
     assert_eq!(total(100, 600), (true, 0));
@@ -3815,11 +3633,9 @@ fn a_row_that_floats_above_the_others_is_not_taken_for_out_of_view() {
     // An old answer that ends with it.
     let s = run(&table(140..151), &budget(46, 100, BIG));
     assert!(s.view_cut);
-    // The row after it is above the view, so it does not end what is in view, also with all above it read.
     let s = run(&table(140..151), &budget(170, 100, BIG));
     assert_eq!((cells(&s, 150..151), cells(&s, 200..220)), (1, 0));
     assert!(s.cut && s.view_cut);
-    // With the rows above looked at, it is there, and the ones below are known.
     let s = run(&table(200..220), &budget(246, 100, BIG));
     assert_eq!(cells(&s, 150..151), 1);
     assert!(s.cut && !s.view_cut);
@@ -3928,8 +3744,6 @@ fn a_snapshot_that_does_not_say_what_is_missing_is_not_taken_for_whole() {
     assert!(s.view_cut);
 }
 
-/// A process list: a toolbar, 700 rows of 12 cells with a text each, 40 of them in view, the columns
-/// and the header with its buttons.
 #[test]
 fn a_process_list_is_cut_only_out_of_view() {
     let (n, cells, seen) = (700, 12, 300..340);
@@ -3991,7 +3805,7 @@ fn a_process_list_is_cut_only_out_of_view() {
     assert!(s.cut && !s.view_cut);
 }
 
-/// A tree for `view_cut_is_never_wrongly_false`: `real` is where an element is, whether it says so or not.
+/// `real` is where an element is, whether it says so or not.
 #[derive(Clone, Debug)]
 struct Scene {
     kids: Vec<Vec<usize>>,
@@ -3999,12 +3813,10 @@ struct Scene {
     real: Vec<Rect>,
     says_place: Vec<bool>,
     fails: Vec<Option<ReadErr>>,
-    /// The table, its rows, and what it answers.
     table: usize,
     rows: std::ops::Range<usize>,
     answer: Option<(bool, Vec<usize>)>,
-    /// The app gives wrong places for all that is inside this part, so far off that none of it seems in view: wrong
-    /// places that look right cannot be noticed.
+    /// Wrong places so far off that none seems in view: ones that look right cannot be noticed.
     wrong: Option<usize>,
     /// All that is inside this part moves once so many elements were read.
     moves: Option<(usize, usize, f64)>,
@@ -4057,7 +3869,6 @@ fn arb_scene() -> impl Strategy<Value = Scene> {
                 };
                 // One of the rows above may stay at the top.
                 let floats = floats.filter(|_| top > 0).map(|f| f % top.min(n));
-                // The table comes first or last, in the window or in a scroll area of it.
                 let table = |add: &mut dyn FnMut(
                     usize,
                     &'static str,
@@ -4181,7 +3992,7 @@ impl Scene {
         src
     }
 
-    /// The elements that are really in view, and of each the page that it is in (a page is in the one around it).
+    /// Also the page each element is in (a page is in the one around it).
     fn really_in_view(&self) -> (Vec<usize>, Vec<Option<usize>>) {
         let (mut found, mut page_of) = (vec![], vec![None; self.kids.len()]);
         let mut open = vec![(0, Some((0.0, 300.0)), None)];
@@ -4209,17 +4020,13 @@ impl Scene {
         (found, page_of)
     }
 
-    /// The elements that nothing shows to be out of view at the end of a walk that read `read` elements, worked
-    /// out from the whole tree and the real places: the ones with a place inside the window and every part
-    /// that hides what is outside of it, and the ones without a place. Two things count as shown: what is
-    /// inside a row or a scroll area out of view (not a row of a web page, whose head may stay), and, the known
-    /// gap, what is two levels or more inside a part out of view.
+    /// Out of view counts as shown for what is inside a row or scroll area out of view (not a web page's row, whose
+    /// head may stay) and, the known gap, for what is two levels or more inside a part out of view.
     fn may_be_in_view(&self, read: usize) -> Vec<usize> {
         let mut found = vec![];
         let moved = self.moves.filter(|(_, after, _)| read > *after);
         let (moved, down) = moved.map_or((HashSet::new(), 0.0), |(p, _, d)| (self.inside(p), d));
-        // Element, the edges it can be seen between, whether its parent is out of view, and whether it is on
-        // a web page.
+        // (element, edges it can be seen between, parent out of view, on a web page)
         let mut open = vec![(0, Some((0.0, 300.0)), false, false)];
         while let Some((el, seen, parent_out, web)) = open.pop() {
             // The rows are in order: with their answer the place of one is known by the others.
@@ -4285,13 +4092,10 @@ proptest! {
     }
 }
 
-// ---- A page says what is in view in it --------------------------------------------------------------
-
-/// A page as long as those of video sites and shops: `cards` cards of 13 elements on three levels, each row of
-/// three 200 points below the last, `down` rows scrolled away. 0 window -> [1 toolbar -> 2, 3 page -> 4 list].
+/// A long page: cards of 13 elements, rows of three 200 points apart, `down` rows scrolled away.
+/// 0 window -> [1 toolbar -> 2, 3 page -> 4 list].
 struct LongPage {
     src: FakeSrc,
-    /// All that is in view in the page, itself included.
     shown: Vec<usize>,
 }
 
@@ -4339,7 +4143,6 @@ fn long_page(cards: usize, down: usize) -> LongPage {
 fn a_long_page_whose_visible_part_was_read_is_not_cut_in_view() {
     for down in [0, 20] {
         let page = || long_page(500, down);
-        // Without its answer nobody knows what is in the parts that were not looked into.
         let s = run(&page().src, &WalkBudget::default());
         assert!(s.cut && s.view_cut, "{down}");
 
@@ -4351,14 +4154,13 @@ fn a_long_page_whose_visible_part_was_read_is_not_cut_in_view() {
         let have = titles(&s);
         assert!(page.shown.iter().all(|el| have.contains(&format!("e{el}"))));
         assert!(s.cut && !s.complete && !s.view_cut, "{down}");
-        // Asked once, for no longer than its slice, and what it named was there.
         assert_eq!(*page.src.page_calls.lock().unwrap(), [(3, PAGE_SLICE_MS)]);
         assert_eq!(page.src.seen.lock().unwrap().len(), 1_500);
     }
 }
 
-/// Chrome cuts what lies outside of the view to its edges: no height at the lower one, one point at the upper one (of
-/// 3,740 such frames none was the other way round).
+/// Chrome cuts what is out of view to no height at the lower edge and one point at the upper one (none of 3,740 such
+/// frames was the other way round).
 #[test]
 fn what_chrome_cuts_to_nothing_at_the_lower_edge_is_out_of_view() {
     for down in [0, 20] {
@@ -4382,10 +4184,9 @@ fn what_chrome_cuts_to_nothing_at_the_lower_edge_is_out_of_view() {
     }
 }
 
-/// Without a height there are also the boxes of what is in view: links around pictures, and what holds a bar.
+/// Boxes of what is in view can have no height too: links around pictures, and what holds a bar.
 #[test]
 fn what_has_no_height_elsewhere_on_a_page_may_hold_something_in_view() {
-    // Window -> page -> [a long part, a box -> a group -> a button].
     let kids = [
         vec![1],
         vec![2, 3],
@@ -4462,7 +4263,7 @@ fn an_answer_of_a_page_that_does_not_fit_what_was_read_is_not_used() {
         p.shown.push(far);
         p.src.els[far].attrs = Err(ReadErr::Gone);
     }));
-    // Text for screen readers alone is one point large, and nothing that anybody sees.
+    // Text for screen readers alone is one point large.
     assert!(!view_cut(&|p| stays(p, Some(at(0.0, 250.0, 1.0, 1.0)))));
     // Too many of them to look at.
     assert!(view_cut(&|p| {
@@ -4471,9 +4272,7 @@ fn an_answer_of_a_page_that_does_not_fit_what_was_read_is_not_used() {
             p.src.els[el].attrs.as_mut().unwrap().frame = Some(at(0.0, 250.0, 1.0, 1.0));
         }
     }));
-    // It does not answer in time.
     assert!(view_cut(&|p| p.src.page_cost_ms = PAGE_SLICE_MS + 1));
-    // A name in view that came too late, and children that could not be listed.
     assert!(view_cut(&|p| p.src.els[leaf]
         .attrs
         .as_mut()
@@ -4484,7 +4283,6 @@ fn an_answer_of_a_page_that_does_not_fit_what_was_read_is_not_used() {
     ));
 }
 
-/// A menu opens above everything else: it is in view although it lies outside of its page, and so is what is in it.
 #[test]
 fn a_menu_that_a_page_names_is_in_view_outside_of_the_page() {
     // Window -> [10 buttons, 11 page -> [12 text, 13 menu -> [14 item, 15 box -> 16 item]]].
@@ -4509,7 +4307,6 @@ fn a_menu_that_a_page_names_is_in_view_outside_of_the_page() {
             src.page_says.insert(11, named.collect());
             run(&src, &budget(max_nodes, max_depth, BIG))
         };
-        // The menu, its first item, the box or what is in the box was left out, for the number or for the depth.
         for (max_nodes, max_depth) in [(13, 9), (14, 9), (15, 9), (16, 9), (99, 2), (99, 3)] {
             let s = run(11..=16, max_nodes, max_depth);
             assert!(s.cut && s.view_cut, "{y} {max_nodes} {max_depth}");
@@ -4523,8 +4320,7 @@ fn a_menu_that_a_page_names_is_in_view_outside_of_the_page() {
 
 #[test]
 fn a_page_says_nothing_about_what_is_outside_of_it() {
-    // A frame with its own page in view in the page, or a part of the window below the page: 30 parts out of view
-    // with children that nobody looked into.
+    // 30 parts out of view with children that nobody looked into.
     let more = |role: Option<&str>| {
         let mut page = long_page(500, 0);
         let first = page.src.els.len();
@@ -4558,7 +4354,6 @@ fn a_page_says_nothing_about_what_is_outside_of_it() {
     src.page_cost_ms = 60;
     let s = run(&src, &WalkBudget::default());
     assert!(s.cut && s.view_cut, "a page in the page");
-    // Both were asked, in the time of one.
     let slices = src.page_calls.lock().unwrap().iter().map(|c| c.1).collect();
     assert_eq!(
         (slices, src.clock.elapsed()),
@@ -4573,7 +4368,6 @@ fn a_page_is_asked_only_when_its_answer_can_help() {
     let calls = |page: &LongPage| page.src.page_calls.lock().unwrap().len();
     let mut page = long_page(500, 0);
     page.src.page_says.insert(3, page.shown.clone());
-    // All was read, or there is no time for it.
     assert!(run(&page.src, &unlimited()).complete);
     let small = WalkBudget::default();
     assert!(
@@ -4582,7 +4376,6 @@ fn a_page_is_asked_only_when_its_answer_can_help() {
             .view_cut
     );
     assert_eq!(calls(&page), 0);
-    // What is in view did not fit.
     assert!(run(&page.src, &budget(40, 100, BIG)).view_cut);
     assert_eq!(calls(&page), 1);
 }
@@ -4590,7 +4383,6 @@ fn a_page_is_asked_only_when_its_answer_can_help() {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(1_000))]
 
-    /// With pages that say what is really in view in them: whatever is missing in view is said to be missing.
     #[test]
     fn view_cut_is_never_wrongly_false_with_the_answer_of_a_page(
         scene in arb_scene(),
@@ -4611,7 +4403,7 @@ proptest! {
         let known_gap = scene.may_be_in_view(0);
         let missing: Vec<usize> = seen
             .into_iter()
-            // What is deep inside a part out of view is found only where a page was asked.
+            // The known gap is closed only where a page was asked.
             .filter(|el| known_gap.contains(el))
             .filter(|el| !have.contains(&format!("e{el}")))
             .collect();

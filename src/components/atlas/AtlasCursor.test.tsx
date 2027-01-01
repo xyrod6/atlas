@@ -1,20 +1,3 @@
-// Atlas' pointer (default export of ./AtlasCursor), one per scene window.
-//
-// Contract under test (props: `cue`, `origin` = the window's screen top-left in global points, `onVisible`):
-// - Nothing is visible until the first cue; it then appears exactly at the cue's point (no flight from nowhere).
-// - A later `fly` or `point` cue moves it straight to the point: a `fly` (acting) within 280 ms, a `point` (guiding) over
-//   420 to 1320 ms. The ring and the name are at the goal from the first frame; the ring closes as the pointer comes in.
-// - The pointer itself never turns or grows: its tip is the point of action in every state.
-// - `press` snaps to the point, fills the ring for 420 ms and sets data-phase="press"; `rest` snaps too, except after a
-//   press elsewhere: that is a drag, which it goes along (data-phase="drag") with a line from where it was picked up.
-// - The label chip shows the cue's label, keeps it when the label is undefined while the cursor is up and held, and
-//   goes when it is null. The label belongs to the action: once the cursor has faded out, or held has turned false,
-//   a cue with an undefined label shows no chip.
-// - After a rest or a point the cursor fades out (data-visible=false) after 5 s, after a bare fly or press after 8 s;
-//   `onVisible` reports both edges. A cursor that faded out reappears at its target, not flying in.
-// - Reduce Motion: it snaps. Positions are rendered in the window's own coordinates (global minus origin).
-// - It never takes a click (pointer-events none inline).
-
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, screen, act } from "@testing-library/react";
 import AtlasCursor, { CURSOR_REST_MS, CURSOR_STALE_MS, type CursorCue } from "./AtlasCursor";
@@ -281,7 +264,7 @@ describe("AtlasCursor", () => {
     expect(screen.getByTestId("atlas-cursor-layer")).toHaveStyle({ pointerEvents: "none" });
   });
 
-  // ---- used like a hand: the backend waits `ms` for the flight before it clicks ----
+  // The backend waits `ms` for the flight before it clicks.
 
   it("a fly with ms takes exactly that long, so it lands as the click happens", async () => {
     const { rerender } = render(<AtlasCursor cue={cue(1, "fly", 100, 500)} origin={O} />);
@@ -329,8 +312,6 @@ describe("AtlasCursor", () => {
     unmount();
     expect(vi.getTimerCount()).toBe(0);
   });
-
-  // ---- the label belongs to its action: an undefined label keeps the chip only while the cursor is up and held ----
 
   it("after a rest fades out, a cue with no label shows no chip", async () => {
     const { rerender } = render(<AtlasCursor cue={cue(1, "rest", 10, 10, "Delete")} origin={O} />);

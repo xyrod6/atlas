@@ -1,6 +1,4 @@
-// The pure part of the on-screen presence, `overlay.rs`: the step label, the screen
-// geometry (AX coordinates are top-left, Cocoa's are bottom-left), the highlight payload the overlay
-// window reads and the HUD mode. The native windows are not tested here (they need a display).
+// The pure part of the on-screen presence, `overlay.rs`. The native windows are not tested here (they need a display).
 
 use serde_json::json;
 
@@ -22,10 +20,6 @@ fn anchor_titled(title: &str, desc: &str) -> Anchor {
     a.identity.desc = desc.to_string();
     a
 }
-
-// ---------------------------------------------------------------------------
-// step_text: what the pill says while an action runs
-// ---------------------------------------------------------------------------
 
 #[test]
 fn a_press_names_the_target_by_title_then_description() {
@@ -105,10 +99,6 @@ fn step_labels_are_one_clipped_line_without_control_or_bidi_characters() {
     assert!(t.starts_with("Pressing Re"), "{t:?}");
 }
 
-// ---------------------------------------------------------------------------
-// screen_for_rect: which screen holds the target
-// ---------------------------------------------------------------------------
-
 #[test]
 fn the_screen_is_the_one_with_the_largest_overlap() {
     let screens = [r(0.0, 0.0, 1440.0, 900.0), r(1440.0, 0.0, 1920.0, 1080.0)];
@@ -120,7 +110,6 @@ fn the_screen_is_the_one_with_the_largest_overlap() {
         screen_for_rect(&r(1500.0, 10.0, 50.0, 20.0), &screens),
         Some(1)
     );
-    // Straddling the seam: 30 px on the left screen, 70 px on the right one.
     assert_eq!(
         screen_for_rect(&r(1410.0, 10.0, 100.0, 20.0), &screens),
         Some(1)
@@ -129,7 +118,6 @@ fn the_screen_is_the_one_with_the_largest_overlap() {
 
 #[test]
 fn a_screen_can_sit_above_or_left_of_the_primary_one() {
-    // AX coordinates are signed: a screen to the left or above the primary has negative origin.
     let screens = [
         r(0.0, 0.0, 1440.0, 900.0),
         r(-1920.0, -180.0, 1920.0, 1080.0),
@@ -168,13 +156,8 @@ fn a_zero_size_rect_on_a_screen_still_finds_it_and_a_non_finite_one_does_not() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// flip_y: AX (top-left) <-> Cocoa (bottom-left)
-// ---------------------------------------------------------------------------
-
 #[test]
 fn flipping_y_measures_from_the_other_edge_of_the_primary_screen() {
-    // A 1440x900 primary screen: the AX rect at the very top is at the very top of Cocoa space too.
     assert_eq!(
         flip_y(&r(0.0, 0.0, 1440.0, 900.0), 900.0),
         r(0.0, 0.0, 1440.0, 900.0)
@@ -190,10 +173,6 @@ fn flipping_y_twice_is_the_identity() {
     let a = r(-120.5, 33.25, 77.0, 19.5);
     assert_eq!(flip_y(&flip_y(&a, 1117.0), 1117.0), a);
 }
-
-// ---------------------------------------------------------------------------
-// hud_frame: bottom centre of the screen the focused app is on
-// ---------------------------------------------------------------------------
 
 #[test]
 fn the_hud_sits_bottom_centre_above_the_dock_margin() {
@@ -222,10 +201,6 @@ fn the_hud_shrinks_to_a_screen_narrower_than_itself() {
     assert!(f.w <= 300.0 && f.h <= 200.0, "{f:?}");
     assert!(f.x >= 0.0 && f.y >= 0.0, "{f:?}");
 }
-
-// ---------------------------------------------------------------------------
-// highlight_payload: the screen origin the overlay window needs
-// ---------------------------------------------------------------------------
 
 #[test]
 fn the_highlight_payload_gains_the_screen_the_outline_is_drawn_on() {
@@ -261,10 +236,6 @@ fn the_highlight_rect_is_read_back_from_the_payload() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// HudMode
-// ---------------------------------------------------------------------------
-
 #[test]
 fn the_hud_mode_has_exactly_three_wire_names() {
     assert_eq!(HudMode::parse("hidden"), Some(HudMode::Hidden));
@@ -274,10 +245,6 @@ fn the_hud_mode_has_exactly_three_wire_names() {
         assert_eq!(HudMode::parse(bad), None, "{bad:?}");
     }
 }
-
-// ---------------------------------------------------------------------------
-// The host seam: what the Tauri side does with events and commands
-// ---------------------------------------------------------------------------
 
 use std::sync::{Arc, Mutex};
 
@@ -458,7 +425,6 @@ fn the_windows_exist_exactly_while_atlas_runs() {
     }
     let calls = host.calls();
     assert_eq!(calls[0], "activate");
-    // Running shows the HUD pill passive right away; it stays up until Atlas stops.
     assert_eq!(calls[1], "hud:Passive");
     assert!(calls[2..].iter().all(|c| c == "deactivate"), "{calls:?}");
     assert_eq!(calls.len(), 6);
@@ -486,13 +452,11 @@ fn during_the_setup_or_without_a_permission_no_window_is_there() {
         let out = route_ui_event(&gate, &format!("atlas://{channel}"), ev.clone());
         assert_eq!(out, Some(ev));
     }
-    // All is there: by itself, and once.
     may.store(true, Ordering::SeqCst);
     gate.look();
     gate.look();
     assert!(!gate.held_back());
     assert_eq!(host.calls(), ["activate", "hud:Passive"]);
-    // A permission is taken away, and Atlas is switched off.
     may.store(false, Ordering::SeqCst);
     gate.look();
     assert!(gate.held_back());
@@ -524,7 +488,6 @@ fn switched_off_only_the_pill_stays_and_it_can_be_switched_on_there() {
         host.calls()[before + 3..],
         ["hud_drag", "hud_pill:1,2,30,20"]
     );
-    // Nothing else is shown over the other apps.
     let n = host.calls().len();
     assert!(route_ui_event(&gate, "atlas://highlight", highlight_ev()).is_none());
     gate.track("confirm", None);
@@ -538,7 +501,6 @@ fn switched_off_only_the_pill_stays_and_it_can_be_switched_on_there() {
     }
     commands::sync_overlay(&gate, &status(Availability::Running));
     assert!(route_ui_event(&gate, "atlas://highlight", highlight_ev()).is_some());
-    // Atlas that cannot start has no pill.
     commands::sync_overlay(&gate, &status(Availability::NeedsPermission));
     gate.look();
     assert_eq!(host.calls().last().unwrap(), "deactivate");
@@ -554,14 +516,9 @@ fn no_overlay_does_nothing_and_places_nothing() {
     host.deactivate();
 }
 
-// ---------------------------------------------------------------------------
-// The scene windows (cursor, answers, point, ink)
-// ---------------------------------------------------------------------------
-
 use super::confirm::ConfirmRequest;
 use super::runtime::{CursorPhase, Ink, InkColor, InkShape, SayKind, UiEvent};
 
-/// A host with scene windows: answers `layout`, records what it was asked.
 struct SceneHost {
     layout: Option<SceneLayout>,
     calls: Mutex<Vec<String>>,
@@ -640,8 +597,6 @@ fn all_scene_events() -> Vec<UiEvent> {
             size: None,
             points: None,
         }),
-        // Cursor-first UI: the speech bubble's three sources go through the scene routing too, so the
-        // windows are shown for them and they carry the layout and the pointer.
         UiEvent::Say {
             text: "Opening Calculator".into(),
             kind: SayKind::Say,
@@ -745,7 +700,6 @@ fn the_scene_events_have_the_contract_json() {
         json!({"type": "ink", "id": "k2", "shape": "arrow", "x": 1.0, "y": 2.0, "w": 0.0, "h": 0.0, "x2": 9.0, "y2": 8.0, "text": null, "color": "yellow"})
     );
     assert_eq!(UiEvent::InkClear.to_json(), json!({"type": "ink_clear"}));
-    // A note carries its text size, a freehand drawing its points; removing one mark.
     let note = Ink {
         id: "k3".into(),
         shape: InkShape::Note,
@@ -849,7 +803,6 @@ fn the_scene_events_use_the_contract_channels() {
     for c in SCENE_CHANNELS {
         assert!(chans.contains(&c), "{c}");
     }
-    // Cursor-first UI: the speech bubble's sources are drawn by the scene windows, so they are routed to them.
     for c in ["say", "step", "confirm"] {
         assert!(SCENE_CHANNELS.contains(&c), "{c} is a scene channel");
     }
@@ -871,9 +824,7 @@ fn a_scene_event_goes_out_with_the_layout_of_the_windows() {
             json!({"x": 440.0, "y": 640.0, "w": 560.0, "h": 260.0})
         );
         assert_eq!(out["pill_screen"], 0);
-        // Cursor-first UI: where the person's real pointer is, for a bubble that has no AI cursor yet.
         assert_eq!(out["pointer"], json!({"x": 900.0, "y": 500.0}), "{name}");
-        // The event's own fields are untouched.
         for (k, v) in ev.to_json().as_object().unwrap() {
             assert_eq!(&out[k], v, "{name} {k}");
         }
@@ -907,14 +858,8 @@ fn a_scene_event_with_no_pill_says_so() {
     assert_eq!(out["pointer"], serde_json::Value::Null);
 }
 
-// ---- The scene windows for the bubble's "heard" row and its "Thinking…" status ------------------
-//
-// The scene windows are hidden while idle and shown by `route_ui_event` for a scene event. The bubble also draws what
-// Atlas heard (the user's final transcript) and "Thinking…" (state thinking), but those events are not scene events, so
-// the windows stayed hidden and nothing showed until a step or a say came. They show the windows too, and still go out
-// to everyone else untouched in every field (the HUD listens to the same events). Only the USER's final counts: Atlas's
-// own "Atlas: ..." finals carry no session, a typed command is stage typed, and a partial is not shown by the bubble (so
-// it would show a window that never becomes busy and is never hidden again).
+// The user's final transcript and "Thinking…" are no scene events, yet show the scene windows too. Not a partial: it
+// would show a window that never becomes busy and is never hidden again.
 
 use super::runtime::TranscriptStage;
 
@@ -935,7 +880,6 @@ fn state_ev(state: UiState) -> UiEvent {
     }
 }
 
-/// Routes `ev` on its own channel through a scene host; the payload that goes out and what the host was asked.
 fn route_scene(ev: &UiEvent) -> (Option<serde_json::Value>, Vec<String>) {
     let host = scene_host(Some(two_displays()));
     let out = route_ui_event(&host, &format!("atlas://{}", ev.channel()), ev.to_json());
@@ -1008,7 +952,6 @@ fn the_states_that_draw_nothing_do_not_show_the_scene_windows() {
 
 #[test]
 fn with_no_scene_windows_these_events_still_reach_the_hud_untouched() {
-    // A scene event is dropped when there is nothing to draw on; a transcript or a state is not: the HUD hears them.
     let host = scene_host(None);
     for ev in [
         transcript_ev(Some(3), TranscriptStage::Final),
@@ -1034,8 +977,6 @@ fn not_understood_and_other_transcript_channel_events_do_not_show_the_scene_wind
     );
     assert!(host.calls.lock().unwrap().is_empty());
 }
-
-// ---- Cursor-first UI: the speech bubble's events ------------------------------------------------------
 
 #[test]
 fn the_confirm_event_carries_the_targets_rect_or_null() {
@@ -1156,13 +1097,6 @@ fn a_host_without_scene_windows_has_none() {
     NoOverlay.scene_hide(0);
 }
 
-// ---------------------------------------------------------------------------
-// Movable HUD pill: the pure position model, its file, the IPC validation
-// and the host seam. The native drag, hover catch and timers (`mac::overlay`) need a display and are not
-// tested here; what keeps them safe (never key, never interactive) is pinned through the pure decisions
-// they must use and through the command layer.
-// ---------------------------------------------------------------------------
-
 use proptest::prelude::*;
 
 fn close(a: f64, b: f64, eps: f64) -> bool {
@@ -1175,12 +1109,9 @@ fn pill_in_box() -> Rect {
     r((HUD_SIZE.0 - 28.0) / 2.0, HUD_SIZE.1 - 28.0, 28.0, 28.0)
 }
 
-// ---- The box shrinks to fit a dot
-
 #[test]
 fn the_hud_box_is_a_small_box_around_the_mic_dot() {
-    // It held a 560x260 pill with a transcript and a confirm sheet; now only a 28 pt dot (which grows a little while
-    // hearing). A big box would hang off the screen edge for nothing and take the mouse where it covers.
+    // A big box would hang off the screen edge for nothing and take the mouse where it covers.
     assert!(HUD_SIZE.0 <= 160.0 && HUD_SIZE.1 <= 160.0, "{HUD_SIZE:?}");
     let p = pill_in_box();
     assert!(p.w <= HUD_SIZE.0 && p.h <= HUD_SIZE.1);
@@ -1201,8 +1132,6 @@ fn inside(outer: &Rect, inner: &Rect) -> bool {
         && inner.x + inner.w <= outer.x + outer.w + EPS
         && inner.y + inner.h <= outer.y + outer.h + EPS
 }
-
-// ---- Hud_frame_at --------------------------------------------------------
 
 #[test]
 fn with_no_saved_spot_the_hud_is_exactly_where_it_always_was() {
@@ -1264,7 +1193,6 @@ fn the_whole_pill_is_kept_on_screen_but_the_empty_part_of_the_box_may_hang_off()
             HUD_SIZE.1
         )
     );
-    // Past the area on either side behaves like the edge.
     assert_eq!(
         hud_frame_at(&usable, HUD_SIZE, &pill, Some(HudSpot { fx: 9.0, fy: 9.0 })),
         br
@@ -1334,8 +1262,6 @@ fn a_pill_rect_that_is_not_finite_falls_back_to_bottom_centre() {
     }
 }
 
-// ---- Spot_from -----------------------------------------------------------
-
 #[test]
 fn the_spot_of_a_pill_is_its_top_left_as_a_fraction_of_the_usable_area() {
     let usable = r(0.0, 0.0, 1440.0, 900.0);
@@ -1383,8 +1309,6 @@ fn no_spot_can_be_made_from_garbage_or_an_area_with_no_size() {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 256, failure_persistence: None, ..ProptestConfig::default() })]
 
-    /// Wherever the spot points (even far outside 0..1), the whole pill is inside the usable area and the box
-    /// keeps its size.
     #[test]
     fn the_pill_is_always_inside_the_usable_area(
         ux in -3000.0f64..3000.0, uy in -2000.0f64..2000.0,
@@ -1400,7 +1324,6 @@ proptest! {
         prop_assert!(inside(&usable, &on_screen(&f, &pill)), "{:?} {:?}", f, usable);
     }
 
-    /// An unclamped spot survives frame -> pill rect -> spot within half a point.
     #[test]
     fn an_unclamped_spot_round_trips_through_the_frame(
         ux in -3000.0f64..3000.0, uy in -2000.0f64..2000.0,
@@ -1419,7 +1342,6 @@ proptest! {
         prop_assert!(close(back.fy * uh, spot.fy * uh, 0.5), "{:?} vs {:?}", back, spot);
     }
 
-    /// Saving the spot of the default placement and re-placing from it lands on the same box.
     #[test]
     fn the_default_placement_survives_being_saved_as_a_spot(
         ux in -3000.0f64..3000.0, uy in -2000.0f64..2000.0,
@@ -1444,7 +1366,6 @@ proptest! {
         prop_assert!((0.0..=1.0).contains(&s.fx) && (0.0..=1.0).contains(&s.fy), "{:?}", s);
     }
 
-    /// A spot with a non-finite part never moves the box off its default place.
     #[test]
     fn a_non_finite_spot_is_the_default_placement(
         bad in prop_oneof![Just(f64::NAN), Just(f64::INFINITY), Just(f64::NEG_INFINITY)],
@@ -1460,8 +1381,6 @@ proptest! {
         );
     }
 }
-
-// ---- The file ------------------------------------------------------------
 
 #[test]
 fn the_hud_spot_file_is_atlas_hud_json_in_the_app_data_dir() {
@@ -1525,7 +1444,6 @@ proptest! {
         prop_assert!(close(back.fx, fx, 1e-9) && close(back.fy, fy, 1e-9), "{:?}", back);
     }
 
-    /// Whatever is in the file, parsing neither panics nor yields a spot outside 0..1.
     #[test]
     fn parsing_any_text_is_safe_and_in_range(text in any::<String>()) {
         if let Some(s) = parse_hud_spot(&text) {
@@ -1547,7 +1465,6 @@ fn the_spot_is_saved_loaded_and_deleted_on_disk() {
         "{got:?}"
     );
 
-    // A later drag overwrites it.
     save_hud_spot(dir.path(), &HudSpot { fx: 0.6, fy: 0.1 }).unwrap();
     let got = load_hud_spot(dir.path()).expect("overwritten");
     assert!(
@@ -1555,7 +1472,6 @@ fn the_spot_is_saved_loaded_and_deleted_on_disk() {
         "{got:?}"
     );
 
-    // Reset deletes the file; deleting it again (reset with nothing saved) is not an error.
     clear_hud_spot(dir.path()).unwrap();
     assert!(!hud_spot_path(dir.path()).exists());
     assert_eq!(load_hud_spot(dir.path()), None);
@@ -1585,8 +1501,6 @@ fn a_corrupt_spot_file_on_disk_is_no_spot_and_does_not_block_a_new_save() {
     assert!(load_hud_spot(dir.path()).is_some());
 }
 
-// ---- What the window may do -----------------------------------------
-
 #[test]
 fn only_the_interactive_hud_may_become_the_key_window() {
     assert!(!hud_may_become_key(HudMode::Hidden));
@@ -1599,7 +1513,6 @@ fn only_the_interactive_hud_may_become_the_key_window() {
 
 #[test]
 fn passive_takes_the_mouse_only_while_it_is_over_the_pill() {
-    // The pill's rect on screen, AX coordinates (top-left origin).
     let pill = r(500.0, 800.0, 360.0, 56.0);
     let ignores = |mode, mouse| hud_ignores_mouse(mode, Some(&pill), mouse);
 
@@ -1687,12 +1600,9 @@ proptest! {
         ] {
             prop_assert!(hud_ignores_mouse(HudMode::Passive, Some(&pill), outside_pt), "{:?}", outside_pt);
         }
-        // Hidden never takes it, wherever the pointer is.
         prop_assert!(hud_ignores_mouse(HudMode::Hidden, Some(&pill), inside_pt));
     }
 }
-
-// ---- The IPC handlers and the host seam ------------------------
 
 #[test]
 fn a_valid_pill_rect_reaches_the_host_unchanged() {
@@ -1770,8 +1680,6 @@ fn a_pill_rect_that_is_not_finite_empty_or_outside_the_box_is_ignored() {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 512, failure_persistence: None, ..ProptestConfig::default() })]
 
-    /// Over every f64 (NaN, infinities, subnormals included): the host hears a rect exactly when it is finite,
-    /// has a size and lies inside the box, and then it hears the rect as given.
     #[test]
     fn the_host_only_ever_hears_a_valid_pill_rect(
         x in prop::num::f64::ANY, y in prop::num::f64::ANY,
@@ -1839,8 +1747,6 @@ fn drag_and_reset_are_not_gated_by_the_flag_so_a_moved_pill_can_always_be_put_ba
     assert_eq!(host.calls(), vec!["hud_reset"]);
 }
 
-// ---- The hover catch waits for the pointer to rest on the pill -------------
-
 /// Feed `seq` (one entry per timer tick: was the pointer inside the pill) through `hover_dwell`, starting from
 /// the state a fresh HUD has (0), and return the catch decision of every tick.
 fn dwell_run(seq: &[bool]) -> Vec<bool> {
@@ -1869,7 +1775,6 @@ fn leaving_the_pill_releases_the_mouse_at_once_and_forgets_the_dwell() {
         dwell_run(&[true, true, true, true, false, false]),
         vec![false, false, true, true, false, false]
     );
-    // From any dwell state, a tick outside is "not caught" and starts over from nothing.
     for prev in [0u8, 1, 2, 3, 4, 100, u8::MAX] {
         assert_eq!(hover_dwell(prev, false), (0, false), "prev={prev}");
     }
@@ -1906,7 +1811,6 @@ fn a_long_rest_neither_overflows_nor_loses_the_catch() {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 256, failure_persistence: None, ..ProptestConfig::default() })]
 
-    /// The whole rule in one line: a tick catches exactly when it and the two ticks before it were inside.
     #[test]
     fn a_tick_catches_exactly_when_the_last_three_ticks_were_all_inside(
         seq in prop::collection::vec(any::<bool>(), 0..200),
@@ -1919,9 +1823,6 @@ proptest! {
     }
 }
 
-// ---- The box follows the pill to the screen it is on -----------------------
-
-/// A laptop panel (primary) with a larger display to its right: frames in AX coordinates.
 fn two_screens() -> [Rect; 2] {
     [r(0.0, 0.0, 1440.0, 900.0), r(1440.0, -90.0, 1920.0, 1080.0)]
 }
@@ -1932,7 +1833,6 @@ fn the_hud_box_goes_to_the_screen_the_pill_is_on_now_not_the_main_screen() {
     // Parked on the right-hand display, while the main (key window) screen is the laptop panel.
     let pill = r(2000.0, 500.0, 360.0, 56.0);
     assert_eq!(hud_screen(&pill, &screens, 0), 1);
-    // And the other way round.
     let pill = r(300.0, 500.0, 360.0, 56.0);
     assert_eq!(hud_screen(&pill, &screens, 1), 0);
     assert_eq!(hud_screen(&pill, &screens, 0), 0);
@@ -1984,16 +1884,13 @@ fn a_screen_stacked_above_the_primary_one_is_found_by_its_negative_coordinates()
 
 #[test]
 fn a_pill_dropped_half_off_a_screen_is_pulled_back_on_that_same_screen() {
-    // The person let go with the pill hanging off the bottom-right corner of the right-hand display. The box is
-    // re-placed on the screen that holds the pill, from the spot saved for THAT screen's usable area.
     let screens = two_screens();
     let usable = [
         r(0.0, 25.0, 1440.0, 800.0),
         r(1440.0, -65.0, 1920.0, 1000.0), // menu bar at the top, Dock at the bottom
     ];
-    // The pill is the dot now, so it hangs off with ITS size (it was 360 x 56 at (3120, 900)): centred on the
-    // usable area's bottom-right corner, 10 pt inside it: centre (3350, 925), so it hangs off the right (usable ends
-    // at x = 3360) and the bottom (usable ends at y = 935), and is still on screen 1.
+    // The dot's centre (3350, 925) is 10 pt inside the usable area's bottom-right corner (3360, 935): it hangs off
+    // right and bottom, and is still on screen 1.
     let p = pill_in_box();
     let dropped = r(3350.0 - p.w / 2.0, 925.0 - p.h / 2.0, p.w, p.h);
     let idx = hud_screen(&dropped, &screens, 0);
@@ -2006,7 +1903,6 @@ fn a_pill_dropped_half_off_a_screen_is_pulled_back_on_that_same_screen() {
         "the whole pill is back on screen: {pill:?} in {:?}",
         usable[idx]
     );
-    // It was pulled in, not teleported: flush with the corner it hung off.
     assert!(
         close(pill.x + pill.w, usable[idx].x + usable[idx].w, 1e-6),
         "{pill:?}"
@@ -2040,15 +1936,12 @@ fn a_host_that_does_not_move_pills_ignores_the_calls() {
     no.hud_drag();
     no.hud_reset();
     no.hud_pill(&r(100.0, 200.0, 360.0, 56.0));
-    // A host written before the pill could move (it overrides none of them) needs no change.
     let scene = scene_host(None);
     scene.hud_drag();
     scene.hud_reset();
     scene.hud_pill(&r(100.0, 200.0, 360.0, 56.0));
     assert!(scene.calls.lock().unwrap().is_empty());
 }
-
-// ---- Overlay round things that were shown in the wrong place, or not at all -------------------------
 
 #[test]
 fn a_state_or_transcript_the_bubble_draws_says_where_the_windows_are() {
@@ -2128,7 +2021,6 @@ fn the_usable_area_is_off_the_menu_bar_the_dock_and_the_notch() {
         usable_area(&frame, &frame, (32.0, 0.0, 0.0, 0.0)),
         r(0.0, 32.0, 1512.0, 950.0)
     );
-    // Nonsense insets leave the visible frame.
     assert_eq!(
         usable_area(&frame, &visible, (2000.0, 0.0, 0.0, 0.0)),
         visible
@@ -2157,7 +2049,6 @@ fn what_is_anchored_in_a_window_goes_where_the_window_goes() {
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-/// Records what it is told to follow and which shows it is asked to hide.
 #[derive(Default)]
 struct FollowHost {
     tracked: Mutex<Vec<(&'static str, Option<Rect>)>>,
@@ -2256,7 +2147,6 @@ struct RememberingHost {
 }
 
 impl RememberingHost {
-    /// Sends one State event; whether the windows were shown for it.
     fn shows_for(&self, state: UiState, voice: VoiceState, app: &str) -> bool {
         let before = self.shows.load(Ordering::SeqCst);
         let ev = UiEvent::State {
@@ -2332,7 +2222,6 @@ fn a_state_that_no_window_was_there_for_is_shown_the_next_time() {
     host.up.store(true, Ordering::SeqCst);
     assert!(host.shows_for(UiState::Paused, VoiceState::Connected, "Mail"));
     assert!(!host.shows_for(UiState::Paused, VoiceState::Connected, "Mail"));
-    // Turned off and on again: a new run, whatever the last one said.
     host.deactivate();
     assert!(host.shows_for(UiState::Paused, VoiceState::Connected, "Mail"));
 }

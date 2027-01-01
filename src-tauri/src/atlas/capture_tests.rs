@@ -1,5 +1,3 @@
-// Vision: the Shot mapping, the size rule and the JPEG encoding (`capture.rs`).
-
 use proptest::prelude::*;
 
 use crate::atlas::capture::*;
@@ -25,7 +23,6 @@ fn a_pixel_is_origin_plus_pixel_over_scale() {
     let s = shot((100.0, 50.0), 2.0);
     assert_eq!(s.to_point(0.0, 0.0), (100.0, 50.0));
     assert_eq!(s.to_point(400.0, 200.0), (300.0, 150.0));
-    // A display to the left of the primary has a negative origin.
     let s = shot((-1440.0, -200.0), 0.5);
     assert_eq!(s.to_point(100.0, 100.0), (-1240.0, 0.0));
 }
@@ -67,10 +64,8 @@ fn a_big_window_is_scaled_to_the_long_edge() {
     let (w, h, scale) = fit_size(2880.0, 1800.0);
     assert_eq!((w, h), (1152, 720));
     assert!((scale - 1152.0 / 2880.0).abs() < 1e-9);
-    // The area cap binds for a squarer window than the edge cap alone would allow.
     let (w, h, _) = fit_size(2000.0, 1800.0);
     assert!(u64::from(w) * u64::from(h) <= 1_150_000, "{w}x{h}");
-    // A wide strip is held by the edge cap.
     let (w, h, _) = fit_size(4000.0, 400.0);
     assert_eq!((w, h), (1152, 115));
 }
@@ -78,8 +73,7 @@ fn a_big_window_is_scaled_to_the_long_edge() {
 #[test]
 fn the_screen_floor_still_keeps_a_16_inch_laptop_whole_and_crops_a_1080p_display() {
     // At a 1152 px edge a 1728-point display is 0.667 px per point, so a floor of 0.70 would crop
-    // 16" MacBooks to the target window. `MIN_SCREEN_SCALE` follows the edge: 1152 / 1728 stays
-    // whole, 1152 / 1920 (0.6) is still too small to read whole.
+    // 16" MacBooks to the target window.
     let floor = std::hint::black_box(MIN_SCREEN_SCALE);
     assert!(floor <= 1152.0 / 1728.0, "{floor}");
     assert!(floor > 1152.0 / 1920.0, "{floor}");
@@ -107,7 +101,6 @@ fn the_permission_error_names_the_settings_path() {
 
 #[test]
 fn bgra_becomes_a_jpeg_of_the_output_size() {
-    // 4x2 frame with a stride wider than the row; left half red, right half blue (BGRA bytes).
     let mut frame = vec![0u8; 20 * 2];
     for row in 0..2 {
         for x in 0..4 {
@@ -137,10 +130,7 @@ fn a_frame_that_does_not_fit_its_bytes_is_an_error_not_a_panic() {
     );
 }
 
-// ---- what a screenshot shows: the whole display, or the target window on a display too large for it
-// The whole display is the default (it is what the user sees), but `fit_size` of a 2560x1440 display
-// is 0.5 px per point: UI text is ~5 px and a pixel click lands within 2 pt. Below `MIN_SCREEN_SCALE`
-// the target window is captured instead (`capture_region`).
+// `fit_size` of a 2560x1440 display is 0.5 px per point: UI text is ~5 px and a pixel click lands within 2 pt.
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> crate::atlas::model::Rect {
     crate::atlas::model::Rect { x, y, w, h }
@@ -176,7 +166,6 @@ fn a_big_display_with_a_target_window_captures_the_window() {
 
 #[test]
 fn a_big_display_with_no_target_window_is_captured_whole() {
-    // Nothing to crop to: the whole display, never a failure and never an empty region.
     let display = rect(0.0, 0.0, 2560.0, 1440.0);
     assert_eq!(capture_region(display, None), display);
 }
@@ -189,8 +178,6 @@ fn a_16_inch_laptop_with_no_window_is_captured_whole() {
 
 #[test]
 fn the_region_keeps_the_global_coordinates_of_a_display_that_is_not_the_main_one() {
-    // A second display to the left has a negative origin; the window sits on it. Both answers are in
-    // global points, unchanged (the mapping of a shot's pixels depends on it).
     let display = rect(-2560.0, -200.0, 2560.0, 1440.0);
     let window = rect(-2000.0, 0.0, 1000.0, 700.0);
     assert_eq!(capture_region(display, Some(window)), window);
@@ -202,12 +189,8 @@ fn the_region_keeps_the_global_coordinates_of_a_display_that_is_not_the_main_one
     );
 }
 
-// The window crop is clipped to the display, and a 16" laptop with a window open still gets the whole
-// display. `intersect` (in `capture.rs`) gives the overlap, `None` when it is under 1 pt wide or high.
-
 #[test]
 fn a_16_inch_laptop_with_a_window_is_captured_whole() {
-    // A 1728 x 1117 display is above the floor: the whole display, window or not.
     let display = rect(0.0, 0.0, 1728.0, 1117.0);
     for window in [
         rect(100.0, 80.0, 900.0, 700.0),
@@ -220,23 +203,17 @@ fn a_16_inch_laptop_with_a_window_is_captured_whole() {
 
 #[test]
 fn a_window_sticking_out_of_a_big_display_is_clipped_to_it() {
-    // A window can reach past the display (dragged half off the edge): the crop must not ask for
-    // pixels the display does not have.
     let display = rect(0.0, 0.0, 2560.0, 1440.0);
     let cases = [
-        // Sticks out at the right and the bottom.
         (
             rect(2000.0, 1000.0, 1100.0, 800.0),
             rect(2000.0, 1000.0, 560.0, 440.0),
         ),
-        // Sticks out at the left and the top (negative origin on this display).
         (
             rect(-300.0, -100.0, 1000.0, 700.0),
             rect(0.0, 0.0, 700.0, 600.0),
         ),
-        // Bigger than the display on every side.
         (rect(-50.0, -50.0, 3000.0, 2000.0), display),
-        // Inside: unchanged.
         (
             rect(300.0, 200.0, 1100.0, 800.0),
             rect(300.0, 200.0, 1100.0, 800.0),
@@ -249,8 +226,6 @@ fn a_window_sticking_out_of_a_big_display_is_clipped_to_it() {
 
 #[test]
 fn a_window_on_another_display_falls_back_to_the_whole_display() {
-    // The window shares no area with the display being captured (it is on the other monitor): nothing
-    // to crop to, so the display, never an empty or off-screen region.
     let display = rect(0.0, 0.0, 2560.0, 1440.0);
     assert_eq!(
         capture_region(display, Some(rect(3000.0, 100.0, 800.0, 600.0))),
@@ -260,7 +235,6 @@ fn a_window_on_another_display_falls_back_to_the_whole_display() {
         capture_region(display, Some(rect(-900.0, 100.0, 800.0, 600.0))),
         display
     );
-    // Touching along an edge is no overlap either.
     assert_eq!(
         capture_region(display, Some(rect(2560.0, 0.0, 800.0, 600.0))),
         display
@@ -282,26 +256,21 @@ fn intersect_is_the_overlap_and_none_for_a_sliver() {
     let d = rect(0.0, 0.0, 100.0, 100.0);
     let got = intersect(&rect(50.0, -10.0, 100.0, 40.0), &d).expect("overlap");
     assert_eq!((got.x, got.y, got.w, got.h), (50.0, 0.0, 50.0, 30.0));
-    // Symmetric.
     let back = intersect(&d, &rect(50.0, -10.0, 100.0, 40.0)).expect("overlap");
     assert_eq!(got, back);
-    // One inside the other: the inner one.
     assert_eq!(
         intersect(&rect(10.0, 10.0, 20.0, 20.0), &d),
         Some(rect(10.0, 10.0, 20.0, 20.0))
     );
     assert_eq!(intersect(&d, &d), Some(d));
-    // Disjoint, touching, and a sliver under one point on either axis.
     assert_eq!(intersect(&rect(200.0, 0.0, 10.0, 10.0), &d), None);
     assert_eq!(intersect(&rect(100.0, 0.0, 10.0, 10.0), &d), None);
     assert_eq!(intersect(&rect(99.5, 0.0, 10.0, 10.0), &d), None);
     assert_eq!(intersect(&rect(0.0, 99.5, 10.0, 10.0), &d), None);
-    // Exactly one point is enough.
     assert_eq!(
         intersect(&rect(99.0, 0.0, 10.0, 10.0), &d),
         Some(rect(99.0, 0.0, 1.0, 10.0))
     );
-    // Negative coordinates: -60..-10 against -100..-30 overlap on -60..-30, 30 points each way.
     assert_eq!(
         intersect(
             &rect(-60.0, -60.0, 50.0, 50.0),
@@ -322,8 +291,6 @@ proptest! {
         let window = rect(wx, wy, ww, wh);
         let got = capture_region(display, has_window.then_some(window));
         let (_, _, whole_scale) = fit_size(dw, dh);
-        // The oracle, written out: the overlap of the two rectangles when it is at least a point
-        // wide and high, else the display.
         let (x0, y0) = (wx.max(0.0), wy.max(0.0));
         let (x1, y1) = ((wx + ww).min(dw), (wy + wh).min(dh));
         let clipped = if x1 - x0 >= 1.0 && y1 - y0 >= 1.0 {
@@ -336,12 +303,9 @@ proptest! {
         } else {
             prop_assert_eq!(got, display);
         }
-        // Whatever the answer, it never leaves the display.
         prop_assert!(got.x >= 0.0 && got.y >= 0.0 && got.x + got.w <= dw + 1e-9 && got.y + got.h <= dh + 1e-9);
     }
 }
-
-// ---- looks at the screen that give a place its name
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -349,7 +313,6 @@ use std::time::{Duration, Instant};
 
 use crate::atlas::model::{Node, Rect};
 
-/// Reads one word, after `ms` milliseconds.
 struct Slow {
     ms: u64,
     looks: AtomicU64,
@@ -448,7 +411,6 @@ fn no_text_is_read_where_the_element_is_not_known() {
         .ok()
         .is_some());
     assert_eq!(look(0, None).0.look_at(1, 5.0, 5.0, |_| true).ok(), None);
-    // The log tells why.
     let why = |ms, elements, is_it| {
         let eyes = look(ms, elements).0;
         eyes.look_at(1, 5.0, 5.0, |_| is_it).err()

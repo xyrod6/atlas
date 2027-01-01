@@ -1,6 +1,5 @@
-// The executor, its input sources and the loop. Rules: the contract at the top of
-// `executor.rs`. Almost everything runs synchronously (`Rig`, `EventLoop::iterate` with an injected
-// clock). The few tests that start the loop thread wait with a deadline and never sleep blindly.
+// Almost everything runs synchronously (`EventLoop::iterate` with an injected clock). The few tests that start
+// the loop thread wait with a deadline and never sleep blindly.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -33,7 +32,6 @@ fn press(target: u32) -> ResolvedAction {
     }
 }
 
-/// "Reply" is node 2 of the fake Mail window.
 fn perform_fx(id: u64, epoch: Epoch) -> Effect {
     Effect::Perform {
         action_id: id,
@@ -66,11 +64,6 @@ fn planner_request() -> PlannerRequest {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Effects are carried out through the seams, in order
-// ---------------------------------------------------------------------------
-
-/// A rig whose picture of the screen waits as `waits` says, look after look.
 fn with_a_picture_that_waits(waits: &[Option<bool>]) -> Rig {
     let env = Env::new();
     let desk = FakeDeskPort::new(&env.clock);
@@ -249,7 +242,6 @@ fn each_action_is_performed_through_the_snapshot_it_was_resolved_on() {
 
 #[test]
 fn a_hand_crafted_perform_passes_its_snapshot_id_through_unchanged() {
-    // Production: an evicted or unknown element table is the desk's `Refused(StaleRef)`.
     let mut rig = Rig::new(allowing_mail()).with_mail_in_front();
     let e = rig.env.epoch.current();
     let now = rig.env.now();
@@ -269,10 +261,6 @@ fn a_hand_crafted_perform_passes_its_snapshot_id_through_unchanged() {
         "the executor passes `snap` through unchanged"
     );
 }
-
-// ---------------------------------------------------------------------------
-// SnapshotTable: the per-snapshot element tables of a desk
-// ---------------------------------------------------------------------------
 
 #[test]
 fn the_snapshot_table_finds_what_was_inserted_and_nothing_else() {
@@ -348,10 +336,6 @@ fn snapshot_id_zero_is_never_stored_and_zero_capacity_means_one() {
     assert_eq!(t.get(SnapshotId(2)), None);
 }
 
-// ---------------------------------------------------------------------------
-// act_gate: what the MacAct gate closure decides
-// ---------------------------------------------------------------------------
-
 struct GateEnv {
     epoch: super::epoch::EpochCell,
     kill: std::sync::atomic::AtomicBool,
@@ -411,8 +395,7 @@ fn the_gate_refuses_while_the_user_has_taken_over_or_the_keyboard_is_blind() {
 fn the_gate_reads_secure_event_input_live_and_refuses_while_it_is_on() {
     let g = gate_env();
     let e = g.epoch.current();
-    // Was `UserActive`; Secure Event Input is not the user taking over, so it has
-    // its own reason (the planner and the receipt say what is really in the way).
+    // Secure Event Input is not the user taking over, so it has its own reason.
     assert_eq!(
         gate(&g, e, true),
         Err(RefuseReason::SecureInput),
@@ -429,7 +412,7 @@ fn secure_input_wins_over_the_cell_going_blind_because_of_it() {
     let e = g.epoch.current();
     g.cell.set_keyboard_blind(true);
     assert_eq!(gate(&g, e, true), Err(RefuseReason::SecureInput));
-    // A blind cell with no live secure input (the tap was disabled) stays a UserActive refusal.
+    // A blind cell without live secure input: the tap was disabled.
     assert_eq!(gate(&g, e, false), Err(RefuseReason::UserActive));
 }
 
@@ -516,10 +499,6 @@ fn start_planner_is_handed_to_the_planner_port_unchanged() {
     assert_eq!(*lock(&rig.planner_started), vec![req]);
 }
 
-// ---------------------------------------------------------------------------
-// The emitter gets the right channel names and payloads
-// ---------------------------------------------------------------------------
-
 #[test]
 fn every_ui_event_goes_to_its_atlas_channel_with_its_wire_json() {
     let mut rig = Rig::new(allowing_mail());
@@ -563,7 +542,6 @@ fn every_ui_event_goes_to_its_atlas_channel_with_its_wire_json() {
         "atlas://confirm",
     ];
     let mut fx: Vec<Effect> = events.iter().cloned().map(Effect::Ui).collect();
-    // The runtime's `AskConfirm` is not a `Ui` effect: the executor forwards it as `UiEvent::Confirm`.
     fx.push(Effect::AskConfirm(req.clone()));
     let now = rig.env.now();
     rig.exec.run_effects(fx, now);
@@ -579,11 +557,6 @@ fn every_ui_event_goes_to_its_atlas_channel_with_its_wire_json() {
     assert_eq!(got[6].1["type"], "confirm");
 }
 
-// ---------------------------------------------------------------------------
-// Confirmations through the executor (the runtime decides, the executor shows and answers)
-// ---------------------------------------------------------------------------
-
-/// Ask for "click Send" and return the id of the confirmation on the confirm channel.
 fn ask_send(rig: &mut Rig) -> String {
     rig.text("click Send");
     let sheets: Vec<_> = rig.ui.on("confirm");
@@ -697,10 +670,6 @@ fn an_unknown_confirmation_id_changes_nothing() {
     assert_eq!(rig.desk.perform_count(), 0);
     assert!(rig.ui.receipts().is_empty());
 }
-
-// ---------------------------------------------------------------------------
-// Gates: epoch and kill flag are re-read right before the OS call
-// ---------------------------------------------------------------------------
 
 #[test]
 fn a_perform_with_the_current_epoch_reaches_the_desktop_exactly_once() {
@@ -819,10 +788,6 @@ fn a_kill_raised_during_the_first_perform_drops_the_queued_second() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// The on-screen presence (step label and target outline) around a Perform
-// ---------------------------------------------------------------------------
-
 const REPLY_FRAME: Rect = Rect {
     x: 120.0,
     y: 80.0,
@@ -830,7 +795,6 @@ const REPLY_FRAME: Rect = Rect {
     h: 22.0,
 };
 
-/// A Perform on the fake Mail "Reply" button whose recorded anchor carries `frame`.
 fn framed_perform(id: u64, epoch: Epoch, frame: Option<Rect>) -> Effect {
     let mut desk = FakeDesktop::mail();
     let reply = desk.id_of("Reply");
@@ -852,8 +816,7 @@ fn a_perform_with_a_target_frame_emits_step_then_highlight_before_the_os_call_an
     let (e, now) = (rig.env.epoch.current(), rig.env.now());
     rig.exec
         .run_effects(vec![framed_perform(4, e, Some(REPLY_FRAME))], now);
-    // (A hand-crafted Perform has no in-flight turn in the runtime, so no receipt follows; the typed-click
-    // test below pins the receipt's place.)
+    // A hand-crafted Perform has no in-flight turn in the runtime, so no receipt follows.
     assert_eq!(
         rig.trace_of(&["emit:step", "emit:highlight", "perform"]),
         vec!["emit:step", "emit:highlight", "perform:4", "emit:highlight"],
@@ -894,8 +857,6 @@ fn a_perform_without_a_target_frame_has_a_step_but_no_outline() {
     assert_eq!(rig.desk.perform_count(), 2);
 }
 
-// ---- The AI cursor around a pointer action
-
 #[test]
 fn a_press_flies_the_cursor_to_the_center_presses_and_rests_around_the_os_call() {
     let mut rig = Rig::new(allowing_mail());
@@ -910,7 +871,6 @@ fn a_press_flies_the_cursor_to_the_center_presses_and_rests_around_the_os_call()
     );
     let c = rig.ui.on("cursor");
     let at = |phase: &str| serde_json::json!({"type": "cursor", "x": 152.0, "y": 91.0, "action_id": "4", "label": "Reply", "phase": phase});
-    // The fly says how long the flight takes (its first appearance: FIRST_GLIDE_MS).
     let mut fly = at("fly");
     fly["ms"] = serde_json::json!(FIRST_GLIDE_MS);
     assert_eq!(c, vec![fly, at("press"), at("rest")]);
@@ -979,8 +939,6 @@ fn a_coordinate_click_and_a_drag_move_the_cursor_to_their_points() {
     assert!(c[0]["label"].is_null());
 }
 
-// Cursor-first UI: a hover flies the AI cursor to its point and lets it rest there. It presses nothing, so there
-// is no `press` phase (no ripple), and the step line says what is going on.
 #[test]
 fn a_hover_flies_the_cursor_to_its_point_and_rests_without_a_press() {
     use crate::atlas::action::{Action, ResolvedAction};
@@ -1042,7 +1000,7 @@ const SEND_FRAME: Rect = Rect {
     h: 40.0,
 };
 
-// Cursor-first UI: the question goes where the target is, so the confirm carries the target's frame.
+// The question goes where the target is, so the confirm carries the target's frame.
 #[test]
 fn a_confirm_for_a_framed_target_carries_its_frame_and_an_unframed_one_carries_null() {
     let env = Env::new();
@@ -1116,7 +1074,6 @@ fn a_panicking_perform_still_clears_its_outline() {
 
 #[test]
 fn a_real_typed_click_on_a_framed_target_outlines_it_then_clears_before_the_receipt() {
-    // End to end through the runtime: a snapshot whose "Reply" button has a frame.
     let env = Env::new();
     let mut desk = FakeDeskPort::new(&env.clock);
     for n in desk.desk.nodes.iter_mut().filter(|n| n.title == "Reply") {
@@ -1146,10 +1103,6 @@ fn a_real_typed_click_on_a_framed_target_outlines_it_then_clears_before_the_rece
     assert_eq!(rig.ui.on("highlight")[0]["rect"]["w"], 64.0);
 }
 
-// ---------------------------------------------------------------------------
-// Kill and takeover during an in-flight Perform are reflected
-// ---------------------------------------------------------------------------
-
 #[test]
 fn a_kill_during_an_in_flight_perform_is_reflected_voids_the_late_delivery_and_is_absorbing_until_reset(
 ) {
@@ -1168,8 +1121,7 @@ fn a_kill_during_an_in_flight_perform_is_reflected_voids_the_late_delivery_and_i
         "{:?}",
         rig.ui.all()
     );
-    // The late delivery of a killed turn: one honest receipt
-    // with reason "interrupted". Never a normal verified receipt for a turn the user killed.
+    // Never a normal verified receipt for a turn the user killed.
     let late = rig.ui.receipts();
     assert!(late.len() <= 1, "{late:?}");
     assert!(
@@ -1185,14 +1137,12 @@ fn a_kill_during_an_in_flight_perform_is_reflected_voids_the_late_delivery_and_i
         "a kill always cancels the planner"
     );
 
-    // A new command after the kill re-arms first and is then handled normally.
     let perfs = rig.desk.perform_count();
-    // (This rig's fake raises Esc-Esc again inside every perform, so the flag is set again after.)
+    // This rig's fake raises Esc-Esc again inside every perform, so the flag is set again after.
     rig.text("click Get Mail");
     assert_eq!(rig.desk.perform_count(), perfs + 1);
     let perfs = rig.desk.perform_count();
 
-    // Reset re-arms too.
     rig.send(Input::Reset);
     assert_eq!(rig.ui.states().last().map(String::as_str), Some("idle"));
     assert!(!rig.env.kill.load(Ordering::SeqCst));
@@ -1214,10 +1164,6 @@ fn a_new_utterance_while_the_app_is_being_read_voids_the_turn() {
     assert!(rig.ui.receipts().is_empty(), "{:?}", rig.ui.all());
 }
 
-// ---------------------------------------------------------------------------
-// A panic in one effect does not kill the loop
-// ---------------------------------------------------------------------------
-
 #[test]
 fn a_panicking_perform_is_survived_and_reported_as_delivered_unverified() {
     let env = Env::new();
@@ -1231,7 +1177,7 @@ fn a_panicking_perform_is_survived_and_reported_as_delivered_unverified() {
     }));
     let mut rig = Rig::with(env, desk, SharedPlanner::new(), allowing_mail()).with_mail_in_front();
 
-    rig.text("click Reply"); // must not unwind out of `handle`
+    rig.text("click Reply");
     assert_eq!(rig.exec.panics(), 1);
     let r = rig.ui.receipts();
     assert_eq!(r.len(), 1, "{:?}", rig.ui.all());
@@ -1239,7 +1185,7 @@ fn a_panicking_perform_is_survived_and_reported_as_delivered_unverified() {
     assert_eq!(r[0]["disposition"], "delivered_unverified");
     assert_eq!(r[0]["retry_safe"], false);
 
-    rig.text("click Get Mail"); // the shell is still alive
+    rig.text("click Get Mail");
     assert_eq!(rig.desk.perform_count(), 2);
     assert_eq!(rig.ui.receipts()[1]["disposition"], "delivered_verified");
 }
@@ -1302,13 +1248,6 @@ fn a_panicking_planner_start_is_survived() {
     assert_eq!(rig.planner_cancels.load(Ordering::SeqCst), 1);
 }
 
-// ---------------------------------------------------------------------------
-// `Effect::PlannerDoneTaken { epoch }` reaches the planner port
-// ---------------------------------------------------------------------------
-// The runtime emits it when it took the planner's `done`; the executor hands the epoch to
-// `PlannerPort::done_taken(epoch)`, which is how the port learns that the done really ended the task
-// (session memory depends on it).
-
 #[test]
 fn planner_done_taken_is_forwarded_to_the_planner_port_with_its_epoch() {
     let mut rig = Rig::new(allowing_mail());
@@ -1322,7 +1261,6 @@ fn planner_done_taken_is_forwarded_to_the_planner_port_with_its_epoch() {
     );
     assert_eq!(*lock(&rig.planner_done_taken), vec![Epoch(5), Epoch(6)]);
     assert_eq!(rig.exec.panics(), 0);
-    // Nothing else of the planner is touched by it.
     assert!(lock(&rig.planner_started).is_empty());
     assert_eq!(rig.planner_cancels.load(Ordering::SeqCst), 0);
 }
@@ -1352,7 +1290,6 @@ fn a_panicking_done_taken_is_survived_like_any_planner_call() {
 
 #[test]
 fn a_clean_done_through_the_whole_executor_tells_the_port_and_a_plain_planner_end_does_not() {
-    // The runtime's own emission end to end: the done is taken, the port hears the task's epoch.
     let mut rig = Rig::new(allowing_mail()).with_mail_in_front();
     rig.text("open Notes and then type hi");
     let epoch = lock(&rig.planner_started)
@@ -1369,7 +1306,6 @@ fn a_clean_done_through_the_whole_executor_tells_the_port_and_a_plain_planner_en
     });
     assert_eq!(*lock(&rig.planner_done_taken), vec![epoch]);
 
-    // Any other end of a task (fail, ask, answer, a planner error) is `PlannerDone`: no signal.
     let mut rig = Rig::new(allowing_mail()).with_mail_in_front();
     rig.text("open Notes and then type hi");
     let epoch = lock(&rig.planner_started)
@@ -1379,10 +1315,6 @@ fn a_clean_done_through_the_whole_executor_tells_the_port_and_a_plain_planner_en
     rig.send(Input::PlannerDone { epoch });
     assert!(lock(&rig.planner_done_taken).is_empty());
 }
-
-// ---------------------------------------------------------------------------
-// StatusBoard
-// ---------------------------------------------------------------------------
 
 #[test]
 fn a_fresh_board_is_idle_absent_and_empty() {
@@ -1452,7 +1384,6 @@ fn the_board_follows_state_events_and_the_pending_list() {
         outcome: super::runtime::ConfirmOutcome::Denied,
     });
     assert_eq!(b.pending(), vec!["b"]);
-    // Closing an id that is not pending, and unrelated events, change nothing.
     b.observe(&UiEvent::ConfirmClosed {
         id: "zzz".into(),
         outcome: super::runtime::ConfirmOutcome::Denied,
@@ -1480,10 +1411,6 @@ fn the_executors_board_shows_the_pending_sheet_until_it_is_answered() {
     assert!(board.pending().is_empty());
     assert_eq!(board.state(), UiState::Idle);
 }
-
-// ---------------------------------------------------------------------------
-// Input sources
-// ---------------------------------------------------------------------------
 
 #[test]
 fn the_status_source_reports_voice_status_changes_only() {
@@ -1535,7 +1462,7 @@ fn the_signal_source_forwards_takeover_signals_in_order_and_survives_a_closed_ch
 #[test]
 fn the_observer_source_forwards_logged_events_in_order_and_only_those_after_it_was_made() {
     let log = EventLog::new(64);
-    log.push(DeskEvent::Focus { pid: 1, at_ms: 1 }); // before the reader exists
+    log.push(DeskEvent::Focus { pid: 1, at_ms: 1 });
     let mut src = ObserverSource::new(log.reader());
     assert!(src.poll().is_empty());
     log.push(DeskEvent::Layout { pid: 100, at_ms: 5 });
@@ -1565,7 +1492,7 @@ fn the_frontmost_source_reports_the_first_app_and_each_change_not_repeats_or_non
     *lock(&cur) = Some(mail_app());
     assert_eq!(src.poll(), vec![Input::Frontmost(mail_app())]);
     assert!(src.poll().is_empty());
-    *lock(&cur) = None; // the tracker lost its app: nothing to announce, the runtime keeps the last one
+    *lock(&cur) = None;
     assert!(src.poll().is_empty());
     *lock(&cur) = Some(mail_app());
     assert!(
@@ -1580,8 +1507,6 @@ fn the_frontmost_source_reports_the_first_app_and_each_change_not_repeats_or_non
 
 #[test]
 fn the_behind_own_source_reports_the_app_each_change_and_when_it_is_gone() {
-    // When the tracker loses the app behind Atlas (it quit), the source says so once, by pid,
-    // so the runtime stops aiming at a dead app. (`FrontmostSource` keeps its old "None forgets nothing".)
     let cur: Arc<Mutex<Option<AppRef>>> = Arc::new(Mutex::new(None));
     let c2 = cur.clone();
     let mut src = BehindOwnSource::new(Box::new(move || lock(&c2).clone()));
@@ -1609,10 +1534,6 @@ fn the_behind_own_source_reports_the_app_each_change_and_when_it_is_gone() {
     *lock(&cur) = None;
     assert_eq!(src.poll(), vec![Input::BehindOwnGone { pid: 200 }]);
 }
-
-// ---------------------------------------------------------------------------
-// The voice forwarder: the epoch is bumped before the loop can see the speech_start
-// ---------------------------------------------------------------------------
 
 fn speech_start(session: u64) -> SpeechEvent {
     SpeechEvent::SpeechStart {
@@ -1750,16 +1671,9 @@ fn the_voice_forwarder_does_not_bump_for_a_cough_a_filler_or_a_yes_no() {
     h.join().unwrap();
 }
 
-// ---- The forwarder and the "name required" setting ------------------------------------
-//
-// `forward_voice_with(rx, epoch, tx, name_required)`, the last a shared flag
-// (`Arc<AtomicBool>`, owned by the `AtlasHandle`, set by `apply_settings`, read at every final, never
-// captured at spawn). With it set, a final that is not addressed (`strip_address` removes nothing) does
-// NOT bump the epoch (a TV must not void a running task); everything is still forwarded in order (the
-// runtime drops the unaddressed final itself). A spoken stop / cancel is exempt from the name:
-// it always bumps, so that an action under way ends at once.
+// With the name required, an unaddressed final does not bump the epoch (a TV must not void a running task); a
+// spoken stop or cancel always does.
 
-/// The forwarder while the name is not needed.
 fn forward_voice(
     rx: Receiver<SpeechEvent>,
     epoch: Arc<super::epoch::EpochCell>,
@@ -1778,8 +1692,6 @@ fn final_of(session: u64, text: &str) -> SpeechEvent {
     }
 }
 
-/// Feeds `texts` as finals through a forwarder with the given flag; returns the epoch after every
-/// final had reached the loop.
 fn forwarded_epoch(flag: &Arc<std::sync::atomic::AtomicBool>, texts: &[&str]) -> Epoch {
     let (bus_tx, bus_rx) = channel::<SpeechEvent>();
     let (cmd_tx, cmd_rx) = channel::<Command>();
@@ -1810,7 +1722,6 @@ fn forwarded_epoch(flag: &Arc<std::sync::atomic::AtomicBool>, texts: &[&str]) ->
     now
 }
 
-/// The runtime says that a task goes on whatever is said in the room (`EpochCell::goes_on`).
 #[test]
 fn what_is_said_in_the_room_does_not_cut_a_task_that_goes_on() {
     for (words, bumps) in [
@@ -1876,7 +1787,6 @@ fn without_the_setting_every_command_final_bumps_as_before() {
     assert_eq!(e, Epoch(3));
 }
 
-/// The first clauses of its sentence are being done already (`runtime/clauses.rs`).
 #[test]
 fn the_final_of_a_claimed_utterance_does_not_bump() {
     let (bus_tx, bus_rx) = channel::<SpeechEvent>();
@@ -2003,10 +1913,6 @@ fn the_voice_forwarder_ends_when_the_loop_is_gone() {
     h.join().unwrap();
 }
 
-// ---------------------------------------------------------------------------
-// The loop, one pass at a time
-// ---------------------------------------------------------------------------
-
 struct LoopRig {
     el: EventLoop,
     tx: Sender<Command>,
@@ -2084,7 +1990,6 @@ fn commands_are_handled_first_in_first_out() {
         lock(&l.desk.performs)[0].action.action,
         Action::Press
     ));
-    // The second turn starts after the first one's receipt: two receipts, in order.
     let r = l.ui.receipts();
     assert_eq!(
         (r[0]["action_id"].as_u64(), r[1]["action_id"].as_u64()),
@@ -2166,7 +2071,7 @@ fn a_takeover_signal_source_pauses_the_runtime_through_the_loop() {
         vec![frontmost_source(), Box::new(SignalSource::new(sig_rx))],
         CFG,
     );
-    l.env.cell.publish(true, false, l.env.now()); // the tap publishes the cell, then sends the signal
+    l.env.cell.publish(true, false, l.env.now());
     sig_tx.send(Signal::Pause).unwrap();
     l.el.iterate(l.env.now());
     assert_eq!(
@@ -2193,10 +2098,6 @@ fn a_kill_published_only_in_the_cell_is_noticed_on_the_next_pass() {
     );
     assert!(l.env.kill.load(Ordering::SeqCst));
 }
-
-// ---------------------------------------------------------------------------
-// The loop on a thread (deadlines everywhere)
-// ---------------------------------------------------------------------------
 
 #[test]
 fn the_loop_thread_polls_sources_by_itself_and_stops_on_shutdown() {
@@ -2273,11 +2174,8 @@ fn the_loop_thread_is_named_and_releases_what_it_owned() {
     assert_eq!(Arc::strong_count(&probe), 1, "no thread left that holds it");
 }
 
-// ---- The AI cursor is used like a hand --------------------------------------
-//
-// User: "I liked the cursor but not the usage of it". The fly and the press went out in the same
-// instant and the click followed at once, so the press cue snapped the cursor onto its target: the
-// flight was never seen. Now the executor waits for the flight (the glide) before it presses.
+// The executor waits for the flight (the glide) before it presses: else the press snaps the cursor onto its
+// target and the flight is never seen.
 
 fn recording_glide(rig: &mut Rig) -> Arc<Mutex<Vec<u64>>> {
     let slept = Arc::new(Mutex::new(Vec::new()));
@@ -2346,7 +2244,6 @@ fn the_glide_takes_longer_for_a_longer_way_within_its_bounds() {
     let mut rig = Rig::new(allowing_mail());
     let slept = recording_glide(&mut rig);
     let (e, now) = (rig.env.epoch.current(), rig.env.now());
-    // 0 then 900 points to the right, then 10 points back.
     rig.exec.run_effects(
         vec![
             click_at(1, e, 100.0, 100.0),
@@ -2367,7 +2264,7 @@ fn the_glide_takes_longer_for_a_longer_way_within_its_bounds() {
     let want = FIRST_GLIDE_MS + GLIDE_MAX_MS + GLIDE_MIN_MS;
     assert!(total <= want && total + 60 >= want, "{total} of {want} ms");
     assert_eq!(
-        // 4.0 points a millisecond, was 2.4 (250 ms here).
+        // 4.0 points a millisecond.
         glide_ms(Some((0.0, 0.0)), (600.0, 0.0)),
         150,
         "4.0 points a millisecond"
@@ -2381,27 +2278,20 @@ fn the_glide_takes_longer_for_a_longer_way_within_its_bounds() {
 
 #[test]
 fn the_cursor_flies_faster_than_it_used_to() {
-    // "user wants a faster cursor". First flight 160 ms (was 380), floor 60 ms (was 140),
-    // ceiling 200 ms (was 360), 4.0 points a millisecond (was 2.4). The numbers are pinned here once;
-    // the other glide tests use the constants.
-    // The first flight (the cursor comes out of the pill) is 100 ms, was 160: it
-    // adds to every task's first action, and the only flight the person has not already seen coming.
+    // The numbers are pinned here once; the other glide tests use the constants. The first flight is short: it
+    // adds to every task's first action.
     assert_eq!(FIRST_GLIDE_MS, 100);
     assert_eq!(GLIDE_MIN_MS, 60);
     assert_eq!(GLIDE_MAX_MS, 200);
     let from = Some((0.0, 0.0));
-    // Between the bounds the time is distance / 4.0.
     assert_eq!(glide_ms(from, (400.0, 0.0)), 100);
     assert_eq!(glide_ms(from, (600.0, 0.0)), 150);
     assert_eq!(glide_ms(from, (240.0, 0.0)), 60);
-    // Diagonals use the straight-line distance (3-4-5: 500 points is 125 ms).
     assert_eq!(glide_ms(from, (300.0, 400.0)), 125);
-    // Clamped: a hop of a key to its neighbour sits at the floor, a screen crossing at the ceiling.
     assert_eq!(glide_ms(from, (10.0, 0.0)), GLIDE_MIN_MS);
     assert_eq!(glide_ms(from, (0.0, 0.0)), GLIDE_MIN_MS);
     assert_eq!(glide_ms(from, (3000.0, 0.0)), GLIDE_MAX_MS);
     assert_eq!(glide_ms(from, (-3000.0, -3000.0)), GLIDE_MAX_MS);
-    // From nowhere (the pill) the first flight, whatever the distance.
     assert_eq!(glide_ms(None, (5.0, 5.0)), FIRST_GLIDE_MS);
     assert_eq!(glide_ms(None, (5000.0, 5000.0)), FIRST_GLIDE_MS);
 }
@@ -2461,7 +2351,6 @@ fn typing_into_a_field_flies_the_cursor_there_and_says_so() {
         vec!["fly", "rest"],
         "no click ripple for typing: {c:?}"
     );
-    // Into the field, a little in from its left edge, at its middle.
     assert_eq!(
         (c[0]["x"].as_f64().unwrap(), c[0]["y"].as_f64().unwrap()),
         (120.0 + 16.0, 91.0)
@@ -2472,13 +2361,6 @@ fn typing_into_a_field_flies_the_cursor_there_and_says_so() {
         "the typing waits for the cursor too"
     );
 }
-
-// ---- Earcons are played from here ------------------------------------------------------
-//
-// The executor feeds every UI event it emits, and every `Input::Tick`, to the `Earcons` state machine
-// (`earcon.rs`, tested on its own) and hands what it answers to the player it was given
-// (`Executor::set_earcon`, a `Box<dyn FnMut(Earcon) + Send>`; production: `afplay`). No player: no sound.
-// A player that panics is survived like any other seam.
 
 fn recording_player(rig: &mut Rig) -> Arc<Mutex<Vec<super::earcon::Earcon>>> {
     let played = Arc::new(Mutex::new(Vec::new()));
@@ -2511,7 +2393,6 @@ fn a_voice_final_plays_heard_first() {
         stop_to_text_ms: None,
     }));
     assert_eq!(played.lock().unwrap().first(), Some(&Earcon::Heard));
-    // Later, a typed command: only its own Done.
     rig.env.clock.advance(2_000);
     played.lock().unwrap().clear();
     rig.text("click Get Mail");
@@ -2574,11 +2455,6 @@ fn without_a_player_nothing_changes_and_a_panicking_player_is_survived() {
     );
     assert!(rig.exec.panics() >= 1);
 }
-
-// ---- `Effect::Speculate` reaches the planner port ---------------------------------------------
-//
-// `Effect::Speculate(req)` -> `PlannerPort::speculate(req)` (default: nothing), under `catch` like the
-// other planner calls. It emits no UI event and takes no snapshot or action by itself.
 
 #[test]
 fn a_speculate_effect_is_handed_to_the_planner_and_does_nothing_else() {
@@ -2663,11 +2539,6 @@ fn a_speculative_bus_event_then_its_final_reach_the_planner_in_that_order() {
     );
 }
 
-// ---- `Command::Settings` -----------------------------------------------------------------------
-//
-// `Command::Settings(AtlasSettings)` (queued by `atlas_settings_set` and when a run starts): the loop
-// turns the earcons on or off (`sounds`) and tells the runtime (`Input::Settings{name_required}`).
-
 #[test]
 fn a_settings_command_makes_the_runtime_require_the_name() {
     use super::settings::AtlasSettings;
@@ -2698,7 +2569,6 @@ fn a_settings_command_makes_the_runtime_require_the_name() {
     l.el.iterate(l.env.now());
     assert_eq!(l.desk.perform_count(), 1, "{:?}", l.ui.all());
 
-    // A typed command never needs the name, and turning the setting off restores voice.
     l.tx.send(Command::Input(Input::Text("click Get Mail".into())))
         .unwrap();
     l.el.iterate(l.env.now());
@@ -2811,7 +2681,6 @@ fn a_stop_does_not_wait_behind_the_planners_queued_commands() {
         }
         l.tx.send(Command::Input(stop)).unwrap();
         l.el.iterate(l.env.now());
-        // The control: without a stop all of them run.
         let want = if what == "Tick" { 20 } else { 0 };
         assert_eq!(l.desk.perform_count(), want, "{what}: {:?}", l.ui.all());
     }
@@ -2839,7 +2708,6 @@ fn a_key_left_down_comes_up_when_the_turn_ends_and_when_anything_ends_the_task()
         let epoch = lock(&rig.planner_started).last().unwrap().epoch;
         rig.send(arrow(epoch, Hold::Open));
         assert!(rig.desk.held.load(Ordering::SeqCst), "{:?}", rig.ui.all());
-        // It stays down across the next command and the ticks.
         rig.send(arrow(epoch, Hold::Tap));
         rig.send(Input::Tick);
         assert_eq!(rig.desk.perform_count(), 2);
@@ -2871,7 +2739,6 @@ fn a_key_left_down_comes_up_when_the_turn_ends_and_when_anything_ends_the_task()
         rig.send(end);
         assert!(!rig.desk.held.load(Ordering::SeqCst), "{what}");
     }
-    // A later line that is refused.
     let (mut rig, epoch) = down();
     rig.send(Input::Action {
         action: press(9_999),
@@ -2890,6 +2757,7 @@ fn when_reply_is(rig: &mut Rig, words: &str, epoch: Epoch) -> Input {
         epoch,
         trigger: Box::new(Trigger {
             what: "when Reply".to_string(),
+            each: false,
             on: On::Control(crate::atlas::actuate::anchor_of(&snap, reply)),
             test: Test::Is(words.to_string()),
             within_ms: 10_000,
@@ -2924,7 +2792,6 @@ fn a_trigger_is_looked_at_in_every_pass_and_acts_in_the_pass_that_finds_it_true(
         rig.exec.watch(now);
     }
     assert_eq!(rig.desk.perform_count(), 1, "{:?}", rig.ui.all());
-    // The window is read again only for the next turn, which begins now.
     assert_eq!(rig.desk.snapshot_count(), readings + 1);
     assert_eq!(lock(&rig.planner_started).len(), 2);
     let now = rig.env.now();
@@ -2980,8 +2847,6 @@ fn a_menu_is_closed_through_its_snapshot_unless_the_task_is_stopped() {
     assert_eq!(*lock(&rig.desk.closed_menus), want, "a stopped task");
 }
 
-// ---- the early open (`runtime/early.rs`) through the executor and the loop ----------------------------
-
 /// Mail in front; Notes may be opened early when `on`.
 struct EarlyRig {
     exec: Executor,
@@ -3008,7 +2873,6 @@ fn early_rig(on: bool, tweak: impl FnOnce(&Env, &mut FakeDeskPort)) -> EarlyRig 
         }));
     }
     let mut desk = FakeDeskPort::new(&env.clock);
-    // An app is opened by name, with no snapshot behind it.
     desk.know(OPEN_EARLY);
     tweak(&env, &mut desk);
     let (log, planner) = (desk.log.clone(), SharedPlanner::new());
@@ -3067,7 +2931,7 @@ impl EarlyRig {
         self.exec.handle(i, now);
     }
 
-    /// "open my notes and make a", long enough ago to be acted on.
+    /// Long enough ago to be acted on.
     fn say_open_notes(&mut self) {
         self.send(Input::Voice(speech_start(1)));
         self.send(heard_so_far("open my notes and make a"));

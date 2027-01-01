@@ -91,7 +91,6 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    /// The commands that this build lets any window call (build.rs); what is not among them is refused.
     fn commands() -> Vec<&'static str> {
         env!("ATLAS_COMMANDS").split(' ').collect()
     }
@@ -138,7 +137,6 @@ mod tests {
         assert_eq!(listed, handled);
     }
 
-    /// The main window may open the pages of its own list (src/lib/links.ts) in the browser, and nothing else.
     #[test]
     fn only_the_listed_web_pages_can_be_opened() {
         let c: serde_json::Value =

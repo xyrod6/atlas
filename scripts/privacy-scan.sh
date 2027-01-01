@@ -38,7 +38,6 @@ chdir $root or fail("there is no folder $root");
 
 sub fail { print STDERR "privacy-scan: $_[0]\n"; exit 2 }
 
-# The lines of a file that may be missing.
 sub optional_lines {
     my ($file) = @_;
     return () unless -e $file;
@@ -68,7 +67,6 @@ for my $line (optional_lines('scripts/privacy-allow.txt')) {
 my $octet = qr/(?:25[0-5]|2[0-4]\d|1?\d?\d)/;
 my $private_ip = qr/(?:10\.$octet|192\.168|172\.(?:1[6-9]|2\d|3[01])|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\.$octet\.$octet/;
 
-# Each rule returns what it found in a line.
 my @rules = (
     [ 'home folder', sub {
         my ($line) = @_;

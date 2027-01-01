@@ -1,5 +1,3 @@
-// Typing plan. Rules: described at the top of `typing.rs`.
-
 use std::collections::BTreeSet;
 
 use proptest::prelude::*;
@@ -19,7 +17,6 @@ fn grapheme_starts(text: &str) -> BTreeSet<usize> {
         .collect()
 }
 
-/// Every chunk boundary is a grapheme boundary, the chunks rebuild the text, and the size rule holds.
 fn check_chunks(text: &str, chunks: &[String]) {
     assert_eq!(
         chunks.concat(),
@@ -189,9 +186,7 @@ fn empty_text_plans_nothing_even_with_a_selection() {
     );
 }
 
-// ---- plan_replace: select-all + delete, then type (the `replace` verb) ----
-// Unlike `plan`, a replace never collapses: it clears the whole field first, so the echo of the
-// first chunk must be checked against the post-delete value, not the original one.
+// A replace clears the field first, so the echo of the first chunk is checked against the value after the delete.
 
 #[test]
 fn replace_plans_select_all_delete_then_the_chunks() {
@@ -207,7 +202,6 @@ fn replace_plans_select_all_delete_then_the_chunks() {
 
 #[test]
 fn replace_of_empty_text_only_selects_and_deletes() {
-    // `replace @N ""` clears the field: no chunk, but the select-all and delete must still run.
     assert_eq!(
         plan_replace(""),
         vec![TypingStep::SelectAll, TypingStep::DeleteSelection]
@@ -235,7 +229,6 @@ fn replace_never_collapses_and_chunks_like_plan_after_the_delete() {
 
 #[test]
 fn replace_keeps_grapheme_boundaries_in_its_chunks() {
-    // 19 plain chars then "e" + combining acute (2 chars, 1 grapheme): the cluster moves whole.
     let text = format!("{}e\u{301}x", "a".repeat(19));
     let steps = plan_replace(&text);
     let typed: Vec<String> = steps

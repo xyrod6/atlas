@@ -1,84 +1,5 @@
-//! Executor: the imperative shell around `Runtime::step`. `executor_tests.rs` and
-//! `commands_tests.rs` are the spec; the contract below is what they pin.
-//!
-//! # Pieces
-//! - `Executor`: owns the `Runtime` and the OS-facing ports. `handle(input, now_ms)` steps the
-//!   runtime and carries out the returned effects IN THE ORDER RETURNED. Effects that produce an
-//!   answer feed it back to the runtime as the next input (FIFO, until nothing is left):
-//!   `TakeSnapshot{app, req}` -> `desk.snapshot(app)` -> `Input::Snapshot{req, result}` (the SAME
-//!   `req`); `Perform{snap, ..}` -> `desk.perform(snap, ..)` -> `Input::Delivered`
-//!   (the desk acts through the element table of snapshot `snap`, see `SnapshotTable`);
-//!   `ReadPoint{pid, x, y, name, req}` -> `planner.read_point(pid, x, y, name)` -> `Input::PointRead` (the SAME `req`).
-//!   `AskConfirm(req)` -> `ui.emit("atlas://confirm",
-//!   UiEvent::Confirm(req).to_json())`. `Ui(ev)` -> `ui.emit("atlas://<ev.channel()>",
-//!   ev.to_json())`. `StartPlanner(r)` / `CancelPlanner` -> `planner.start(r)` / `planner.cancel()`.
-//! - Perform and snapshot gates (the executor re-checks what the runtime decided, because another
-//!   thread may have moved on in between): a `Perform` whose `epoch` is not `epoch.current()` is
-//!   skipped (`desk.perform` is not called), and so is every `Perform` or `TakeSnapshot` while the
-//!   kill flag is set. A skipped `Perform` is answered with `Input::Delivered` carrying
-//!   `Delivery::Refused(StaleEpoch)` (epoch moved) or `Refused(UserActive)` (kill flag); the runtime
-//!   reports a delivery of a voided Perform once, as a receipt with reason "interrupted", and
-//!   nothing for an id it does not know. A skipped `TakeSnapshot` is answered with
-//!   `Input::Snapshot{req, result: Err(SnapshotError::Failed(..))}` (same `req`).
-//! - Before `desk.snapshot`, `desk.perform` and `planner.start` the executor waits while `planner.picture_waits()`:
-//!   macOS may ask the person about the first picture, in front of the app that is worked in. Then the same work goes
-//!   on. Nothing is guessed ahead meanwhile, and a question that stays is the end of the task (`Input::Stop`).
-//! - `act_gate` is the one decision behind the `MacAct` gate closure (`may_continue`): kill flag,
-//!   epoch, the takeover cell and a LIVE `input_tap::hands_off()` (a password is typed, or the screen is locked).
-//! - On-screen presence: for a `Perform` that passes the gates the executor emits, in this order,
-//!   `UiEvent::Step{action_id, text}` (always), `UiEvent::Highlight{rect, action_id}` (only when the anchor
-//!   recorded a frame), then calls `desk.perform`, then `UiEvent::HighlightClear{action_id}` if it
-//!   highlighted (also after a panic in the desk), and only then does the receipt follow. A skipped
-//!   `Perform` emits none of them.
-//! - AI cursor: for a pointer action (`Press`, `ShowMenu` on an element with a
-//!   frame, `ClickAt`, `DragAt`) the executor also emits `UiEvent::Cursor` `fly` at the target (after the
-//!   `Step`/`Highlight`), `press` right before `desk.perform` and `rest` after it returns (the `rest` of a drag
-//!   is at its end point). Typing into a field with a frame flies there too (`fly`, `rest`, label "Typing…",
-//!   no `press`). Other actions move no cursor. See `cursor_path`.
-//! - The glide: the `fly` carries `ms`, how long the flight takes (`glide_ms`), and with a glide set
-//!   (`set_glide`; production sleeps) the executor waits that long before `press` and the OS call, so the
-//!   person sees the cursor arrive and then click, like a hand. The wait is cut into 10 ms slices; a kill
-//!   or an epoch change during it cancels the action (`Refused`), clears the outline and sends no `rest`.
-//! - Earcons: with a player set (`set_earcon`), every UI event `emit`ted and every `Input::Tick`
-//!   is shown to the `Earcons` state machine (`earcon.rs`) and the sound it names is handed to the
-//!   player, under `catch` like any other seam. No player: no sound.
-//! - `SnapshotTable<T>` is what a `DeskPort` keeps its per-snapshot element tables in.
-//! - Serial: the executor calls the desk from one thread, one call at a time (a `Perform` never
-//!   overlaps another `Perform` or a snapshot). Queued Performs of one batch run in order, and the
-//!   kill flag is re-read before each of them (a kill raised during the first drops the second).
-//! - Panics: every effect runs under `catch_unwind` (no build of Atlas may use
-//!   `panic = "abort"`). A panic is counted (`panics()`), logged with
-//!   `eprintln!("[atlas-exec] ..")`, and the batch goes on with the next effect. A panic in
-//!   `desk.perform` is answered with `Delivery::SentUncertain` + `VerifyOutcome::NoEvidence` (the
-//!   action may have landed, so the receipt is `delivered_unverified`, `retry_safe: false`). A panic
-//!   in `desk.snapshot` is answered with `Snapshot(Err(SnapshotError::Failed(..)))`. A panic in the
-//!   emitter, the planner or the store is only counted.
-//! - `StatusBoard` mirrors what the UI was told (state, voice, reason, pending confirmation ids) so
-//!   the Tauri commands can answer without asking the loop thread. The executor feeds it every
-//!   `UiEvent` it emits (including the forwarded `AskConfirm`), and does so BEFORE it calls the
-//!   emitter, so a UI that reacts to an event can answer it at once (`confirm_respond` checks the
-//!   board).
-//!
-//! # Triggers
-//! While the runtime has triggers (`Runtime::looks`), every pass of the loop ends with one look at their controls
-//! (`DeskPort::look`) and `Input::Looked`. The whole window is read for them only where that is needed, and then it
-//! rests for as long as the reading took. Their first step does not wait for the cursor (`Runtime::hurries`).
-//!
-//! # What is held down
-//! A key or the mouse button that an action left down (`Hold::Open`) is let go (`DeskPort::release_held`) after every
-//! input that ends the planner's turn (with triggers: when the last of them is over), and after every input on which
-//! the runtime says that nothing may be held (`Runtime::may_hold`: a stop, a refused or failed command, the person's
-//! hands, no planner at work).
-//!
-//! # The loop
-//! `EventLoop::iterate(now_ms)` is one pass: (1) poll every source in the order given, handling the
-//! inputs of each in order; (2) drain the command channel without blocking, FIFO; (3) when
-//! `now_ms - last_tick >= cfg.tick_every_ms` handle ONE `Input::Tick` (the first pass only records
-//! the time). `Command::Shutdown` ends the pass at once (`Flow::Stopped`): commands queued before it
-//! were handled, those after it are not. `run` blocks: it repeats `iterate(clock.now_ms())`, between
-//! passes waiting up to `cfg.idle_wait` for a command (a command wakes it immediately, so a stop
-//! never waits out `idle_wait`), and returns on `Shutdown` or when every command sender is gone.
-//! `spawn` runs `run` on a thread named `atlas-executor`.
+//! The imperative shell around `Runtime::step`: carries out its effects in order, on one thread. It re-checks the
+//! epoch and kill flag before acting (other threads may have moved on). No build may use `panic = "abort"`.
 
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -106,14 +27,12 @@ use super::speech::SpeechEvent;
 use super::takeover::Signal;
 use super::trigger::Seen;
 
-/// Tauri event name for a UI channel suffix.
 pub const EVENT_PREFIX: &str = "atlas://";
-/// File of the per-app allow/deny book under the app data dir.
+/// The per-app allow/deny book, under the app data dir.
 pub const POLICY_FILE: &str = "atlas-apps.json";
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    // A panic under one of these locks is survived by the executor (`catch`), so a poisoned lock
-    // still holds consistent data.
+    // Panics are caught (`catch`), so a poisoned lock still holds consistent data.
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -121,7 +40,6 @@ pub trait Clock: Send + Sync {
     fn now_ms(&self) -> u64;
 }
 
-/// Unix epoch milliseconds from the system clock.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemClock;
 
@@ -134,11 +52,10 @@ impl Clock for SystemClock {
     }
 }
 
-/// The OS seam of the executor: production is `snapshot_pid_with_elements` + `actuate` over `MacAct`.
+/// The OS seam of the executor.
 pub trait DeskPort: Send {
     fn snapshot(&mut self, app: &AppRef) -> Result<Snapshot, SnapshotError>;
-    /// `snap` is the snapshot the action was resolved on; production acts through that snapshot's
-    /// live elements (an unknown or evicted `snap` is `Refused(StaleRef)`, nothing is sent).
+    /// Acts through the live elements of `snap`; an unknown or evicted one is `Refused(StaleRef)`.
     fn perform(
         &mut self,
         snap: SnapshotId,
@@ -147,28 +64,20 @@ pub trait DeskPort: Send {
         anchor: Option<&Anchor>,
         epoch: Epoch,
     ) -> Actuation;
-    /// Closes the menu that `node` of the snapshot `snap` opened (`None`: one of the menu bar), if it is open.
+    /// `node: None` is a menu of the menu bar.
     fn close_menu(&mut self, _snap: SnapshotId, _node: Option<NodeId>, _epoch: Epoch) {}
-    /// The element `node` of `snap` as it is now. `None`: it is gone or gives no answer.
+    /// `None`: it is gone or gives no answer.
     fn look(&mut self, _snap: SnapshotId, _node: NodeId) -> Option<Seen> {
         None
     }
-    /// What a field shows after the last `perform`, if that looked.
+    /// What a field showed after the last `perform`.
     fn take_shown(&mut self) -> Option<String> {
         None
     }
-    /// Lets go of every key and of the mouse button that an action left down.
     fn release_held(&mut self) {}
 }
 
-/// The recent snapshots' per-snapshot payload (the `MacAct` with its element table), keyed by
-/// `SnapshotId`. Contract:
-/// - holds at most `cap` entries (`cap == 0` is treated as 1); inserting beyond that evicts the
-///   OLDEST INSERTED entry;
-/// - `SnapshotId(0)` is never valid (the runtime refuses it): `insert` ignores it and `get(0)` is
-///   `None`;
-/// - inserting an id that is present replaces its payload and counts as the newest insertion;
-/// - `get` of an unknown or evicted id is `None`; `clear` forgets everything (a kill, a stop).
+/// Per-snapshot element tables, at most `cap`, the oldest inserted evicted first. `SnapshotId(0)` is never valid.
 pub struct SnapshotTable<T> {
     cap: usize,
     /// Oldest insertion first.
@@ -214,15 +123,8 @@ impl<T> SnapshotTable<T> {
     }
 }
 
-/// The gate behind `ActOs::may_continue` for one `Perform`. Order of the
-/// checks, first failure wins:
-/// 1. kill flag set -> `Refused(UserActive)`;
-/// 2. `epoch.current() != expected` -> `Refused(StaleEpoch)`;
-/// 3. cell paused or killed -> `Refused(UserActive)`;
-/// 4. `secure_input` (the live `IsSecureEventInputEnabled()` reading) -> `Refused(SecureInput)`:
-///    with Secure Event Input on, the tap cannot see Esc, so nothing may act. It outranks a
-///    keyboard-blind cell, which the tap publishes for this very reason;
-/// 5. cell keyboard-blind (the tap is off) -> `Refused(UserActive)`.
+/// The gate behind `ActOs::may_continue`. The order matters: Secure Event Input (the tap cannot see Esc then)
+/// outranks the keyboard-blind cell, which the tap publishes for that very reason.
 pub fn act_gate(
     epoch: &EpochCell,
     expected: Epoch,
@@ -248,15 +150,14 @@ pub fn act_gate(
     Ok(())
 }
 
-/// Where UI events go: `event` is the full Tauri event name (`atlas://state`, ...).
+/// `event` is the full Tauri event name (`atlas://state`).
 pub trait UiEmitter: Send + Sync {
     fn emit(&self, event: &str, payload: serde_json::Value);
 }
 
-/// The per-app policy book on disk.
 pub trait PolicyStore: Send {
-    /// Nothing stored yet is an empty policy. What cannot be read is an error, as a sentence for the user: the apps
-    /// that must be left alone are not known.
+    /// Nothing stored is an empty policy. Unreadable is an error (a sentence for the user): the apps to leave alone
+    /// are not known.
     fn load(&self) -> Result<AppPolicy, String>;
     fn save(&mut self, policy: &AppPolicy) -> Result<(), String>;
 }
@@ -300,14 +201,12 @@ impl PolicyStore for FilePolicyStore {
     }
 }
 
-/// A producer of runtime inputs, polled by the loop thread; `poll` never blocks.
+/// `poll` never blocks.
 pub trait InputSource: Send {
     fn poll(&mut self) -> Vec<Input>;
 }
 
-/// Whether the user can be heard -> `Input::VoiceStatus` on change only. The assumed first status is
-/// `Disconnected` (the runtime starts with voice `Absent`), so a first poll that still reads
-/// `Disconnected` yields nothing.
+/// `Input::VoiceStatus` on change only. The first status is assumed `Disconnected`.
 pub struct StatusSource {
     read: Box<dyn Fn() -> VoiceState + Send>,
     last: VoiceState,
@@ -333,7 +232,6 @@ impl InputSource for StatusSource {
     }
 }
 
-/// Takeover transitions of the input tap -> `Input::Takeover`, in order.
 pub struct SignalSource {
     rx: Receiver<Signal>,
 }
@@ -346,15 +244,12 @@ impl SignalSource {
 
 impl InputSource for SignalSource {
     fn poll(&mut self) -> Vec<Input> {
-        // A dropped sender (the tap thread ended) is not an error: nothing more will come.
         std::iter::from_fn(|| self.rx.try_recv().ok())
             .map(Input::Takeover)
             .collect()
     }
 }
 
-/// The observer's event log -> `Input::Desk`, in order. Events logged before the reader was made
-/// are not delivered (reader semantics of `EventLog::reader`).
 pub struct ObserverSource {
     reader: EventReader,
 }
@@ -371,8 +266,7 @@ impl InputSource for ObserverSource {
     }
 }
 
-/// The frontmost-app tracker -> `Input::Frontmost` when the app changed (first `Some`, then each
-/// change); `None` (no app but Atlas known) yields nothing and forgets nothing.
+/// `None` (no app but Atlas known) yields nothing and forgets nothing.
 pub struct FrontmostSource {
     read: Box<dyn Fn() -> Option<AppRef> + Send>,
     last: Option<AppRef>,
@@ -396,9 +290,8 @@ impl InputSource for FrontmostSource {
     }
 }
 
-/// The last app in front that is not Atlas -> `Input::BehindOwn` when it changed (first `Some`, then each
-/// change, an app coming back after it was gone included) and `Input::BehindOwnGone` once when it
-/// goes from `Some` to `None` (it quit), so the runtime stops aiming at a dead pid.
+/// The last app in front that is not Atlas. `BehindOwnGone` when it quits, so the runtime stops aiming at a dead
+/// pid.
 pub struct BehindOwnSource {
     read: Box<dyn Fn() -> Option<AppRef> + Send>,
     last: Option<AppRef>,
@@ -427,39 +320,23 @@ impl InputSource for BehindOwnSource {
     }
 }
 
-/// What reaches the loop thread besides the sources.
-// Commands are queued by value and rare (a few per second at most), so the size of `Input` does not
-// matter; boxing it would only make every sender write `Box::new`.
+// Commands are rare, so the size of `Input` does not matter.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     Input(Input),
-    /// An input like any other, by which the planner's port tells something about its turn before the input that ends it.
+    /// The planner's port telling something about its turn before the input that ends it.
     Aside(Input),
-    /// The policy changed (Settings): the runtime's book is replaced (`Runtime::set_policy`).
     SetPolicy(AppPolicy),
-    /// A UI event that does not come out of the runtime (the null planner's "not available").
+    /// A UI event that does not come out of the runtime.
     Emit(UiEvent),
-    /// The Atlas settings changed (or a run started with them): earcons on/off, and the runtime is told
-    /// whether voice commands need the spoken name.
     Settings(AtlasSettings),
     Shutdown,
 }
 
-/// Voice events -> the loop's command channel, on a thread named `atlas-voice-fwd`. A `Final`
-/// that is a new command (`runtime::final_is_a_command`) bumps `epoch` BEFORE it is forwarded: the
-/// loop thread may be inside a long `Perform`, and the bump is what makes the actuator's per-chunk
-/// `may_continue` stop it. A `SpeechStart` does not: a cough or the rest of a sentence must not
-/// stop the running task (the runtime decides on the final). Order is
-/// preserved; the thread ends when `rx` is disconnected (the client was dropped) or when `tx` is
-/// (the loop is gone).
-///
-/// `name_required` is the setting "only with the name": read at every final, never captured at spawn. While it is set, a command final that was not said to Atlas (a TV, a colleague)
-/// does not bump the epoch, so it cannot void a running task; it is still forwarded, in order, and the
-/// runtime drops it. A spoken stop (`says_stop`) always bumps it: the loop, which will read the stop, may be busy with
-/// a long action until then.
-/// Nor does the final of an utterance the runtime is acting on already (`EpochCell::claim`), nor what is said in the room
-/// while a task goes on (`EpochCell::goes_on`): the planner decides on that.
+/// A command `Final` bumps `epoch` before it is forwarded: the loop may be inside a long `Perform`, and the bump
+/// stops it. A `SpeechStart` does not (a cough), nor speech not said to Atlas while the name is required.
+/// A spoken stop always bumps it.
 pub fn forward_voice_with(
     rx: Receiver<SpeechEvent>,
     epoch: Arc<EpochCell>,
@@ -514,8 +391,6 @@ pub struct StatusBoard {
 }
 
 impl StatusBoard {
-    /// Fold one emitted event in: `State` sets state/voice/reason; `Confirm` adds the id to the
-    /// pending list; `ConfirmClosed` removes it; every other event changes nothing.
     pub fn observe(&self, ev: &UiEvent) {
         let mut b = lock(&self.inner);
         match ev {
@@ -536,12 +411,10 @@ impl StatusBoard {
         }
     }
 
-    /// `Idle` until told otherwise.
     pub fn state(&self) -> UiState {
         lock(&self.inner).state
     }
 
-    /// `Absent` until told otherwise.
     pub fn voice(&self) -> VoiceState {
         lock(&self.inner).voice
     }
@@ -550,12 +423,11 @@ impl StatusBoard {
         lock(&self.inner).reason.clone()
     }
 
-    /// The app Atlas acts on, as the last `State` event named it.
     pub fn target_app(&self) -> Option<String> {
         lock(&self.inner).target_app.clone()
     }
 
-    /// Pending confirmation ids, oldest first.
+    /// Oldest first.
     pub fn pending(&self) -> Vec<String> {
         lock(&self.inner).pending.clone()
     }
@@ -571,11 +443,10 @@ pub struct Ports {
     pub ui: Arc<dyn UiEmitter>,
 }
 
-/// Run `f`; a panic is counted and logged, and yields `None`.
 fn catch<R>(what: &str, panics: &mut u32, f: impl FnOnce() -> R) -> Option<R> {
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(r) => Some(r),
-        // Its place is in the log already (`logfile::panic_line`); its text may hold what was on the screen.
+        // The panic's text is not logged: it may hold what was on the screen.
         Err(_) => {
             *panics += 1;
             crate::atlas::logfile::line(&format!("[atlas-exec] {what} panicked"));
@@ -584,20 +455,17 @@ fn catch<R>(what: &str, panics: &mut u32, f: impl FnOnce() -> R) -> Option<R> {
     }
 }
 
-/// Where the pointer goes, where it rests afterwards, the label chip, and whether it presses there.
+/// (target, rest point, label chip, presses)
 type CursorPath = ((f64, f64), (f64, f64), Option<String>, bool);
 
-/// The flight of a cursor that is not on screen yet (it comes out of the pill; the overlay knows where).
+/// For a cursor not on screen yet.
 pub const FIRST_GLIDE_MS: u64 = 100;
-/// The shortest and longest flight before a click: long enough to be seen, short enough not to drag.
-/// Keys of one keypad are ~60 points apart: their flights sit at the floor, so a run of clicks stays quick.
+/// Long enough to be seen. Keypad keys are ~60 points apart, so a run of clicks sits at this floor and stays quick.
 pub const GLIDE_MIN_MS: u64 = 60;
 pub const GLIDE_MAX_MS: u64 = 200;
-/// Flight speed between the bounds, in points per millisecond.
 const GLIDE_PT_PER_MS: f64 = 4.0;
 const GLIDE_SLICE: Duration = Duration::from_millis(10);
 
-/// How long the AI cursor flies from `from` (where it last was; `None`: not on screen) to `to`.
 pub fn glide_ms(from: Option<(f64, f64)>, to: (f64, f64)) -> u64 {
     match from {
         None => FIRST_GLIDE_MS,
@@ -608,14 +476,11 @@ pub fn glide_ms(from: Option<(f64, f64)>, to: (f64, f64)) -> u64 {
     }
 }
 
-/// Waits out one slice of a cursor flight (production: `std::thread::sleep`).
 pub type Glide = Box<dyn FnMut(Duration) + Send>;
 
-/// Plays one earcon (production: `afplay` on a thread of its own, so it never blocks the loop).
+/// Must not block the loop.
 pub type EarconPlayer = Box<dyn FnMut(Earcon) + Send>;
 
-/// Where the AI cursor goes for `action`: the point it presses and the point it rests at afterwards, with
-/// the label chip text. `None` for an action that moves no pointer.
 fn cursor_path(action: &Action, anchor: Option<&Anchor>) -> Option<CursorPath> {
     let label = || {
         anchor
@@ -642,9 +507,7 @@ fn cursor_path(action: &Action, anchor: Option<&Anchor>) -> Option<CursorPath> {
         }
         Action::ClickAt { x, y, .. } => Some(((*x, *y), (*x, *y), label(), true)),
         Action::DragAt { from, to } => Some((*from, *to, None, true)),
-        // A hover flies there and rests: nothing is pressed, so no ripple.
         Action::Hover { x, y } => Some(((*x, *y), (*x, *y), None, false)),
-        // Typing goes where the text goes: a little in from the field's left edge, at its middle.
         Action::TypeText(_)
         | Action::SetValue(_)
         | Action::ReplaceText(_)
@@ -671,36 +534,31 @@ pub struct Executor {
     kill: Arc<AtomicBool>,
     board: Arc<StatusBoard>,
     panics: u32,
-    /// `None`: the cursor flights are not waited for (tests); see the module doc, "The glide".
+    /// `None`: cursor flights are not waited for (tests).
     glide: Option<Glide>,
-    /// Where the last flight went, for the length of the next one.
     cursor_at: Option<(f64, f64)>,
-    /// Which sound the events and ticks call for; played by `earcon` (`None`: silent).
     earcons: Earcons,
     earcon: Option<EarconPlayer>,
-    /// The clock of the step being carried out, for the earcons' 2 s and 120 ms rules.
+    /// Clock of the step being carried out, for the earcons' timing rules.
     now_ms: u64,
     answer_within: Duration,
     watching: Option<Watching>,
 }
 
-/// Said while macOS asks about the picture of the screen.
 pub const MACOS_ASKS: &str =
     "macOS asks whether Atlas may see the screen. Answer it there, then I go on.";
-/// Said when nobody answered that.
 pub const MACOS_STILL_ASKS: &str =
     "macOS still asks whether Atlas may see the screen, so I stopped. Answer it there, then say it again.";
-/// The answer of the person is waited for this long.
 const ANSWER_WITHIN: Duration = Duration::from_secs(120);
 const PICTURE_LOOK: Duration = Duration::from_millis(20);
-/// While it asks: each look goes through the windows on the screen.
+/// Each look goes through the windows on the screen.
 const QUESTION_LOOK: Duration = Duration::from_millis(100);
 const FRONT_COMES_BACK: Duration = Duration::from_millis(400);
 
-/// The least time between two readings of the whole window for a trigger.
+/// Least time between two whole-window reads for a trigger.
 const TREE_REST: Duration = Duration::from_millis(50);
 
-/// The looks at the controls of the triggers that stand, counted for the log.
+/// Counted for the log.
 struct Watching {
     since: Instant,
     looks: u32,
@@ -738,7 +596,6 @@ impl Watching {
     }
 }
 
-/// How the wait for a picture ended.
 #[derive(Clone, Copy, PartialEq)]
 enum Waited {
     /// macOS asked nothing.
@@ -772,7 +629,7 @@ impl Executor {
         }
     }
 
-    /// Play the earcons the UI events call for (module doc). The player must not block.
+    /// The player must not block.
     pub fn set_earcon(&mut self, player: EarconPlayer) {
         self.earcon = Some(player);
     }
@@ -789,14 +646,13 @@ impl Executor {
         self.answer_within = d;
     }
 
-    /// Wait for each cursor flight before the click it leads to (module doc, "The glide").
+    /// Wait for each cursor flight, so the person sees the cursor arrive and then click.
     pub fn set_glide(&mut self, glide: Glide) {
         self.glide = Some(glide);
     }
 
-    /// macOS may ask the person about the first picture, in front of the app that is worked in, also beside a picture
-    /// it has handed out already. Nothing goes on before that is over. A kill or a newer epoch ends the wait, and so
-    /// does a question that nobody answers: the task is stopped then.
+    /// macOS may ask about the first picture, in front of the app that is worked in. Nothing goes on until that is
+    /// over; an unanswered question stops the task.
     fn wait_for_the_picture(&mut self, inbox: &mut VecDeque<Input>) -> Waited {
         let epoch = self.epoch.current();
         let mut asked: Option<std::time::Instant> = None;
@@ -843,7 +699,7 @@ impl Executor {
         }
     }
 
-    /// Waits `d` in slices while neither a kill nor a newer epoch says stop. `false`: stopped.
+    /// `false`: a kill or a newer epoch stopped the wait.
     fn glide_for(&mut self, d: Duration, epoch: Epoch) -> bool {
         let stopped = |kill: &AtomicBool, cell: &EpochCell| {
             kill.load(Ordering::SeqCst) || cell.current() != epoch
@@ -863,8 +719,7 @@ impl Executor {
         !stopped(&self.kill, &self.epoch)
     }
 
-    /// Step the runtime with `input` and carry out everything that follows from it (see the module
-    /// contract). Never panics.
+    /// Never panics.
     pub fn handle(&mut self, input: Input, now_ms: u64) {
         self.now_ms = now_ms;
         let tick = matches!(input, Input::Tick);
@@ -876,8 +731,7 @@ impl Executor {
         }
     }
 
-    /// Carry out effects as if a step had returned them (including the feedback), for the
-    /// gates and the ordering rules.
+    /// As if a step had returned them.
     pub fn run_effects(&mut self, effects: Vec<Effect>, now_ms: u64) {
         self.now_ms = now_ms;
         let mut inbox = VecDeque::new();
@@ -885,7 +739,7 @@ impl Executor {
         self.drain(&mut inbox, now_ms);
     }
 
-    /// One look at what the triggers wait for (module doc, "Triggers").
+    /// One look at what the triggers wait for.
     pub fn watch(&mut self, now_ms: u64) {
         let Some(looks) = self.runtime.looks() else {
             if let Some(w) = self.watching.take() {
@@ -917,8 +771,6 @@ impl Executor {
         self.handle(Input::Looked { controls, tree }, now_ms);
     }
 
-    /// Apply the Atlas settings (`Command::Settings`, and at launch): earcons on or off, and the runtime
-    /// hears the rest, including whether the planner can speculate (its settings may have changed too).
     pub fn apply_settings(&mut self, settings: AtlasSettings, now_ms: u64) {
         self.earcons.set_enabled(settings.sounds);
         let speculates = catch("planner speculates", &mut self.panics, || {
@@ -934,7 +786,7 @@ impl Executor {
         );
     }
 
-    /// The planner hears that one more of its commands was carried out, refused or dropped.
+    /// Carried out, refused or dropped: the planner hears of each.
     fn action_handled(&mut self) {
         let halted = self.runtime.planner_halted();
         catch("planner action_handled", &mut self.panics, || {
@@ -945,7 +797,6 @@ impl Executor {
         });
     }
 
-    /// Replace the runtime's policy book (`Command::SetPolicy`).
     pub fn set_policy(&mut self, policy: AppPolicy) {
         self.runtime.set_policy(policy);
     }
@@ -959,7 +810,6 @@ impl Executor {
         self.board.clone()
     }
 
-    /// Step the runtime with every queued input, FIFO, until nothing is left.
     fn drain(&mut self, inbox: &mut VecDeque<Input>, now_ms: u64) {
         while let Some(input) = inbox.pop_front() {
             // Every command of the turn was carried out before this.
@@ -995,7 +845,7 @@ impl Executor {
                     // The screenshot is grabbed beside the accessibility read, not after it.
                     self.ports.planner.prefetch(&app);
                     if self.wait_for_the_picture(inbox) == Waited::Answered {
-                        // The one that was waited for may show the question.
+                        // The waited-for picture may show the question.
                         self.ports.planner.prefetch(&app);
                     }
                     let read_began = std::time::Instant::now();
@@ -1035,15 +885,12 @@ impl Executor {
                     snap,
                 } => {
                     self.wait_for_the_picture(inbox);
-                    // Re-read right before the OS call: the voice thread may have bumped the epoch
-                    // and the tap may have raised the kill flag since the runtime decided.
+                    // Re-read right before the OS call: other threads may have bumped the epoch or raised kill.
                     let result = if self.kill.load(Ordering::SeqCst) {
                         refused(RefuseReason::UserActive)
                     } else if self.epoch.current() != epoch {
                         refused(RefuseReason::StaleEpoch)
                     } else {
-                        // The person looks at another app, so say what is about to happen and where.
-                        // Only for a Perform that goes ahead; a skipped one shows nothing.
                         self.emit(UiEvent::Step {
                             action_id,
                             text: step_text(&action.action, anchor.as_ref()),
@@ -1068,7 +915,6 @@ impl Executor {
                                 phase: CursorPhase::Fly,
                                 ms: Some(ms as u32),
                             });
-                            // The person sees the cursor arrive, then the click.
                             arrived = self.glide_for(Duration::from_millis(ms), epoch);
                             if arrived && *presses {
                                 self.emit(UiEvent::Cursor {
@@ -1116,7 +962,7 @@ impl Executor {
                             ));
                             done
                         };
-                        // Before the receipt (queued below), on every path out of the OS call.
+                        // Cleared before the receipt on every path out of the OS call.
                         if outlined.is_some() {
                             self.emit(UiEvent::HighlightClear { action_id });
                         }
@@ -1183,7 +1029,7 @@ impl Executor {
     }
 }
 
-/// A command of the planner, which waits to hear that it was handled.
+/// The planner waits to hear that its command was handled.
 fn is_planner_line(input: &Input) -> bool {
     matches!(input, Input::Action { .. } | Input::Trigger { .. })
 }
@@ -1196,9 +1042,8 @@ pub enum Flow {
 
 #[derive(Clone, Copy, Debug)]
 pub struct LoopConfig {
-    /// Longest wait between two passes (the sources' polling period in production, ~10 ms).
+    /// Longest wait between two passes; a command wakes it at once.
     pub idle_wait: Duration,
-    /// One `Input::Tick` this often (ms of the injected clock).
     pub tick_every_ms: u64,
 }
 
@@ -1208,7 +1053,6 @@ pub struct EventLoop {
     commands: Receiver<Command>,
     cfg: LoopConfig,
     last_tick: Option<u64>,
-    /// A command `run` received while waiting; the next pass handles it first (after the sources).
     /// Received and not handled yet, oldest first.
     held: VecDeque<Command>,
 }
@@ -1230,8 +1074,7 @@ impl EventLoop {
         }
     }
 
-    /// A stop does not wait behind the planner's commands queued before it (`key down x20` is twenty):
-    /// those are dropped, everything else keeps its order.
+    /// A stop does not wait behind queued planner commands (`key down x20` is twenty): those are dropped.
     fn stop_first(&mut self) {
         while let Ok(c) = self.commands.try_recv() {
             self.held.push_back(c);

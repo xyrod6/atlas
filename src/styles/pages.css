@@ -1,5 +1,3 @@
-/* The window's frame, the setup, Home and the settings pages. */
-
 .frame {
   display: grid;
   grid-template-columns: 212px minmax(0, 1fr);
@@ -92,7 +90,6 @@
   padding: 40px 36px 36px;
 }
 
-/* Above a page of the setup, in its margins. */
 .setup-problem {
   padding-block: 20px 0;
 }
@@ -139,8 +136,6 @@
   border-radius: 50%;
   background: var(--mark);
 }
-
-/* -- Setup ------------------------------------------------------------------- */
 
 .step-mark {
   display: grid;
@@ -190,7 +185,6 @@
   text-align: right;
 }
 
-/* The little story on the first page. */
 .scene {
   position: relative;
 }
@@ -438,8 +432,6 @@
   font-size: 12px;
 }
 
-/* -- Planner cards ------------------------------------------------------------- */
-
 .cards {
   border: 1px solid var(--line);
   border-radius: 11px;
@@ -532,8 +524,6 @@
   gap: 10px 14px;
 }
 
-/* -- Voice ------------------------------------------------------------------------ */
-
 .voice-test {
   display: flex;
   flex-direction: column;
@@ -572,8 +562,6 @@
   font-size: 14px;
   overflow-wrap: anywhere;
 }
-
-/* -- Talking: the keys and the words ------------------------------------------------ */
 
 .talk {
   display: flex;
@@ -630,8 +618,6 @@
   margin-top: 5px;
   font-size: 14px;
 }
-
-/* -- Home ------------------------------------------------------------------------------ */
 
 .home {
   display: flex;
@@ -762,8 +748,6 @@
   font-weight: 500;
 }
 
-/* -- Atlas' question ---------------------------------------------------------------------- */
-
 .confirm {
   position: fixed;
   right: 20px;
@@ -808,7 +792,7 @@
   -webkit-user-select: text;
 }
 
-/* Always there when it is needed: whoever decides has to see that there is more to read. */
+/* A visible scrollbar: whoever decides has to see that there is more to read. */
 .confirm code::-webkit-scrollbar {
   width: 9px;
 }
@@ -824,8 +808,6 @@
   line-height: 1.35;
   overflow-wrap: anywhere;
 }
-
-/* -- The other settings pages ---------------------------------------------------------------- */
 
 .add-app {
   display: flex;

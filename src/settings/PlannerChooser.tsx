@@ -17,7 +17,7 @@ interface CliText {
   app: string;
   company: string;
   install: string;
-  /** Put behind `install`, before the number of the version to get. */
+  /** Goes between `install` and a version number. */
   release?: string;
   signIn: string;
   setup: LinkName;
@@ -29,7 +29,6 @@ const CLI: Record<Cli, CliText> = {
   codex: { app: "Codex", company: "OpenAI", install: "curl -fsSL https://chatgpt.com/codex/install.sh | sh", release: " -s -- --release ", signIn: "codex login", setup: "codexSetup", terms: "codexTerms" },
 };
 
-/** The state of `claude` or `codex` and what to do next. It looks again by itself. */
 function CliCard({ cli }: { cli: Cli }) {
   const probe = useProbe(cli);
   const t = CLI[cli];
@@ -243,7 +242,6 @@ function LocalCard({ inUse }: { inUse: boolean }) {
   );
 }
 
-/** Asks the planner one tiny question and says how it went. */
 function TestPlanner() {
   const [state, setState] = useState<"idle" | "busy" | PlannerTest>("idle");
   const run = async () => {
@@ -270,9 +268,6 @@ function TestPlanner() {
   );
 }
 
-/** The cards to choose a planner from. The open card is the one the person looks at; the tag is at the one Atlas
- *  uses, and says whether that can work now. The subscriptions and "no planner" are chosen with one click, the other two
- *  once they are filled in. */
 export default function PlannerChooser({ settings }: { settings?: boolean }) {
   const { planner, setPlanner, model, provider, probes } = useAtlas();
   const current = planner ? plannerKind(planner.planner) : null;

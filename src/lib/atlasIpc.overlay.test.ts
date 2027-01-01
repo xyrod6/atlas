@@ -1,12 +1,3 @@
-// the on-screen presence's slice of atlasIpc.ts. Two more event channels
-// (`atlas://highlight` carrying `highlight` and `highlight_clear`, `atlas://step` carrying `step`;
-// backend: runtime.rs `UiEvent::to_json`, overlay.rs `highlight_payload`) and two commands the overlay windows call
-// (`atlas_hud_set_mode`, `atlas_highlight_hide`; backend: commands.rs).
-//
-// Same rules as the rest of atlasIpc: nothing rejects, a payload that is not exactly a known shape is dropped, a
-// string payload is JSON text. `highlight` may carry the `screen` frame the backend adds (the screen the outline
-// window covers); when present it must be a valid rect, otherwise the event is dropped.
-
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import * as fc from "fast-check";
 

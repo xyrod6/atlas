@@ -1,4 +1,4 @@
-// What still keeps Atlas from working well, the most important first, each with the page that fixes it.
+// What still keeps Atlas from working well, the most important first.
 import type { AtlasPermissions } from "../lib/atlasIpc";
 import type { CliProbe, ModelStatus, Provider, VoiceStatus } from "../lib/appIpc";
 import { accessName } from "../lib/macos";
@@ -12,7 +12,6 @@ export interface Issue {
   detail: string;
   page: Page;
   action: string;
-  /** Atlas cannot be used before this is done. */
   blocks: boolean;
 }
 
@@ -23,9 +22,8 @@ export interface Known {
   provider: Provider | null;
   probe: CliProbe | null;
   model: ModelStatus | null;
-  /** Why the app rules cannot be read. */
   policyError: string | null;
-  /** The version of macOS, empty when it is not known. */
+  /** Empty when not known. */
   macos: string;
 }
 

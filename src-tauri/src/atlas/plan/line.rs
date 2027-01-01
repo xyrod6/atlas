@@ -1,62 +1,5 @@
-//! The planner's line grammar: one command per line, parsed incrementally as
-//! the model's text streams in. Pure: no I/O, no clock. `line_tests.rs` is the spec.
-//!
-//! ```text
-//! line    = [WS] command [WS ["#" *ANY]] LF        blank lines, `# ...` lines and ``` fences are skipped
-//!           (a command that only speaks, draws or opens may have a period, a quote, a fence, `// ...` or
-//!           `(...)` behind it; see `Cursor::finished`)
-//! command = ("click" | "doubleclick" | "tripleclick" | "rightclick") target [mods] | "focus" ref
-//!         | "drag" target target | "hover" target | "set" ref jstr | "replace" ref jstr | "type" [ref] jstr | ("key"|"press") combo ["x" 1*2DIGIT]
-//!         | "hold" (combo | target) [1*4DIGIT ["ms"]] | "release" [combo | "mouse"]
-//!         | "scroll" [ref] dir [amount] [ref | num num] | "menu" jstr *(">" jstr) | "open" name | "spotlight" jstr
-//!         | "open_url" url
-//!         | "wait" 1*4DIGIT ["ms"] | "remember" jstr
-//!         | "point" target [jstr] | "answer" jstr [target] | "circle" region | "box" region
-//!         | "arrow" num num num num | "label" num num jstr | "clear"
-//!         | "note" num num num num jstr ["size" num] | "draw" 2*(num num)
-//!         | "move" mark num num | "resize" mark num num ["size" num] | "edit" mark jstr | "delete" mark
-//!         | "style" mark 1*style      (circle, box, arrow, label, note and draw may end in *style too, any order)
-//!         | "screenshot" ["screen" | "window" | region]   (saved to the Desktop and the clipboard)
-//!         | "when" cond ["within" seconds] ":" steps ["else" ":" steps]   (`plan/line/when.rs`)
-//!         | "then" "click" jstr       (for the next screen, with every line after it)
-//!         | "ask" jstr | "say" jstr | "done" [jstr] | "fail" jstr
-//! target  = ref / num num            (a numbered element, or SCREENSHOT PIXELS)
-//! region  = ref / num num num num    (x y w h in screenshot pixels)
-//! ref     = "@" 1*4DIGIT / "[" 1*4DIGIT "]"
-//! num     = 1*5DIGIT ["." 1*3DIGIT]
-//! mark    = "k" 1*6DIGIT
-//! style   = a word of `INK_COLORS`, `INK_ALIGNS` or `INK_VALIGNS`, one of each at most
-//! dir     = up|down|left|right       amount = 1..=20 pages; a point without an amount needs a number over 20
-//! mods    = mod *("+" mod)       held during the click
-//! name    = jstr / the rest of the line      url = jstr / one word, http or https only
-//!           (`hold` without a time: until `release`; `hold 5` is the key, `hold 50 60` a point)
-//! combo   = *(mod "+") key        mod = cmd|ctrl|alt|shift (also command, control, opt, option), key from `COMBO_KEYS`
-//! jstr    = a JSON string, at most 2000 bytes decoded
-//! ```
-//!
-//! The planner sees a screenshot, so the grammar has pixel targets, `point`/`answer`
-//! and the ink verbs (`circle`, `box`, `arrow`, `label`, `clear`). Those seven never touch the OS
-//! (`Cmd::is_overlay`): they draw. `answer` ends the turn like `done`.
-//!
-//! How lines that are not plain commands are handled:
-//! - Verbs are case-insensitive (`Click @3` clicks). A line whose first word is no verb in any case is
-//!   prose (`LineError::Prose`: ignored, never blocks a `done`) when it ends in `. ! ? :` or has 3+ words
-//!   and starts with a capital, and carries no `@N` / `[N]` ref and no JSON string; else an `UnknownVerb`.
-//!   A line starting with `<` is markup: bare tags are prose too, but tags around a command word, a ref or
-//!   a string (outside the tags), or a ref inside a tag, are an `UnknownVerb` (a meant action never ran).
-//!   A leading list marker (`- `, `* `, `1. `, `1) `) is dropped before the line is parsed. The prompt and the parser list the same verbs (`VERBS`, pinned by a test).
-//! - A line is judged when its LF arrives, never earlier, so the result does not depend on how the
-//!   bytes were chunked (including a chunk boundary inside a multibyte character). `finish` judges
-//!   the unterminated tail.
-//! - A line over `MAX_LINE` bytes (CR before the LF not counted) is `TooLong`; its bytes are dropped
-//!   and parsing resumes at the next LF. A line that is not UTF-8 is `NotUtf8`.
-//! - `done`, `fail`, `ask`, `answer` and `ignore` (but see `LineParser::going_on`) end the turn: nothing after them is parsed, now or in later `feed`s.
-//! - At most `MAX_ACTIONS` action lines (`Cmd::is_action`) per turn; every further one is `BatchCap`.
-//!   Invalid lines do not count. `wait`, `say` and the overlay verbs are not actions.
-//! - A parsed ref only says the planner wrote `@N`; whether `N` exists in the snapshot is the
-//!   caller's business. Pixel numbers are not converted here: the port maps them with the `Shot`.
-//! - The verb echoed in `UnknownVerb` is cut at 40 characters and has control and bidi characters
-//!   written as `\uXXXX`: it goes back to the model as feedback and must not add a line.
+//! The planner's line grammar: one command per line, parsed as the model's text streams in. A line is judged
+//! only when its LF arrives, so chunking never changes the result. Pixel numbers are screenshot pixels.
 
 use serde_json::de::Deserializer;
 
@@ -66,33 +9,22 @@ pub use when::{Do, When, Who};
 use crate::atlas::action::{Hold, KeyCombo, Mods, MouseButton, Release};
 use crate::atlas::runtime::{InkAlign, InkColor, InkValign};
 
-/// A line longer than this many bytes is `TooLong`.
 pub const MAX_LINE: usize = 4096;
-/// Action lines per turn.
 pub const MAX_ACTIONS: usize = 12;
-/// A decoded `jstr` is at most this many bytes.
 pub const MAX_STRING: usize = 2000;
-/// The longest `wait`.
 pub const MAX_WAIT_MS: u16 = 5000;
-/// The shortest and longest `hold` with a time. A program that looks at the keys once per picture (every 17 ms at 60 Hz,
-/// every 33 ms at 30) can miss a shorter one.
+/// A program that looks at the keys once per picture (17 ms at 60 Hz, 33 ms at 30) can miss a shorter hold.
 pub const MIN_HOLD_MS: u16 = 50;
 pub const MAX_HOLD_MS: u16 = 5000;
-/// The most pages of a `scroll`, and presses of a `key combo xN`.
 pub const MAX_PAGES: u8 = 20;
 pub const MAX_KEY_TIMES: u8 = 20;
-/// Longest `menu` path.
 const MAX_MENU_DEPTH: usize = 8;
-/// Longest unknown verb echoed back.
 const VERB_ECHO: usize = 40;
-/// How much of a refused line is kept (`LineParser::refused`), in characters.
 const REFUSED_CLIP: usize = 200;
-/// Longest app name or URL.
 const MAX_NAME: usize = 200;
-/// Pixel coordinates are at most this (a screenshot is never larger than 1456 px).
 const MAX_COORD: f64 = 99_999.0;
 
-/// Every verb of the grammar, in the order the prompt lists them.
+/// In the order the prompt lists them (pinned by a test).
 pub const VERBS: [&str; 44] = [
     "click",
     "doubleclick",
@@ -140,11 +72,10 @@ pub const VERBS: [&str; 44] = [
     "when",
 ];
 
-/// Points of one `draw` line, and the text size of a note (points).
 pub const MAX_DRAW_POINTS: usize = 32;
 pub const NOTE_SIZE: std::ops::RangeInclusive<u8> = 8..=120;
 
-/// The style words. A color that was not named is the accent; the first of the other lists is the default.
+/// An unnamed color is the accent; the first of the other lists is the default.
 pub const INK_COLORS: [(&str, InkColor); 8] = [
     ("blue", InkColor::Blue),
     ("red", InkColor::Red),
@@ -166,17 +97,16 @@ pub const INK_VALIGNS: [(&str, InkValign); 3] = [
     ("bottom", InkValign::Bottom),
 ];
 
-/// What the style words of a line say; `None`: not named.
+/// `None`: not named.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Style {
     pub color: Option<InkColor>,
-    /// Where the text of a note is in its box.
     pub align: Option<InkAlign>,
     pub valign: Option<InkValign>,
 }
 
 impl Style {
-    /// Takes one word in. `false`: no style word, or its kind was named before.
+    /// `false`: no style word, or its kind was named before.
     fn add(&mut self, word: &str) -> bool {
         fn named<T: Copy>(list: &[(&str, T)], word: &str) -> Option<T> {
             let hit = list.iter().find(|(w, _)| w.eq_ignore_ascii_case(word));
@@ -193,12 +123,12 @@ impl Style {
         }
     }
 
-    /// Whether it says where a text is in its box, which only a note has.
+    /// Only a note can align.
     pub fn aligns(&self) -> bool {
         self.align.is_some() || self.valign.is_some()
     }
 
-    /// `self` with what `new` names changed; a default place is `None` again.
+    /// A default alignment becomes `None` again.
     pub fn changed_by(self, new: Style) -> Style {
         Style {
             color: new.color.or(self.color),
@@ -210,7 +140,6 @@ impl Style {
         }
     }
 
-    /// Its words, as a line may have them.
     pub fn words(&self) -> Vec<&'static str> {
         fn word<T: PartialEq>(list: &[(&'static str, T)], v: Option<T>) -> Option<&'static str> {
             let v = v?;
@@ -227,7 +156,7 @@ impl Style {
     }
 }
 
-/// Key names a combo may end in; each has a `actuate::key_code`.
+/// Each needs an `actuate::key_code`.
 pub const COMBO_KEYS: [&str; 88] = [
     "a",
     "b",
@@ -319,7 +248,7 @@ pub const COMBO_KEYS: [&str; 88] = [
     "rightbracket",
 ];
 
-/// `@N` or `[N]`.
+/// `@N` or `[N]`. Whether it exists in the snapshot is the caller's business.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ref(pub u32);
 
@@ -331,25 +260,21 @@ pub enum Dir {
     Right,
 }
 
-/// Where a `point` or `answer` goes: a numbered element, or a pixel of the screenshot.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Target {
     Ref(Ref),
     Px(f64, f64),
 }
 
-/// What a `screenshot` takes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ShotArea {
-    /// The whole display the target app is on (`screenshot`, `screenshot screen`).
+    /// The whole display the target app is on.
     Screen,
-    /// The window being driven, alone (`screenshot window`): not the whole display the planner's picture
-    /// shows.
+    /// The driven window alone.
     Window,
     Region(Region),
 }
 
-/// What a `circle` or `box` goes around: a numbered element, or a pixel rectangle `x y w h`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Region {
     Ref(Ref),
@@ -362,14 +287,13 @@ pub enum Cmd {
     RightClick(Ref),
     DoubleClick(Ref),
     Focus(Ref),
-    /// `click X Y`, `doubleclick X Y`, `rightclick X Y`: screenshot pixels.
     ClickPx {
         x: f64,
         y: f64,
         button: MouseButton,
         count: u8,
     },
-    /// A click with modifiers held, every triple click, and `hold @N [ms]`, `hold X Y [ms]`.
+    /// Also every triple click and `hold` on a target.
     ClickWith {
         target: Target,
         button: MouseButton,
@@ -382,22 +306,18 @@ pub enum Cmd {
         x2: f64,
         y2: f64,
     },
-    /// `drag` with a numbered element at one end or both.
     DragTo {
         from: Target,
         to: Target,
     },
-    /// `hover @N`, `hover X Y`: the real pointer rests on the element or pixel, nothing is clicked.
     Hover(Target),
     Set(Ref, String),
-    /// `replace @N "text"`: clear the field and type new text (works where `set` is refused).
+    /// Works where `set` is refused.
     Replace(Ref, String),
     Type(Option<Ref>, String),
-    /// `select [@N] "words"`: these words of a text, by their place in it; a `type` after it goes over them.
+    /// A `type` after it goes over the selected words.
     Select(Option<Ref>, String),
-    /// `key combo`, and `hold combo [ms]`.
     Key(KeyCombo),
-    /// `key combo xN`: the same key N times (2 to `MAX_KEY_TIMES`).
     KeyTimes(KeyCombo, u8),
     Release(Release),
     Scroll {
@@ -405,7 +325,6 @@ pub enum Cmd {
         dir: Dir,
         pages: u8,
     },
-    /// `scroll dir [pages] X Y`: what is under that pixel (a list beside the page, a sideways gallery).
     ScrollPx {
         x: f64,
         y: f64,
@@ -414,18 +333,17 @@ pub enum Cmd {
     },
     Menu(Vec<String>),
     Open(String),
-    /// `spotlight "query"`: open anything by name through Spotlight (global keys, not aimed at an app).
+    /// Global keys, not aimed at an app.
     Spotlight(String),
     OpenUrl(String),
     Wait(u16),
-    /// `remember "fact"`: shown in every later turn of the task (a value read on a screen left behind).
     Remember(String),
-    /// Overlay only: the cursor goes there, nothing is clicked.
+    /// Overlay only: nothing is clicked.
     Point {
         target: Target,
         label: Option<String>,
     },
-    /// Overlay only: the answer written on screen near the target; ends the turn.
+    /// Overlay only; ends the turn.
     Answer {
         text: String,
         at: Option<Target>,
@@ -444,7 +362,6 @@ pub enum Cmd {
         text: String,
     },
     Clear,
-    /// `note X Y W H "text" [size N]`: a text box that stays on screen until cleared or deleted.
     Note {
         x: f64,
         y: f64,
@@ -453,9 +370,8 @@ pub enum Cmd {
         text: String,
         size: Option<u8>,
     },
-    /// `draw X1 Y1 X2 Y2 ...`: a freehand line through 2 to `MAX_DRAW_POINTS` points; stays like a note.
     Draw(Vec<(f64, f64)>),
-    /// `move kN X Y`, `resize kN W H [size N]`, `edit kN "text"`, `delete kN`: change one mark already drawn.
+    /// `kN` is a mark already drawn.
     Move {
         id: u32,
         x: f64,
@@ -472,30 +388,27 @@ pub enum Cmd {
         text: String,
     },
     Delete(u32),
-    /// `style kN WORDS`: new color or alignment of a mark already drawn; what is not named stays.
+    /// What is not named stays.
     Style {
         id: u32,
         style: Style,
     },
-    /// A drawing command (`circle`, `box`, `arrow`, `label`, `note`, `draw`) with style words behind it.
     Styled(Box<Cmd>, Style),
-    /// Saves a picture of the screen, the window or a region to the Desktop and the clipboard.
+    /// To the Desktop and the clipboard.
     Screenshot(ShotArea),
     Ask(String),
     Say(String),
     Done(Option<String>),
     Fail(String),
-    /// `then click "name"`: on the screen the commands before it lead to, click the control of that name.
-    /// It and the lines after it wait for that screen (`TurnCtx::queued`).
+    /// It and the lines after it wait for the next screen.
     Then(String),
-    /// Steps for the moment when a control shows something.
     When(Box<When>),
-    /// The words were not meant for Atlas (said to someone else): end quietly, do nothing.
+    /// The words were not meant for Atlas.
     Ignore,
 }
 
 impl Cmd {
-    /// A line that acts on the desktop; the ones that count for `MAX_ACTIONS`.
+    /// These count for `MAX_ACTIONS`.
     pub fn is_action(&self) -> bool {
         matches!(
             self,
@@ -527,8 +440,7 @@ impl Cmd {
         )
     }
 
-    /// True for a line that can be written for a screen nobody has seen yet: it names no numbered element
-    /// and no pixel of the present one.
+    /// Names no numbered element and no pixel of the present screen.
     pub fn fits_any_screen(&self) -> bool {
         matches!(
             self,
@@ -549,7 +461,7 @@ impl Cmd {
         )
     }
 
-    /// Draws on the overlay and nothing else: no OS effect on any app.
+    /// No OS effect on any app.
     pub fn is_overlay(&self) -> bool {
         matches!(
             self,
@@ -571,7 +483,6 @@ impl Cmd {
         )
     }
 
-    /// `done`, `fail`, `ask` and `answer` end the turn.
     pub fn ends_turn(&self) -> bool {
         matches!(
             self,
@@ -590,27 +501,22 @@ pub enum LineError {
     BadCombo,
     BadDirection,
     BadAmount,
-    /// A coordinate that is not a plain non-negative number.
     BadNumber,
-    /// Not an http or https URL.
+    /// Not http or https.
     BadUrl,
     WaitTooLong,
     HoldLength,
     BadWhen,
-    /// An argument the verb needs is not there.
     Missing,
-    /// Something follows a complete command.
     Trailing,
     BatchCap,
-    /// More points than one `draw` line takes.
     TooMany,
-    /// A sentence the model wrote instead of a command (first word is no verb in any case). Ignored: the
-    /// next turn hears about it, but it does not stop a `done`.
+    /// A sentence instead of a command: reported to the model, but does not stop a `done`.
     Prose,
 }
 
 impl LineError {
-    /// One line for the planner's next turn ("line 3 invalid: ...").
+    /// For the planner's next turn.
     pub fn describe(&self) -> String {
         match self {
             LineError::TooLong => format!("line over {MAX_LINE} bytes"),
@@ -646,10 +552,6 @@ pub enum Parsed {
     Invalid { line: usize, error: LineError },
 }
 
-// ---------------------------------------------------------------------------------------
-// One line
-// ---------------------------------------------------------------------------------------
-
 fn echo(verb: &str) -> String {
     let mut out = String::new();
     for c in verb.chars().take(VERB_ECHO) {
@@ -678,8 +580,7 @@ impl<'a> Cursor<'a> {
         self.0.is_empty() || self.0.starts_with('#')
     }
 
-    /// `at_end`, or what is left means nothing: closing punctuation, a stray quote or code fence, a `//`
-    /// comment or a remark in brackets. Only for a command that needs no guess and does no harm.
+    /// Also forgives trailing punctuation, quotes, fences and remarks. Only for commands that do no harm.
     fn finished(&mut self) -> bool {
         self.at_end() || {
             let rest = self.0.trim_end();
@@ -697,7 +598,6 @@ impl<'a> Cursor<'a> {
         }
     }
 
-    /// The next whitespace-delimited word.
     fn word(&mut self) -> Option<&'a str> {
         self.skip_ws();
         if self.0.is_empty() {
@@ -714,7 +614,7 @@ impl<'a> Cursor<'a> {
         self.0.starts_with('@') || self.0.starts_with('[')
     }
 
-    /// `kN`: a mark drawn earlier, as the "--- on screen" list names it.
+    /// `kN`, as the "--- on screen" list names it.
     fn mark(&mut self) -> Result<u32, LineError> {
         let w = self.word().ok_or(LineError::Missing)?;
         let digits = w.strip_prefix('k').ok_or(LineError::BadRef)?;
@@ -724,7 +624,7 @@ impl<'a> Cursor<'a> {
         digits.parse().map_err(|_| LineError::BadRef)
     }
 
-    /// An optional trailing `size N` (text size in points), also in the brackets of the command list's `[size N]`.
+    /// Also accepts the brackets of the command list's `[size N]`.
     fn text_size(&mut self) -> Result<Option<u8>, LineError> {
         if self.finished() {
             return Ok(None);
@@ -739,7 +639,6 @@ impl<'a> Cursor<'a> {
         self.points().map(Some)
     }
 
-    /// The number after `size`.
     fn points(&mut self) -> Result<u8, LineError> {
         let n = self.number()?;
         if n.fract() != 0.0
@@ -750,8 +649,7 @@ impl<'a> Cursor<'a> {
         Ok(n as u8)
     }
 
-    /// The style words up to the end of the line, any order, also in brackets; for a note (`size` given) its
-    /// `size N` may be among them.
+    /// `size` is given for a note, whose `size N` may be among the words.
     fn styles(&mut self, mut size: Option<&mut Option<u8>>) -> Result<Style, LineError> {
         let mut style = Style::default();
         while !self.finished() {
@@ -799,7 +697,6 @@ impl<'a> Cursor<'a> {
         digits.parse().map(Ref).map_err(|_| LineError::BadRef)
     }
 
-    /// A screenshot-pixel number: digits with an optional short fraction.
     fn number(&mut self) -> Result<f64, LineError> {
         let w = self.word().ok_or(LineError::Missing)?;
         let (int, frac) = w.split_once('.').map_or((w, None), |(i, f)| (i, Some(f)));
@@ -815,7 +712,6 @@ impl<'a> Cursor<'a> {
             .ok_or(LineError::BadNumber)
     }
 
-    /// A ref, or two numbers.
     fn target(&mut self) -> Result<Target, LineError> {
         if self.starts_ref() {
             return Ok(Target::Ref(self.reference()?));
@@ -823,7 +719,7 @@ impl<'a> Cursor<'a> {
         Ok(Target::Px(self.number()?, self.number()?))
     }
 
-    /// A target, also in the brackets of the command list's `[@N | X Y]`: the planner copies them at times.
+    /// The planner at times copies the brackets of the command list's `[@N | X Y]`.
     fn answer_at(&mut self) -> Result<Target, LineError> {
         let rest = self.0.trim();
         let Some(inner) = rest.strip_prefix('[').and_then(|r| r.strip_suffix(']')) else {
@@ -842,7 +738,6 @@ impl<'a> Cursor<'a> {
         Ok(at)
     }
 
-    /// A ref, or four numbers `x y w h`.
     fn region(&mut self) -> Result<Region, LineError> {
         if self.starts_ref() {
             return Ok(Region::Ref(self.reference()?));
@@ -855,7 +750,7 @@ impl<'a> Cursor<'a> {
         })
     }
 
-    /// What follows the thing to hold: nothing (until `release`), or how many milliseconds.
+    /// No time means until `release`.
     fn hold(&mut self) -> Result<Hold, LineError> {
         if self.at_end() {
             return Ok(Hold::Open);
@@ -872,7 +767,7 @@ impl<'a> Cursor<'a> {
         Ok(Hold::For(ms))
     }
 
-    /// A JSON string, or the rest of the line as it is (an app name may be written bare).
+    /// An app name may be written bare.
     fn name(&mut self) -> Result<String, LineError> {
         self.skip_ws();
         if self.0.is_empty() || self.0.starts_with('#') {
@@ -889,7 +784,6 @@ impl<'a> Cursor<'a> {
         Ok(name)
     }
 
-    /// A JSON string, or one bare word.
     fn url(&mut self) -> Result<String, LineError> {
         self.skip_ws();
         let u = if self.0.starts_with('"') {
@@ -945,7 +839,7 @@ fn combo(word: &str) -> Result<KeyCombo, LineError> {
     Ok(k)
 }
 
-/// Modifier names, each at most once.
+/// Each at most once.
 fn mods(parts: &[&str]) -> Option<Mods> {
     let mut mods = Mods::default();
     for m in parts {
@@ -964,16 +858,11 @@ fn mods(parts: &[&str]) -> Option<Mods> {
     Some(mods)
 }
 
-/// A line whose first word is no verb in any case. It is prose (ignored) only when it carries no `@N` /
-/// `[N]` ref and no JSON string (those are a command gone wrong, and ignoring it would let a `done`
-/// through over a command that never ran) and it reads like a sentence: it ends in `. ! ? :`, or has 3+
-/// words and starts with a capital. Anything else is a mistyped command (`tap @1`, `tap the button`),
-/// a real rejection.
+/// Prose only when it has no ref or string and reads like a sentence. Otherwise it is a command gone wrong,
+/// and ignoring it would let a `done` through over a command that never ran.
 fn unknown_verb_or_prose(line: &str, first: &str) -> LineError {
-    // Tool-call markup the model wrote as text: bare tags (`<invoke name="bash">`, `</invoke>`, `</br>`)
-    // carry no command and are ignored like prose. Tags around a command (`<p>key right</p>`,
-    // `<x>type "hi"</x>`) or naming an element (`<click @3>`) hide a meant action that never ran: a real
-    // rejection, so a `done` after it is refused. Attribute quotes inside a tag are no JSON string.
+    // Bare tool-call tags are prose. Tags around a command or naming an element hide a meant action that
+    // never ran, so a `done` after them is refused.
     if line.trim_start().starts_with('<') {
         let (outside, inside) = split_tags(line);
         let meant = outside
@@ -997,7 +886,7 @@ fn unknown_verb_or_prose(line: &str, first: &str) -> LineError {
     }
 }
 
-/// The text of `line` outside its `<...>` tags, and the text inside them. An unclosed `<` runs to the end.
+/// (outside the tags, inside them). An unclosed `<` runs to the end.
 fn split_tags(line: &str) -> (String, String) {
     let (mut outside, mut inside) = (String::new(), String::new());
     let mut in_tag = false;
@@ -1015,7 +904,6 @@ fn split_tags(line: &str) -> (String, String) {
     (outside, inside)
 }
 
-/// Does the line hold an `@N` or `[N]` ref or a JSON string?
 fn has_ref_or_string(line: &str) -> bool {
     if line.contains('"') {
         return true;
@@ -1031,7 +919,7 @@ fn has_ref_or_string(line: &str) -> bool {
     })
 }
 
-/// `line` without a leading list marker: `- `, `* `, `1. ` or `1) ` (the caller trimmed it).
+/// `line` must be trimmed.
 fn strip_list_marker(line: &str) -> &str {
     if let Some(rest) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
         return rest.trim_start();
@@ -1048,9 +936,9 @@ fn strip_list_marker(line: &str) -> &str {
     line
 }
 
-/// A line as text. `Ok(None)`: blank, a comment or a fence.
+/// `Ok(None)`: blank, a comment or a fence.
 pub fn parse_line(line: &str) -> Result<Option<Cmd>, LineError> {
-    // A model sometimes writes a command as a list item (`- click @4`, `1. click @4`): the marker is dropped.
+    // A model sometimes writes a command as a list item.
     let line = strip_list_marker(line.trim());
     let mut c = Cursor(line);
     if c.0.is_empty() || c.0.starts_with('#') {
@@ -1062,7 +950,6 @@ pub fn parse_line(line: &str) -> Result<Option<Cmd>, LineError> {
         }
     }
     let written = c.word().ok_or(LineError::Missing)?;
-    // Verbs are case-insensitive: a model that capitalises the first word of a line still means the command.
     let lower = written.to_ascii_lowercase();
     // `done.` is the command; "Done. The word is bold now." is a sentence about it.
     let is_done =
@@ -1073,7 +960,6 @@ pub fn parse_line(line: &str) -> Result<Option<Cmd>, LineError> {
         LineError::Prose => LineError::Prose,
         _ => e,
     };
-    // The style words behind a drawing command.
     let mut style = Style::default();
     let mut cmd = match verb {
         "click" | "doubleclick" | "tripleclick" | "rightclick" => {
@@ -1159,7 +1045,7 @@ pub fn parse_line(line: &str) -> Result<Option<Cmd>, LineError> {
         }
         "hold" => {
             c.skip_ws();
-            // A single digit is its key (as a pixel it would be the very edge of the screen), and so is a bracket.
+            // A single digit or bracket is a key, not a pixel at the screen's edge.
             let at_a_place = matches!(
                 c.0.as_bytes(),
                 [b'@', ..] | [b'[' | b'0'..=b'9', b'0'..=b'9', ..]
@@ -1195,7 +1081,7 @@ pub fn parse_line(line: &str) -> Result<Option<Cmd>, LineError> {
             }
         }),
         "scroll" => {
-            // `scroll [@N] dir [pages]`, `scroll dir [pages] [@N]` and `scroll dir [pages] X Y`.
+            // The ref may stand before or after the direction.
             let mut target = if c.starts_ref() {
                 Some(c.reference()?)
             } else {
@@ -1321,7 +1207,7 @@ pub fn parse_line(line: &str) -> Result<Option<Cmd>, LineError> {
         "note" => {
             let (x, y, w, h) = (c.number()?, c.number()?, c.number()?, c.number()?);
             let text = c.string()?;
-            // The bare number is clear too: nothing else can follow a note's text.
+            // A bare number is clear too: nothing else follows a note's text.
             let mut size = None;
             let mut bare = Cursor(c.0);
             if let Some(Ok(n)) = bare.word().map(str::parse::<u8>) {
@@ -1342,7 +1228,6 @@ pub fn parse_line(line: &str) -> Result<Option<Cmd>, LineError> {
         "draw" => {
             let mut points = Vec::new();
             while !c.at_end() {
-                // A word behind a whole line is about its style.
                 let word =
                     c.0.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '[');
                 if word && points.len() >= 2 {
@@ -1413,8 +1298,7 @@ pub fn parse_line(line: &str) -> Result<Option<Cmd>, LineError> {
         "ignore" => Cmd::Ignore,
         // "When the page is there, I click it." is prose.
         "when" => Cmd::When(Box::new(when::parse(&mut c).map_err(prose)?)),
-        // Only `then click "name"` is this command: "Then I click it." is prose and "then click @4" a mistake,
-        // as for any other word.
+        // "Then I click it." is prose, "then click @4" a mistake.
         "then" => {
             if c.word().map(str::to_ascii_lowercase).as_deref() != Some("click") {
                 return Err(unknown_verb_or_prose(line, written));
@@ -1452,12 +1336,7 @@ pub fn parse_line(line: &str) -> Result<Option<Cmd>, LineError> {
     Ok(Some(cmd))
 }
 
-// ---------------------------------------------------------------------------------------
-// The stream
-// ---------------------------------------------------------------------------------------
-
-/// A refused line for the log, which gets none of the user's words: what stands in quotes and every word
-/// that is not the grammar's own is `…`, every digit `0`.
+/// For the log, which gets none of the user's words: quoted text and unknown words become `…`, digits `0`.
 pub fn shape(line: &str) -> String {
     let mut out = String::new();
     let mut rest = line;
@@ -1492,19 +1371,17 @@ pub fn shape(line: &str) -> String {
     out
 }
 
-/// Incremental parser for one planner turn. Use a new one per turn.
+/// One per planner turn.
 #[derive(Debug, Default)]
 pub struct LineParser {
-    /// The current line, kept only up to `MAX_LINE + 1` bytes: enough to tell "too long" apart.
+    /// Kept only up to `MAX_LINE + 1` bytes.
     buf: Vec<u8>,
-    /// Bytes of the current line seen so far (CR included).
+    /// CR included.
     len: usize,
     line_no: usize,
     actions: usize,
     ended: bool,
-    /// `going_on`.
     goes_on: bool,
-    /// The lines `parse_line` refused: their number and text.
     refused: Vec<(usize, String)>,
 }
 
@@ -1513,7 +1390,7 @@ impl LineParser {
         LineParser::default()
     }
 
-    /// For a turn that was told words said meanwhile: `ignore` is about those, and the lines after it about the task.
+    /// For a turn told words said meanwhile: `ignore` is about those and does not end the turn.
     pub fn going_on() -> LineParser {
         LineParser {
             goes_on: true,
@@ -1521,7 +1398,6 @@ impl LineParser {
         }
     }
 
-    /// The text of line `line` when `parse_line` refused it, cut to `REFUSED_CLIP` characters.
     pub fn refused(&self, line: usize) -> Option<&str> {
         let kept = self.refused.iter().find(|(n, _)| *n == line);
         kept.map(|(_, text)| text.as_str())
@@ -1546,7 +1422,7 @@ impl LineParser {
         out
     }
 
-    /// The text is over: judge the unterminated last line. Idempotent.
+    /// Judges the unterminated last line. Idempotent.
     pub fn finish(&mut self) -> Vec<Parsed> {
         let mut out = Vec::new();
         if !self.ended && self.len > 0 {
@@ -1561,8 +1437,7 @@ impl LineParser {
         let mut len = self.len;
         let mut bytes = std::mem::take(&mut self.buf);
         self.len = 0;
-        // `bytes` is the whole line unless it was cut at MAX_LINE + 1 (then it is too long anyway), so
-        // a CR before the LF is only looked for in a line that was kept whole.
+        // A CR is only looked for in a line that was kept whole.
         if len == bytes.len() && bytes.last() == Some(&b'\r') {
             bytes.pop();
             len -= 1;

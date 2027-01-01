@@ -7,7 +7,6 @@ use crate::SAMPLE_RATE;
 pub struct Resampler {
     /// None when the microphone runs at 16 kHz itself.
     inner: Option<FftFixedIn<f32>>,
-    /// Input that does not fill a block yet.
     rest: Vec<f32>,
 }
 
@@ -30,7 +29,7 @@ impl Resampler {
         })
     }
 
-    /// The next samples at 16 kHz. What does not fill a block waits for the next call.
+    /// What does not fill a block waits for the next call.
     pub fn push(&mut self, samples: &[f32]) -> Vec<f32> {
         let Some(inner) = &mut self.inner else {
             return samples.to_vec();
@@ -107,7 +106,6 @@ mod tests {
     }
 
     proptest! {
-        /// However the device cuts its sound into pieces, the result is the same.
         #[test]
         fn the_size_of_the_pieces_does_not_matter(
             rate in prop::sample::select(vec![16_000_usize, 44_100, 48_000]),

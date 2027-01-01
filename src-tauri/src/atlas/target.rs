@@ -1,34 +1,10 @@
-//! Which app Atlas acts on, and which app "open X" means. Pure; `target_tests.rs` is the spec and
-//! `mac/launch.rs` feeds it the real window list and the installed apps.
-//!
-//! # The window-order picker
-//! `FrontmostTracker` learns the app to drive from activations, so when Atlas itself is in front at
-//! the start there is no activation to learn from. The window server lists on-screen windows front to
-//! back: `pick_target_pid` takes the first ordinary window (layer 0, visible, not a sliver) whose owner
-//! is not Atlas. Menu-bar items, the Dock and overlays sit on other layers and never count.
-//!
-//! # The app-name match
-//! `match_app` maps the user's words to an installed app by display name. Both sides are normalised
-//! (lower case, letters and digits only, a leading "the" and a trailing "app"/"application" dropped).
-//! The first tier that finds anything decides:
-//! 1. the whole name is equal;
-//! 2. the name starts with the query (3+ characters);
-//! 3. the query is a whole word of the name, or a run of its words (3+ characters);
-//! 4. one slip: edit distance 1 (query of 5+ characters) or 2 (9+) from the whole name.
-//!
-//! Within a tier, apps with the same normalised name count as one (the first listed wins: the caller
-//! lists folders in priority order). Different names are broken like a person would (`pick_among`):
-//! a running app among them, else the most recently used, else the single shortest name; only when
-//! none of that decides is the match ambiguous and nothing.
-//!
-//! `merge_apps` joins the folder scan with the apps Spotlight indexes (folders first).
+//! Which app Atlas acts on, and which app "open X" means.
 
 use std::collections::{HashMap, HashSet};
 
 use super::model::AppRef;
 use super::walk::is_browser;
 
-/// One on-screen window as the window server lists it (front to back).
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowInfo {
     pub pid: i32,
@@ -45,7 +21,7 @@ fn is_ordinary_window(w: &WindowInfo) -> bool {
     w.pid > 0 && w.layer == 0 && w.alpha > 0.0 && w.width >= MIN_SIDE && w.height >= MIN_SIDE
 }
 
-/// Owner of the frontmost ordinary window that is not `own_pid` (Atlas). `windows` is front to back.
+/// `windows` is front to back.
 pub fn pick_target_pid(windows: &[WindowInfo], own_pid: i32) -> Option<i32> {
     windows
         .iter()
@@ -53,9 +29,7 @@ pub fn pick_target_pid(windows: &[WindowInfo], own_pid: i32) -> Option<i32> {
         .map(|w| w.pid)
 }
 
-/// `pick_target_pid` with Atlas allowed: the owner of the first ordinary window, whoever it is.
-/// Atlas's overlays (HUD, scene, bubble, highlight, mic dot) are never ordinary windows, so they
-/// do not name Atlas as the target.
+/// Atlas's overlays are never ordinary windows, so they do not name Atlas as the target.
 pub fn pick_target_pid_incl_own(windows: &[WindowInfo], _own_pid: i32) -> Option<i32> {
     windows
         .iter()
@@ -65,18 +39,14 @@ pub fn pick_target_pid_incl_own(windows: &[WindowInfo], _own_pid: i32) -> Option
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstalledApp {
-    /// The display name: the bundle's file name without `.app`.
     pub name: String,
     pub path: String,
 }
 
-/// An app name normalised: all its words joined, and the words.
 type Name = (String, Vec<String>);
 
-/// Shortest query that may match the start of a name or one of its words.
 const MIN_PARTIAL: usize = 3;
 
-/// Lower case letters and digits only; the words of the original, normalised, in order.
 fn words_of(s: &str) -> Vec<String> {
     s.split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -84,7 +54,6 @@ fn words_of(s: &str) -> Vec<String> {
         .collect()
 }
 
-/// The words of a spoken app name without the filler around it.
 fn query_words(query: &str) -> Vec<String> {
     let mut w = words_of(query);
     if w.last().is_some_and(|l| l == "app" || l == "application") && w.len() > 1 {
@@ -96,24 +65,21 @@ fn query_words(query: &str) -> Vec<String> {
     w
 }
 
-/// The spoken `query` is the whole name of the app called `name`, not a part of it or something like it: the first
-/// tier of `match_app`. "message", "photo" and "book" are things on a screen, "Messages" is an app.
+/// The whole name only: "message", "photo" and "book" are things on a screen, "Messages" is an app.
 pub fn names_app(query: &str, name: &str) -> bool {
     let q = query_words(query).concat();
     !q.is_empty() && q == words_of(name.trim_end_matches(".app")).concat()
 }
 
-/// People leave these out: "Chrome", "Word". A year after the name ("Adobe Photoshop 2026") is still part of it.
+/// People leave these out: "Chrome", "Word".
 const MAKERS: [&str; 4] = ["Google ", "Microsoft ", "Adobe ", "LibreOffice "];
 
-/// `names_app`, or the name without the maker's in front of it.
 pub fn names_app_or_short(query: &str, name: &str) -> bool {
     let short = MAKERS.iter().find_map(|m| name.strip_prefix(m));
     names_app(query, name) || short.is_some_and(|s| names_app(query, s))
 }
 
-/// The installed app to open before the sentence is over: the one whose whole name was said, else the only one that
-/// is called so without its maker's name. With an article only the first: "the word" is not Word.
+/// For opening before the sentence is over. With an article only a whole name counts: "the word" is not Word.
 pub fn early_app<'a>(query: &str, article: bool, apps: &'a [InstalledApp]) -> Option<&'a str> {
     let mut names = apps.iter().map(|a| a.name.as_str());
     if let Some(whole) = names.clone().find(|n| names_app(query, n)) {
@@ -139,11 +105,7 @@ fn edit_distance(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
-/// One of several different-named candidates, by the signals a person would use:
-/// 1. a running app (names compared ignoring case); if none is running, all of them;
-/// 2. the most recently used (`last_used` is keyed by path; a time beats none, equal times tie);
-/// 3. the single shortest name;
-/// 4. otherwise nobody: still ambiguous.
+/// A running app, else the most recently used (`last_used` is keyed by path), else the single shortest name.
 pub fn pick_among<'a>(
     cands: &[&'a InstalledApp],
     running: &[String],
@@ -179,9 +141,6 @@ pub fn pick_among<'a>(
     shortest.next().is_none().then_some(first)
 }
 
-/// The installed app the user's words mean, if that is clear. See the module doc. `running` has the display names of the
-/// running apps, `last_used` the last-used time of apps by path. The tiers decide first; only a tier with several different names is broken
-/// by `pick_among`.
 pub fn match_app<'a>(
     query: &str,
     apps: &'a [InstalledApp],
@@ -195,9 +154,7 @@ pub fn match_app<'a>(
     }
 }
 
-/// The apps of the first match tier that finds anything, one per distinct name (the first listed
-/// wins a name), in listing order. One entry is a clear match; several are the tie `pick_among`
-/// breaks; none: the words fit no installed app.
+/// The apps of the first match tier that finds anything; the first listed wins a name.
 pub fn tier_candidates<'a>(query: &str, apps: &'a [InstalledApp]) -> Vec<&'a InstalledApp> {
     let q_words = query_words(query);
     let q = q_words.concat();
@@ -233,7 +190,6 @@ pub fn tier_candidates<'a>(query: &str, apps: &'a [InstalledApp]) -> Vec<&'a Ins
         if hits.is_empty() {
             continue;
         }
-        // The same name in two folders is one app (the first listed); different names are a tie.
         let mut distinct: Vec<&'a InstalledApp> = Vec::new();
         let mut seen: Vec<&str> = Vec::new();
         for &i in &hits {
@@ -247,9 +203,7 @@ pub fn tier_candidates<'a>(query: &str, apps: &'a [InstalledApp]) -> Vec<&'a Ins
     Vec::new()
 }
 
-/// Seconds since the Unix epoch of an `mdls -raw -name kMDItemLastUsedDate` date ("2000-01-31 18:30:12
-/// +0000": the wall clock and its UTC offset). `None` for "(null)" and for anything that is not that
-/// shape; surrounding whitespace is ignored. Pure, so it is tested here and not where `mdls` is run.
+/// Unix seconds of an `mdls -raw -name kMDItemLastUsedDate` date ("2000-01-31 18:30:12 +0000").
 pub fn parse_mdls_date(s: &str) -> Option<f64> {
     let mut parts = s.split_whitespace();
     let (date, time, zone) = (parts.next()?, parts.next()?, parts.next()?);
@@ -285,9 +239,8 @@ pub fn parse_mdls_date(s: &str) -> Option<f64> {
     Some((days * 86_400 + h * 3600 + mi * 60 + sec - offset) as f64)
 }
 
-/// The folder scan followed by what Spotlight indexes: folders first, then Spotlight's in its order,
-/// each path once. An app inside another `.app` (helpers, login items, frameworks) is dropped, except
-/// in `<bundle>.app/Contents/Applications/` (Xcode's Instruments), which is a real app.
+/// An app inside another `.app` (helpers, login items) is dropped, except in `Contents/Applications`
+/// (Xcode's Instruments), which is a real app.
 pub fn merge_apps(folders: Vec<InstalledApp>, indexed: Vec<InstalledApp>) -> Vec<InstalledApp> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
@@ -304,7 +257,6 @@ pub fn merge_apps(folders: Vec<InstalledApp>, indexed: Vec<InstalledApp>) -> Vec
     out
 }
 
-/// Whether some directory above `path` is a `.app` bundle that does not hold it in `Contents/Applications`.
 fn inside_another_bundle(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     parts
@@ -318,8 +270,7 @@ fn inside_another_bundle(path: &str) -> bool {
         })
 }
 
-/// The argv for `/usr/bin/open` that launches (or raises) what the user named: `-a` and the resolved
-/// bundle path, else the spoken name itself (`open -a` does its own lookup).
+/// An unknown name goes to `open -a` as spoken: it does its own lookup.
 pub fn open_argv(
     name: &str,
     apps: &[InstalledApp],
@@ -331,14 +282,12 @@ pub fn open_argv(
     vec!["-a".to_string(), target]
 }
 
-/// Whether a link can be given to the app `bundle_id`: a browser, but no page that one installed as an app of its
-/// own (`com.google.Chrome.app.<id>`, `com.apple.Safari.WebApp.<id>`), which shows only its own site.
+/// Not a page installed as an app of its own (`.app.`, `.WebApp.`): it shows only its own site.
 pub fn takes_links(bundle_id: &str) -> bool {
     is_browser(bundle_id) && !bundle_id.contains(".app.") && !bundle_id.contains(".WebApp.")
 }
 
-/// The app a link is meant for: the one in front, or with Atlas itself (`own_pid`) in front, the one the request
-/// aims at (`aimed`).
+/// With Atlas itself in front, the app the request aims at.
 pub fn link_app<'a>(front: Option<&'a AppRef>, own_pid: i32, aimed: &'a str) -> Option<&'a str> {
     let front = front?;
     Some(if front.pid == own_pid {
@@ -348,8 +297,6 @@ pub fn link_app<'a>(front: Option<&'a AppRef>, own_pid: i32, aimed: &'a str) -> 
     })
 }
 
-/// The argv for `/usr/bin/open` that opens the link `url`: in the browser in front, which is the one the user is
-/// working in, else in the default browser.
 pub fn link_argv(url: &str, front_bundle: Option<&str>) -> Vec<String> {
     match front_bundle.filter(|b| takes_links(b)) {
         Some(b) => vec!["-b".to_string(), b.to_string(), url.to_string()],

@@ -1,20 +1,5 @@
-//! What answers a planner's turn. One trait, several ways. `backend_tests.rs` is the spec.
-//!
-//! - `claude:<model>` (default `claude:sonnet`, default effort low): the `claude` program that the user installed and
-//!   signed in to, as a warm process (`process.rs`); the picture of the screen is an image content block.
-//! - `api:<model>` and `local:<model>`: a chat endpoint that speaks the OpenAI format, streaming, the picture an
-//!   `image_url` data URI. Stateless: every turn sends the system prompt and one user message (the message is a full
-//!   render, so no history is needed and only the newest picture is ever sent). `api:` is the service of
-//!   `crate::provider` with the user's key; `local:` is a server on this Mac.
-//! - `chatgpt:<model>`: the `codex` program that the user installed and signed in to (`codex.rs`), one process a turn.
-//! - `none`: nobody. Only the small model works then (`hand`).
-//!
-//! What goes there: the request, the controls of the app in front with their values, a picture of the screen when
-//! there is one, and what was done so far. Nothing else of Atlas sends anything.
-//!
-//! Selected by `<data_dir>/atlas-settings.json`: `{"planner": "claude:sonnet" | "chatgpt:<model>" | "api:<model>" |
-//! "local:<model>" | "none", "local_url": "http://localhost:port/v1", "planner_effort": "low" | "medium" | "high" | "xhigh" | "max"}`.
-//! Read when a task starts. Anything that does not parse is ignored and the default stays.
+//! What answers a planner's turn. Only this sends anything: the request, the app's controls and
+//! values, a picture of the screen and what was done so far.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -33,21 +18,17 @@ use crate::support::{dev_build, read_object, write_object};
 
 pub const DEFAULT_CLAUDE_MODEL: &str = "sonnet";
 pub const DEFAULT_PLANNER_EFFORT: &str = "low";
-/// The effort levels the Claude CLI accepts, least first.
 pub const PLANNER_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 pub fn is_planner_effort(s: &str) -> bool {
     PLANNER_EFFORTS.contains(&s)
 }
-/// After this many tokens a local turn stops thinking and answers. Without it one turn in thirteen thought until
-/// its length was used up and wrote no command; nine turns in ten need fewer.
+/// Without this cap one local turn in thirteen thought until its length was used up and wrote no command;
+/// nine in ten need fewer.
 const LOCAL_THINKING_TOKENS: u32 = 600;
-/// Longest local turn, thinking included: a plan is a handful of short lines.
 const LOCAL_MAX_TOKENS: u32 = LOCAL_THINKING_TOKENS + 700;
-/// `1` puts everything the local planner says into the log, the thinking too. Only in a
-/// development build (`shows_raw`): it holds the user's words and what is on the screen.
+/// `1` logs the local planner's raw output. Development builds only: it holds the user's words and screen.
 const RAW_ENV: &str = "ATLAS_RAW";
-/// How often a running local turn looks at the cancel flag.
 const POLL: Duration = Duration::from_millis(20);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -55,11 +36,10 @@ pub enum PlannerChoice {
     Claude {
         model: String,
     },
-    /// Through the user's own `codex`.
     Chatgpt {
         model: String,
     },
-    /// The service of `provider::load`; `base_url` is empty where none is set up.
+    /// `base_url` is empty where none is set up.
     Api {
         model: String,
         base_url: String,
@@ -68,15 +48,12 @@ pub enum PlannerChoice {
         model: String,
         base_url: String,
     },
-    /// No planner: only the small model works. Also when the setting is lost or damaged: whoever gets to see the screen
-    /// is somebody the user chose.
+    /// Also when the setting is lost or damaged: whoever gets to see the screen is somebody the user chose.
     #[default]
     None,
 }
 
-/// What a planner effort needs at least: the time to its first text, and to its whole answer. `None` at
-/// `low`, where the models answer at once; above it they think first, and that silence is work, not a
-/// hang.
+/// Minimum (first text, whole answer) times. Above `low` the silence of thinking is work, not a hang.
 pub fn thinking_timeouts(effort: &str) -> Option<(Duration, Duration)> {
     let (first, whole) = match effort {
         "medium" => (20, 90),
@@ -87,8 +64,7 @@ pub fn thinking_timeouts(effort: &str) -> Option<(Duration, Duration)> {
     Some((Duration::from_secs(first), Duration::from_secs(whole)))
 }
 
-/// The address of a planner on this Mac; `None` for anything that is not one. What is on the screen goes there, so
-/// "local" is taken at its word: another computer is a service like any other (`api:`).
+/// The screen goes there, so "local" means this Mac only: another computer is a service (`api:`).
 fn local_address(url: Option<&str>) -> Option<String> {
     let checked = provider::check_address(url?).ok()?;
     let parsed = url::Url::parse(&checked).ok()?;
@@ -103,8 +79,6 @@ impl PlannerChoice {
         }
     }
 
-    /// `claude`, `chatgpt`, `local`, each also with `:<model>`, `api:<model>` or `none`; `None` for anything else.
-    /// The address of an `api:` planner is the provider's (`load_choice`).
     pub fn parse(spec: &str, local_url: Option<&str>) -> Option<PlannerChoice> {
         let spec = spec.trim();
         let (kind, model) = spec
@@ -141,7 +115,6 @@ impl PlannerChoice {
         }
     }
 
-    /// Stable name, e.g. to tell whether a warm spare still matches the setting.
     pub fn id(&self) -> String {
         match self {
             PlannerChoice::Claude { model } => format!("claude:{model}"),
@@ -153,7 +126,6 @@ impl PlannerChoice {
     }
 }
 
-/// The planner the settings file asks for; `None` when the file or the key is missing or invalid.
 pub fn chosen(dir: &Path) -> Option<PlannerChoice> {
     let text = std::fs::read_to_string(dir.join(SETTINGS_FILE)).ok()?;
     let v: Value = serde_json::from_str(&text).ok()?;
@@ -169,9 +141,7 @@ pub fn load_choice(dir: &Path) -> PlannerChoice {
     chosen(dir).unwrap_or_default()
 }
 
-/// How long the primary planner may stay silent before a second warm one is asked the same thing.
-/// `hedge_after_ms` of the settings file: an integer 0..=60000 is used (0 turns the hedge off);
-/// a missing file or key or anything else is `DEFAULT_HEDGE_MS`.
+/// Silence of the primary planner before a second warm one is asked too; 0 turns the hedge off.
 pub fn load_hedge_after(dir: &Path) -> Duration {
     let ms = std::fs::read_to_string(dir.join(SETTINGS_FILE))
         .ok()
@@ -182,8 +152,7 @@ pub fn load_hedge_after(dir: &Path) -> Duration {
     Duration::from_millis(ms)
 }
 
-/// Whether a warm planner process is started on the text that the request will probably have.
-/// `speculative_start` of the settings file: on unless it is JSON `false`.
+/// Starts a warm planner on the text the request will probably have.
 pub fn load_speculative_start(dir: &Path) -> bool {
     std::fs::read_to_string(dir.join(SETTINGS_FILE))
         .ok()
@@ -192,19 +161,15 @@ pub fn load_speculative_start(dir: &Path) -> bool {
         .unwrap_or(true)
 }
 
-/// The planner setting for Settings > Atlas, canonicalized; the default when missing or invalid.
 pub fn load_planner_setting(dir: &Path) -> String {
     load_choice(dir).id()
 }
 
-/// `local_url` of the settings file, when it is an address on this Mac.
 pub fn load_local_url(dir: &Path) -> Option<String> {
     let all = read_object(&dir.join(SETTINGS_FILE)).ok()?;
     local_address(all.get("local_url").and_then(Value::as_str))
 }
 
-/// The planner effort for Settings > Atlas (`planner_effort` of the settings file); the default when
-/// the file or the key is missing or invalid.
 pub fn load_planner_effort(dir: &Path) -> String {
     std::fs::read_to_string(dir.join(SETTINGS_FILE))
         .ok()
@@ -219,8 +184,7 @@ pub fn load_planner_effort(dir: &Path) -> String {
         .unwrap_or_else(|| DEFAULT_PLANNER_EFFORT.to_string())
 }
 
-/// Set the `planner` key (and `local_url` for a local choice, `planner_effort` when `effort` is
-/// given) in `<dir>/atlas-settings.json`, preserving every other key. A refusal writes nothing.
+/// Preserves every other key. A refusal writes nothing.
 pub fn set_planner_setting(
     dir: &Path,
     planner: &str,
@@ -270,32 +234,25 @@ pub fn set_planner_setting(
 pub const DEFAULT_HEDGE_MS: u64 = 4500;
 const MAX_HEDGE_MS: u64 = 60_000;
 
-/// What the port needs of a planner process, whichever backend it is.
 pub trait Planner: Send {
-    /// The `claude` process behind this backend, for the hedge; `None` for a backend without one.
     fn process_mut(&mut self) -> Option<&mut PlannerProcess> {
         None
     }
-    /// The `claude` process itself, consumed (the hedge hands a spare to `read_turn_hedged`).
     fn into_process(self: Box<Self>) -> Option<PlannerProcess> {
         None
     }
-    /// Names the planner in error texts ("claude exited").
+    /// Used in error texts.
     fn name(&self) -> &str;
-    /// `PlannerChoice::id` of what this is.
     fn id(&self) -> &str;
-    /// Kills it from any thread; `None` when there is no process (a cancel flag is enough).
+    /// `None` when there is no process (a cancel flag is enough).
     fn killer(&self) -> Option<Killer>;
     fn kill(&mut self);
     fn is_alive(&mut self) -> bool;
     fn init_after(&self) -> Option<Duration>;
-    /// When the last turn's message went out, where the backend knows (the base of its own
-    /// first-token time); `None` otherwise.
     fn wrote_at(&self) -> Option<Instant> {
         None
     }
     fn stderr_tail(&self) -> String;
-    /// One turn: `msg` plus the screenshot (when there is one), the answer's text to `on_text`.
     fn run_turn(
         &mut self,
         msg: &str,
@@ -305,14 +262,12 @@ pub trait Planner: Send {
     ) -> TurnOutcome;
 }
 
-/// The `claude` process with the model it was started with.
 pub struct ClaudeBackend {
     pub process: PlannerProcess,
     id: String,
 }
 
 impl ClaudeBackend {
-    /// `id` is the `PlannerChoice::id` of what this process answers, so warm spares and the task process are matched by the setting.
     pub fn new(process: PlannerProcess, id: &str) -> ClaudeBackend {
         ClaudeBackend {
             process,
@@ -366,11 +321,8 @@ impl Planner for ClaudeBackend {
     }
 }
 
-// ---------------------------------------------------------------------------------------
 // The chat endpoint: a service with a key, or a server on this Mac
-// ---------------------------------------------------------------------------------------
 
-/// The request body of a local turn.
 pub fn request_body(
     model: &str,
     effort: &str,
@@ -406,7 +358,7 @@ pub fn request_body(
     })
 }
 
-/// Longest answer of a service, thinking included, by effort. The answer itself is a handful of short lines.
+/// Thinking included.
 fn api_max_tokens(effort: &str) -> u32 {
     match effort {
         "low" => 4_000,
@@ -415,8 +367,7 @@ fn api_max_tokens(effort: &str) -> u32 {
     }
 }
 
-/// The request body of a turn at a service, without the fields in `refused`. Services differ in what they know: one
-/// answers 400 to a field that another needs, so what was refused once is left out from then on (`refused_field`).
+/// One service answers 400 to a field that another needs, so what was refused once is left out from then on.
 pub fn api_body(
     model: &str,
     effort: &str,
@@ -449,14 +400,13 @@ pub fn api_body(
     body
 }
 
-/// Which field of ours a 400 complains about.
 fn refused_field(error: &str) -> Option<&'static str> {
     ["max_completion_tokens", "max_tokens", "reasoning_effort"]
         .into_iter()
         .find(|f| error.contains(f))
 }
 
-/// What services refused so far: `<url> <model> <field>`.
+/// Entries are `<url> <model> <field>`.
 static REFUSED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
 fn refused_by(at: &str) -> HashSet<String> {
@@ -472,16 +422,13 @@ fn is_refused(at: &str, field: &str) -> bool {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Sse {
-    /// A text delta of the answer.
     Text(String),
-    /// The service gave up in the middle: what it said.
     Error(String),
     Done,
-    /// Anything else (comments, keep-alives, role-only chunks, reasoning deltas).
+    /// Includes reasoning deltas.
     Skip,
 }
 
-/// One line of the event stream.
 pub fn parse_sse_line(line: &str) -> Sse {
     let Some(data) = line.trim_end_matches('\r').strip_prefix("data:") else {
         return Sse::Skip;
@@ -505,8 +452,7 @@ pub fn parse_sse_line(line: &str) -> Sse {
     }
 }
 
-/// Why a service refused, short enough for the log: the status and the error's own code. Never its message: that may
-/// quote the request, and so the screen.
+/// Never the service's message in the log: it may quote the request, and so the screen.
 fn failure_code(status: u16, body: &str) -> String {
     let v = serde_json::from_str::<Value>(body).unwrap_or_default();
     let code = ["/error/code", "/error/type"]
@@ -527,8 +473,7 @@ fn failure_code(status: u16, body: &str) -> String {
         .to_string()
 }
 
-/// What went wrong, as a code for the log. The text itself (an error message, what a program wrote to stderr) may quote
-/// the request or name an account, so it is not written down; a development build shows it in the terminal.
+/// A code for the log: the error text may quote the request or name an account, so it is not written down.
 pub fn failure_class(text: &str) -> &'static str {
     if dev_build() && !text.is_empty() {
         eprintln!("[atlas-planner] {text}");
@@ -566,7 +511,7 @@ pub fn failure_class(text: &str) -> &'static str {
     }
 }
 
-/// What the user can do about a `failure_code`, when it is something that trying again does not help with.
+/// Only for failures that trying again does not help with.
 pub fn say_failure(code: &str) -> Option<&'static str> {
     let has = |words: &[&str]| words.iter().any(|w| code.contains(w));
     if has(&["insufficient_quota", "billing"]) || code.starts_with("402") {
@@ -592,7 +537,6 @@ pub fn say_failure(code: &str) -> Option<&'static str> {
     }
 }
 
-/// What a local turn says besides its answer: the thinking and why it ended.
 #[derive(Debug, Default)]
 pub(super) struct Raw {
     pub(super) thinking: String,
@@ -616,20 +560,15 @@ impl Raw {
     }
 }
 
-/// Whether the raw answers go to the log: only in a development build, and only with `RAW_ENV`.
 pub(super) fn shows_raw(dev_build: bool, env: Option<&str>) -> bool {
     dev_build && env == Some("1")
 }
 
-/// The most of an error's body that is read, and the longest line and answer that are taken.
 const MAX_ERROR_BODY: usize = 64 * 1024;
 const MAX_ANSWER: usize = 1024 * 1024;
 
-/// Whom a `Chat` talks to.
 enum With {
-    /// A server on this Mac.
     Local,
-    /// A service, with the user's key for it when there is one.
     Service(Option<Secret>),
 }
 
@@ -647,7 +586,7 @@ pub struct Chat {
 }
 
 impl Chat {
-    /// The server on this Mac. It is talked to directly: a proxy would take the screen elsewhere.
+    /// Talked to directly: a proxy would take the screen elsewhere.
     pub fn local(model: &str, base_url: &str, system: &str) -> Result<Chat, String> {
         let client = reqwest::Client::builder().no_proxy();
         Chat::new(
@@ -660,7 +599,6 @@ impl Chat {
         )
     }
 
-    /// The service at `base_url` (`provider::check_address`), with the user's key for it.
     pub fn api(
         model: &str,
         base_url: &str,
@@ -765,7 +703,6 @@ impl Chat {
         })
     }
 
-    /// The service's answer as it begins, or how the turn ended without one.
     async fn ask(
         &self,
         msg: &str,
@@ -773,7 +710,6 @@ impl Chat {
         cancel: &AtomicBool,
         began: Instant,
     ) -> Result<reqwest::Response, TurnOutcome> {
-        // One more than there are fields to leave out.
         for _ in 0..4 {
             let mut send = Box::pin(self.post(self.body(msg, jpeg)).send());
             let resp = loop {
@@ -810,7 +746,6 @@ impl Chat {
     }
 }
 
-/// The beginning of an error's body, as far as it came by `end`.
 async fn error_body(mut resp: reqwest::Response, cancel: &AtomicBool, end: Instant) -> String {
     let mut text: Vec<u8> = Vec::new();
     while text.len() < MAX_ERROR_BODY && !cancel.load(Ordering::SeqCst) && Instant::now() < end {

@@ -9,17 +9,13 @@ use sha2::{Digest, Sha256};
 
 use crate::fetch::Download;
 
-/// What the server does with one request. After the last one of its list it serves properly.
+/// After the last one of its list it serves properly.
 #[derive(Clone, Debug)]
 pub enum Act {
     Serve,
-    /// This many bytes, then the connection ends.
     Cut(usize),
-    /// This many bytes, then silence.
     Hang(usize),
-    /// The whole file, although only a part was asked for.
     IgnoreRange,
-    /// An answer to a range that is another range.
     OtherRange,
     Status(u16),
     Redirect(String),
@@ -31,7 +27,6 @@ pub enum Act {
 
 pub struct Server {
     pub port: u16,
-    /// Whole requests, as they came.
     pub asked: Arc<Mutex<Vec<String>>>,
 }
 
@@ -78,7 +73,6 @@ impl Server {
         self.asked.lock().unwrap().len()
     }
 
-    /// The `Range` of every request.
     pub fn ranges(&self) -> Vec<Option<String>> {
         let asked = self.asked.lock().unwrap();
         asked.iter().map(|r| header(r, "range")).collect()

@@ -1,23 +1,8 @@
-// Atlas v2: one scene window (default export of ./AtlasScene; prop `index` = the display it covers). It owns the
-// subscriptions and puts the cursor, the answer cards and the ink on screen.
-//
-// Contract under test:
-// - A cursor event moves the cursor (data-phase follows `phase`); a point event flies it there and labels it.
-// - An answer event adds a card; several stack (at most 4, the oldest goes first). Each goes after 30 s, with the next
-//   utterance (typed or final transcript, state listening), with a kill, but not with a pause or a partial transcript.
-// - Ink events draw marks (same id replaces, at most 12); ink_clear, the next utterance and a kill remove them.
-// - With the backend's `screens`, positions are local to this window's screen, an anchored answer belongs to the
-//   display holding its anchor's centre only, an unanchored one to the display with the pill; a window whose index
-//   has no display renders nothing.
-// - When the last thing on screen goes the window calls atlasSceneHide(index) once; a window that never drew
-//   anything never calls it.
-
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, screen, act } from "@testing-library/react";
 
 const m = vi.hoisted(() => ({
   atlasSceneHide: vi.fn(),
-  // Asked for once the page listens: what it missed while it loaded (AtlasScene.place.test.tsx).
   atlasSceneLayout: vi.fn(),
   atlasGetStatus: vi.fn(),
   onAtlasAnswer: vi.fn(),
@@ -28,7 +13,6 @@ const m = vi.hoisted(() => ({
   onAtlasPoint: vi.fn(),
   onAtlasState: vi.fn(),
   onAtlasTranscript: vi.fn(),
-  // The speech bubble also listens to these four (AtlasScene.bubble.test.tsx tests it).
   onAtlasSay: vi.fn(),
   onAtlasStep: vi.fn(),
   onAtlasReceipt: vi.fn(),
@@ -218,8 +202,6 @@ describe("AtlasScene: answers", () => {
     expect(cardTexts()).toEqual(["two b"]);
   });
 
-  // Older answers that stay up at their own spots read as the same answer
-  // duplicated around the screen. Only the newest answer is shown.
   it("keeps only the newest card", async () => {
     expect(MAX_ANSWERS).toBe(1);
     render(<AtlasScene index={0} />);
@@ -269,10 +251,7 @@ describe("AtlasScene: answers", () => {
     expect(cardTexts()).toEqual(["x"]);
   });
 
-  // Atlas's own lines ("Atlas: Done", "Atlas: I couldn't confirm it worked") arrive as `final`
-  // transcripts with `session: null`. They are not the user's next utterance: the answer it just gave and the pointing
-  // ink it drew must stay. Only the user's final (a session) takes them, and a typed command (stage "typed", which
-  // never has a session) still does.
+  // Atlas' own lines arrive as `final` transcripts with `session: null`.
   const atlasFinal = { type: "transcript", session: null, text: "Atlas: Done", stage: "final" };
   const userFinal = { type: "transcript", session: 4, text: "and the second one", stage: "final" };
   const typed = { type: "transcript", session: null, text: "click reply", stage: "typed" };

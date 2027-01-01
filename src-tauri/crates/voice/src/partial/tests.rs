@@ -1,7 +1,6 @@
 use super::*;
 use proptest::prelude::*;
 
-/// What is shown for each of `looks` at a voice that goes on.
 fn shown(looks: &[&str]) -> Vec<(String, String)> {
     let mut partials = Partials::default();
     looks
@@ -88,7 +87,6 @@ fn a_later_look_that_disagrees_takes_nothing_back() {
         partials.hear("Click 7 then plus and go", false).0,
         "Click 7 then plus"
     );
-    // One word otherwise, one more, one less: what follows is found each time.
     for text in [
         "Click seven then plus and go on",
         "Click on 7 then plus and go on",
@@ -150,7 +148,6 @@ fn plain(text: &str) -> Vec<String> {
     words(text).into_iter().map(|w| w.plain).collect()
 }
 
-/// Looks at a growing sentence: each one hears a little more, and the last word may be wrong.
 fn growing() -> impl Strategy<Value = (Vec<String>, Vec<(usize, String)>)> {
     let sentence = prop::collection::vec("[a-c]{1,2}", 1..12);
     let looks = prop::collection::vec((0_usize..3, "[a-e.]{1,3}"), 1..12);
@@ -158,7 +155,6 @@ fn growing() -> impl Strategy<Value = (Vec<String>, Vec<(usize, String)>)> {
 }
 
 proptest! {
-    /// Whatever the model answers, in whatever script: what is committed stays, and the words are cut nowhere.
     #[test]
     fn committed_only_grows(looks in prop::collection::vec(("([a-c]{1,2}[.,]? ?| - |ő|日本 |…){0,8}", any::<bool>(), any::<bool>()), 1..12)) {
         let mut partials = Partials::default();
@@ -177,8 +173,6 @@ proptest! {
         }
     }
 
-    /// As long as only the last word is ever heard wrongly, everything shown is right but the last word, and everything
-    /// committed is right.
     #[test]
     fn only_the_last_word_can_be_wrong((sentence, looks) in growing()) {
         let mut partials = Partials::default();

@@ -10,10 +10,9 @@ const die = (why) => {
   process.exit(1);
 };
 
-// ---- the parts of the app that are in no package list
-
 const GITHUB = "https://raw.githubusercontent.com";
-/** [name, version, licence, who, files: [address, SHA-256]]. Versions: cmake/*.cmake of sherpa-onnx and of its parts. */
+/** Parts in no package list: [name, version, licence, who, files: [address, SHA-256]]. Versions: cmake/*.cmake of
+ *  sherpa-onnx and of its parts. */
 const OTHERS = [
   ["Silero VAD", "5", "MIT", "", [[`${GITHUB}/snakers4/silero-vad/v5.1.2/LICENSE`, "2e63e9a38b6e8fc0c7bc37ce174caca1862870856c6daf5697cfb785e925520b"]]],
   ["sherpa-onnx", "1.13.8", "Apache-2.0", "Copyright (c) Xiaomi Corporation and the sherpa-onnx authors", [[`${GITHUB}/k2-fsa/sherpa-onnx/v1.13.8/LICENSE`, "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"]]],
@@ -56,8 +55,6 @@ const OTHERS = [
   ],
 ];
 
-// ---- the packages
-
 /** What the app is linked with: not what only builds or tests it, and not the macros, which run while it is built. */
 function crates(metadata) {
   const packages = new Map(metadata.packages.map((p) => [p.id, p]));
@@ -77,7 +74,6 @@ function crates(metadata) {
     .map((p) => ({ name: p.name, version: p.version, license: p.license ?? "see below", authors: p.authors, dir: dirname(p.manifest_path) }));
 }
 
-/** What the windows are made with, and what that needs. */
 function scripts() {
   const found = new Map();
   const visit = (name, from) => {
@@ -96,8 +92,6 @@ function scripts() {
   for (const name of Object.keys(JSON.parse(readFileSync("package.json", "utf8")).dependencies)) visit(name, process.cwd());
   return [...found.values()];
 }
-
-// ---- their texts
 
 const MIT = `Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -149,8 +143,6 @@ async function fetched([address, sha256]) {
   if (createHash("sha256").update(bytes).digest("hex") !== sha256) die(`${address} is not what was expected.`);
   return tidy(bytes.toString("utf8"));
 }
-
-// ---- the file
 
 const line = (p) => `${p.name} ${p.version} (${p.license})`;
 const byName = (a, b) => (line(a).toLowerCase() < line(b).toLowerCase() ? -1 : 1);

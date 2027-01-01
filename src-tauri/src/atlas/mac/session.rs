@@ -3,8 +3,7 @@
 use objc2_core_foundation::{CFBoolean, CFNumber, CFString, CFType};
 use objc2_core_graphics::CGSessionCopyCurrentDictionary;
 
-/// The screen is locked, or the login window or another user has it. Who is in front of it then may neither use this
-/// Mac nor tell Atlas to. Read anew each time.
+/// Screen locked, login window or another user: whoever is there must not tell Atlas to act.
 pub fn nobody_is_here() -> bool {
     // No session: nobody is logged in.
     let Some(session) = CGSessionCopyCurrentDictionary() else {
@@ -21,7 +20,6 @@ pub fn nobody_is_here() -> bool {
     })
 }
 
-/// `says`: what the session says about an entry, `None` without it.
 fn away(says: impl Fn(&str) -> Option<bool>) -> bool {
     // macOS has the first entry only while it is locked.
     says("CGSSessionScreenIsLocked") == Some(true)
