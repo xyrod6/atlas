@@ -280,11 +280,11 @@ use serde::Serialize;
 use serde_json::json;
 
 use super::action::{
-    receipt, Action, Delivery, Disposition, KeyCombo, MouseButton, ResolvedAction,
+    receipt, Action, Delivery, Disposition, Hold, KeyCombo, MouseButton, Release, ResolvedAction,
 };
 use super::actuate::{
-    anchor_matches, anchor_of, frame_center, in_row, is_caret_move, is_text_role, tree_look,
-    Actuation, Anchor, TreeLook,
+    anchor_matches, anchor_of, frame_center, in_row, is_caret_move, is_text_role, is_typed_value,
+    tree_look, Actuation, Anchor, TreeLook,
 };
 use super::confirm::{ConfirmAnswer, ConfirmBook, ConfirmRequest};
 use super::epoch::{Attribution, EpochCell, Freshness};
@@ -295,8 +295,9 @@ pub use super::memory::{
 use super::model::{AppRef, DeskEvent, Epoch, Node, NodeId, Rect, Snapshot, SnapshotId};
 use super::refs::identity_of;
 use super::resolver::{
-    action_for_pick, add_name, is_address_only, parse_choice, parse_follow_up, parse_utterance,
-    resolve_utterance, strip_address, Control, FollowUp, Intent, Resolution, SEEN,
+    action_for_pick, add_name, has_press_label, is_address_only, parse_choice, parse_follow_up,
+    parse_utterance, resolve_utterance, strip_address, web_app_named, Control, FollowUp, Intent,
+    Resolution, SEEN,
 };
 use super::safety::{
     classify, is_risky_label, is_risky_text, is_trash_label, AppPolicy, AppPolicyView, AppStatus,
@@ -311,6 +312,7 @@ mod describe;
 mod early;
 mod ending;
 mod gate;
+mod meanwhile;
 mod notes;
 mod phrases;
 mod ui_event;
@@ -325,6 +327,7 @@ pub(crate) use ending::{is_dialog, MAX_MESSAGE_BOX_H, TERMINALS};
 use ending::{End, Ending, REST_MS};
 pub use gate::{AppLookup, FoundApp, SpokenYesProbe};
 use gate::{Gate, YES_BY_HAND, YES_IN_THE_WINDOW, YES_TOO_EARLY};
+pub use meanwhile::{is_aside, MEANWHILE_MARK};
 use notes::{
     block_code, collapse, commands_of, delivery_reason, done_not_taken_note, first_unverified_code,
     history_line, log_resolved, look_again_note, only_unverified, other_app_note, plain_refusal,
@@ -389,6 +392,9 @@ pub struct TurnInfo {
     /// A command of the last turn was not seen to work (`halted` included): a `done` written before that
     /// was known is not to be taken.
     pub unverified: bool,
+    /// What was said since the last turn while the microphone was open to the room: a wish about the task, or words to
+    /// somebody else. The port says which (`Input::PlannerHeard`).
+    pub meanwhile: Vec<String>,
     /// The planner said `done` and is asked whether the result is on the screen (`Runtime::ask_if_done`).
     pub asked_if_done: bool,
     /// When the small model says in this turn that all is done, the planner looks first (`Input::PlannerChecks`). Not
@@ -527,6 +533,11 @@ pub enum Input {
         req: u64,
         result: Result<Snapshot, SnapshotError>,
     },
+    /// What the field of this act shows now. Comes before its `Delivered`.
+    FieldShows {
+        action_id: u64,
+        shows: String,
+    },
     Delivered {
         action_id: u64,
         result: Actuation,
@@ -559,6 +570,11 @@ pub enum Input {
     PlannerIdle {
         epoch: Epoch,
         waited: bool,
+    },
+    /// The words of `TurnInfo::meanwhile` were for Atlas, or they were not. Comes before the turn's commands.
+    PlannerHeard {
+        epoch: Epoch,
+        for_atlas: bool,
     },
     /// `then click <what>` did not find its name in the menu that had just opened, which holds `holds`: a line of the
     /// task's history, for a later turn runs in a process that has not seen it. Both are screen text: never logged.
@@ -936,12 +952,17 @@ pub struct Runtime {
     /// do not run.
     asked_epoch: Option<Epoch>,
     planner_halted: bool,
+    /// The field that the command before this one was to fill (`vet::fills`), `None` when it was another command.
+    planner_filling: Option<NodeId>,
     /// The small model has ended the task, and the planner only looks at it (`Input::PlannerChecks`).
     checking: bool,
     /// One replan comes before it does (`Input::PlannerChecksNext`).
     check_waits: bool,
     /// `TurnInfo::sent` of the current turn.
     planner_sent: Option<Vec<bool>>,
+    /// Said while the task runs: what waits for the planner's next turn, and what its turn of now was given.
+    asides: Vec<meanwhile::Aside>,
+    asides_shown: Vec<meanwhile::Aside>,
     /// What text the planner types next replaces (`vet`), after its newest action. Gone with the task, a pause and
     /// a key that was not delivered.
     planner_types_over: Option<TypesOver>,
@@ -1019,6 +1040,8 @@ pub struct Runtime {
     /// The note text of each Perform in flight, by action id.
     /// (action id, what it was, does an uncertain delivery halt the turn: a `type` or a `spotlight`): the planner's lines in flight, for their notes.
     performing: Vec<(u64, String, bool)>,
+    /// What the field of an act showed after it, by action id (`Input::FieldShows`).
+    field_shows: Option<(u64, String)>,
     /// (session, now) of the latest `SpeechStart`: when the utterance being heard began.
     speech_started: Option<(u64, u64)>,
     /// Snapshot refreshes the partials of the utterance being heard have asked for; starts over at its `SpeechStart`.
@@ -1268,9 +1291,12 @@ impl Runtime {
             planner_notes: Vec::new(),
             asked_epoch: None,
             planner_halted: false,
+            planner_filling: None,
             checking: false,
             check_waits: false,
             planner_sent: Some(Vec::new()),
+            asides: Vec::new(),
+            asides_shown: Vec::new(),
             planner_types_over: None,
             planner_clicked: None,
             planner_text_boxes: Vec::new(),
@@ -1306,6 +1332,7 @@ impl Runtime {
             planner_noted: None,
             what: None,
             performing: Vec::new(),
+            field_shows: None,
             speech_started: None,
             speech_refreshes: 0,
             last_spoken: None,
@@ -1354,18 +1381,26 @@ impl Runtime {
             } => {
                 // A line from a planner (or tool call) of a stale epoch is gone without a trace.
                 if epoch == self.epoch.current() {
+                    let fills = vet::fills(&action);
+                    let apart = fills.is_some()
+                        && self.planner_filling.is_some()
+                        && fills != self.planner_filling;
                     self.checking = false;
                     if self.asked_epoch == Some(epoch) {
                         // Queued behind the line that asked the user: the plan ended there.
                     } else if self.planner_active
                         && epoch == self.planner_epoch
                         && self.planner_halted
+                        && !apart
                     {
-                        // An earlier line of this turn failed; the plan no longer fits the screen.
+                        // An earlier line of this turn failed; the plan no longer fits the screen. Only a field of a
+                        // form that could not be filled leaves the others to be filled.
+                        self.planner_filling = None;
                         self.planner_clean = false;
                         self.note(SKIPPED.to_string());
                     } else {
                         self.what = None;
+                        self.planner_filling = fills;
                         self.begin(
                             Work::Do {
                                 action,
@@ -1390,6 +1425,11 @@ impl Runtime {
                     if self.early.hears() {
                         self.drop_check(&mut fx);
                     }
+                }
+            }
+            Input::PlannerHeard { epoch, for_atlas } => {
+                if self.planner_active && epoch == self.planner_epoch {
+                    self.on_planner_heard(for_atlas, &mut fx);
                 }
             }
             Input::PlannerMenu { epoch, what, holds } => {
@@ -1482,6 +1522,7 @@ impl Runtime {
                 }
             }
             Input::Snapshot { req, result } => self.on_snapshot(req, result, now_ms, &mut fx),
+            Input::FieldShows { action_id, shows } => self.field_shows = Some((action_id, shows)),
             Input::Delivered { action_id, result } => {
                 self.on_delivered(action_id, result, now_ms, &mut fx)
             }
@@ -1520,6 +1561,8 @@ impl Runtime {
         if let Some((req, why)) = self.unread.take() {
             self.on_snapshot(req, Err(SnapshotError::OffLimits(why)), now_ms, &mut fx);
         }
+        self.run_asides(now_ms, &mut fx);
+        self.epoch.set_goes_on(self.task_goes_on());
         // What the input tap needs to know to tell a takeover from the user simply being at the machine.
         self.cell.set_idle(!self.is_busy());
         // And which confirmation a Return / Esc would answer.
@@ -2339,6 +2382,9 @@ impl Runtime {
     /// the epoch the caller just made current, and ends only through `void_approval` (loudly) or a
     /// perform. The callers have already moved `known_epoch` when they get here.
     fn void_flow(&mut self, fx: &mut Vec<Effect>) {
+        // Said about a task that is over now.
+        self.asides.clear();
+        self.asides_shown.clear();
         match self.turn.as_mut() {
             Some(t) if matches!(t.work, Work::Approved(_)) => t.epoch = self.known_epoch,
             _ => self.turn = None,
@@ -2474,6 +2520,9 @@ impl Runtime {
         if started.is_some() {
             self.speech_started = None;
         }
+        if let Some(s) = session.filter(|_| self.task_goes_on() && is_aside(text)) {
+            return self.say_aside(text, s, joined.is_some(), now, fx);
+        }
         let opened = opened.or_else(|| joined.as_ref()?.opened.clone());
         let unfinished = joined.is_some() && self.clauses.unfinished();
         let acted = joined
@@ -2606,7 +2655,9 @@ impl Runtime {
             // question stays.
             let by_hand = session.is_some() && !self.book.is_empty() && !self.spoken_yes_counts();
             if by_hand && !self.is_for_the_window(now) {
-                crate::atlas::logfile::line("[atlas] confirm spoken yes not taken, no key held");
+                crate::atlas::logfile::line(
+                    "[atlas] confirm spoken yes not taken, the mode is not hold",
+                );
                 self.say(fx, YES_BY_HAND, SayKind::Say);
                 return self.settle(fx);
             }
@@ -3230,6 +3281,17 @@ impl Runtime {
                     fx,
                 )
             }
+            Work::Say(text) if self.opens_web_app(&text, &snap) => {
+                let address = web_app_named(&text).map_or("", |(a, _)| a);
+                let open = ResolvedAction {
+                    action: Action::OpenUrl(address.to_string()),
+                    target: None,
+                    pid: snap.app.pid,
+                    bundle_id: snap.app.bundle_id.clone(),
+                };
+                log_resolved("local");
+                self.vet(open, Source::Say(text), &snap, epoch, now, fx)
+            }
             Work::Say(text) => match resolve_utterance(&text, &snap) {
                 // Launching an app is safe-class whatever app is in front: the user's own words named
                 // it, and nothing in the front app is touched, so its policy has no say.
@@ -3419,6 +3481,7 @@ impl Runtime {
                 self.ending = Ending::of(&snap);
                 self.menu_opening = None;
                 let memory = self.memory.lines(now);
+                let meanwhile = self.asides_for_the_turn();
                 fx.push(Effect::StartPlanner(PlannerRequest {
                     msg: self.planner_msg.clone(),
                     model: PlannerModel::Haiku,
@@ -3432,6 +3495,7 @@ impl Runtime {
                         continued: false,
                         halted,
                         unverified,
+                        meanwhile,
                         asked_if_done: std::mem::take(&mut self.planner_asked),
                         check_end: !self.early.hears(),
                         sent: self.planner_sent.replace(Vec::new()),
@@ -3642,6 +3706,12 @@ impl Runtime {
         }
     }
 
+    /// Whether a key or the mouse button may stay down now: only between two commands of a planner's turn that goes
+    /// on. What ends the turn itself is not seen here (`executor::Executor::drain`).
+    pub fn may_hold(&self) -> bool {
+        self.planner_active && !self.planner_halted && !self.killed && !self.paused_now()
+    }
+
     /// One line for the planner's next turn about what happened to a command of this one.
     fn note(&mut self, line: String) {
         if !self.planner_active {
@@ -3757,6 +3827,7 @@ impl Runtime {
         self.task_user = Some(text.clone());
         self.planner_did.clear();
         let memory = self.memory.lines(now);
+        let meanwhile = self.asides_for_the_turn();
         fx.push(Effect::StartPlanner(PlannerRequest {
             msg: text,
             model: PlannerModel::Haiku,
@@ -3766,10 +3837,24 @@ impl Runtime {
                 last_turn,
                 memory,
                 continued,
+                meanwhile,
                 ..TurnInfo::default()
             },
         }));
         self.emit_state(fx, UiState::Thinking);
+    }
+
+    /// Whether `text` asks for an app in the browser and for nothing else: no app of that name is installed, and no
+    /// control on the screen is called so. In a longer sentence it may belong into the browser that was named before
+    /// it ("open Chrome, go to YouTube"), and the planner sees which one that is.
+    fn opens_web_app(&self, text: &str, snap: &Snapshot) -> bool {
+        let named = web_app_named(text).filter(|_| !self.clauses.are_begun());
+        named.is_some_and(|(_, open)| {
+            // "Go to Drive" may mean a place in the app in front, which has to be read to its end to know.
+            (snap.complete || !open.place)
+                && !has_press_label(snap, &open.name)
+                && !self.is_app(&open.name)
+        })
     }
 
     /// Whether `name` is an installed app; without a probe every name is tried.
@@ -3896,6 +3981,7 @@ impl Runtime {
                 action.action,
                 Action::TypeText(_)
                     | Action::ReplaceText(_)
+                    | Action::SetValue(_)
                     | Action::TypeOver { .. }
                     | Action::SelectText(_)
                     | Action::Spotlight(_)
@@ -3948,6 +4034,7 @@ impl Runtime {
                 None => return,
             },
         };
+        let shows = self.field_shows.take().filter(|(of, _)| *of == id);
         let (disposition, retry_safe) = receipt(result.delivery, result.verify);
         // The final of its own sentence moves the epoch on, and does not take an early open back.
         let interrupted = !self.early.ended(id, disposition) && interrupted;
@@ -3989,8 +4076,11 @@ impl Runtime {
                     .as_deref()
                     .map(|r| format!(" ({r})"))
                     .unwrap_or_default();
+                let shows = shows
+                    .map(|(_, s)| format!("; the field shows: {}", clip(&s)))
+                    .unwrap_or_default();
                 self.note(format!(
-                    "{what} -> {}{why}",
+                    "{what} -> {}{why}{shows}",
                     UiDisposition::from(disposition).name()
                 ));
                 if disposition != Disposition::NotDelivered {
@@ -4018,6 +4108,7 @@ impl Runtime {
                     self.planner_halted = true;
                 }
                 if in_part {
+                    self.planner_filling = None;
                     self.planner_sent = None;
                 }
             }

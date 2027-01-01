@@ -1,16 +1,17 @@
 //! The app around the engine: the window, the menu bar icon, the shortcut, and what goes on between them.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use atlas_install::{huggingface, Installer};
-use tauri::menu::{MenuBuilder, MenuItemBuilder};
-use tauri::tray::TrayIconBuilder;
+use tauri::image::Image;
+use tauri::menu::{MenuBuilder, MenuItem, MenuItemBuilder};
+use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{ActivationPolicy, AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 use crate::app;
-use crate::atlas::commands::{self, Overlays, TauriEmitter};
+use crate::atlas::commands::{self, By, Overlays, TauriEmitter};
 use crate::atlas::executor::{FilePolicyStore, LoopConfig, SystemClock, UiEmitter};
 use crate::atlas::mac::platform::trusted;
 use crate::atlas::mac::session::nobody_is_here;
@@ -70,25 +71,123 @@ fn hide_main(window: &tauri::Window) {
     let _ = app.state::<Arc<Voice>>().test(false);
 }
 
+/// The entry of the menu bar that switches Atlas off and on, and the icon that shows which it is.
+struct MenuBar {
+    icon: TrayIcon,
+    switch: MenuItem<tauri::Wry>,
+    /// What both show now. The entry does what it says, whatever happened meanwhile.
+    on: Mutex<bool>,
+}
+
+const ICON: Image<'static> = tauri::include_image!("icons/menu-bar.png");
+
+/// What the menu bar says while Atlas is on, or off: the entry and the tooltip.
+fn menu_words(on: bool) -> (&'static str, &'static str) {
+    if on {
+        ("Turn Atlas off", "Atlas")
+    } else {
+        ("Turn Atlas on", "Atlas is off")
+    }
+}
+
+/// The icon while Atlas is off: faint, and struck through.
+fn icon_off(on: &Image) -> Image<'static> {
+    let (w, h) = (on.width() as i32, on.height() as i32);
+    let mut pixels = on.rgba().to_vec();
+    for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+        let (x, y) = (i as i32 % w, i as i32 / w);
+        // How far from the line between the lower left and the upper right corner, in pixels across.
+        let off = (x * h + y * w - w * h).abs() / h;
+        pixel[3] = match off {
+            0..=2 => 255,
+            // So that the line stands out from what it crosses.
+            3..=5 => 0,
+            _ => pixel[3] / 5 * 2,
+        };
+    }
+    Image::new_owned(pixels, on.width(), on.height())
+}
+
+impl MenuBar {
+    /// Only on the main thread.
+    fn show(&self, on: bool) {
+        let mut shown = self.on.lock().unwrap_or_else(|e| e.into_inner());
+        if *shown == on {
+            return;
+        }
+        *shown = on;
+        let (entry, tip) = menu_words(on);
+        let icon = if on { ICON } else { icon_off(&ICON) };
+        let _ = self.switch.set_text(entry);
+        let _ = self.icon.set_icon_templated(Some(icon));
+        let _ = self.icon.set_tooltip(Some(tip));
+    }
+}
+
+/// The menu bar follows whether Atlas runs, whoever switched it and however it ended.
+fn menu_follows(app: &AppHandle) {
+    let to = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(menu) = to.try_state::<MenuBar>() {
+            menu.show(to.state::<AtlasHandle>().is_running());
+        }
+    });
+}
+
+/// Switches Atlas on or off, for whoever asks. Not on the main thread: it waits for others that may need it. What
+/// keeps Atlas from starting is for its window to say.
+pub fn switch(app: &AppHandle, on: bool, by: By) -> AtlasStatus {
+    let (handle, overlays) = (app.state::<AtlasHandle>(), app.state::<Overlays>());
+    let status = commands::set_enabled_synced(&handle, &*overlays.0, on, by);
+    menu_follows(app);
+    let asked_elsewhere = matches!(by, By::Pill | By::MenuBar);
+    if on && asked_elsewhere && status.availability != Availability::Running {
+        let to = app.clone();
+        let _ = app.run_on_main_thread(move || show_main(&to));
+    }
+    status
+}
+
+/// The entry of the menu bar was chosen.
+fn switch_from_the_menu(app: &AppHandle) {
+    let on = !*(app.state::<MenuBar>().on.lock()).unwrap_or_else(|e| e.into_inner());
+    if on && !app::onboarding_done(&app.state::<app::DataDir>().0) {
+        // The last page of the setup does it.
+        return show_main(app);
+    }
+    let app = app.clone();
+    std::thread::spawn(move || switch(&app, on, By::MenuBar));
+}
+
 fn menu_bar(app: &AppHandle) -> tauri::Result<()> {
     let item = |id: &str, text: &str| MenuItemBuilder::with_id(id, text).build(app);
+    // Nothing runs yet.
+    let (entry, tip) = menu_words(false);
+    let switch = item("switch", entry)?;
     let menu = MenuBuilder::new(app)
         .item(&item("open", "Open Atlas")?)
         .item(&item("stop", "Stop")?)
+        .item(&switch)
         .separator()
         .item(&item("quit", "Quit Atlas")?)
         .build()?;
-    TrayIconBuilder::with_id("atlas")
-        .icon_templated(tauri::include_image!("icons/menu-bar.png"))
-        .tooltip("Atlas")
+    let icon = TrayIconBuilder::with_id("atlas")
+        .icon_templated(icon_off(&ICON))
+        .tooltip(tip)
         .menu(&menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => show_main(app),
             "stop" => commands::stop(&app.state::<AtlasHandle>()),
+            "switch" => switch_from_the_menu(app),
             "quit" => app.exit(0),
             _ => {}
         })
         .build(app)?;
+    app.manage(MenuBar {
+        icon,
+        switch,
+        on: Mutex::new(false),
+    });
     Ok(())
 }
 
@@ -156,7 +255,7 @@ fn why_not(said: String, set_up: bool, status: &AtlasStatus) -> String {
         }
         (Some(why), _) => why.clone(),
         (None, Availability::Stopped) => {
-            "Atlas is switched off. Switch it on in its window.".into()
+            "Atlas is switched off. Turn it on in the menu bar or in its window.".into()
         }
         (None, _) => said,
     }
@@ -333,11 +432,18 @@ fn keep_listening(
     std::thread::Builder::new()
         .name("atlas-listen".into())
         .spawn(move || {
-            let mut was = false;
+            let (mut was, mut ran) = (false, false);
             while let Some(voice) = voice.upgrade() {
                 let locked = voice.keep_listening();
                 drop(voice);
                 overlay.look();
+                let runs = app
+                    .try_state::<AtlasHandle>()
+                    .is_some_and(|h| h.is_running());
+                if runs != ran {
+                    ran = runs;
+                    menu_follows(&app);
+                }
                 if locked && !was {
                     if let Some(atlas) = app.try_state::<AtlasHandle>() {
                         atlas.stop();
@@ -354,7 +460,11 @@ fn keep_listening(
 fn shut_down(app: &AppHandle) {
     let voice = app.state::<Arc<Voice>>();
     voice.stop();
-    app.state::<AtlasHandle>().shutdown();
+    let atlas = app.state::<AtlasHandle>();
+    if atlas.is_running() {
+        logfile::line("[atlas] switched off by=Quit");
+    }
+    atlas.shutdown();
     process::kill_all();
     voice.model.cancel();
     app.state::<app::FastModelInstaller>().0.cancel();
@@ -373,6 +483,28 @@ pub fn on_run_event(app: &AppHandle, event: tauri::RunEvent) {
 mod tests {
     use super::*;
     use crate::atlas::runtime::{UiState, VoiceState};
+
+    #[test]
+    fn the_menu_bar_shows_that_atlas_is_off() {
+        assert_eq!(menu_words(true).0, "Turn Atlas off");
+        assert_eq!(menu_words(false), ("Turn Atlas on", "Atlas is off"));
+        let off = icon_off(&ICON);
+        assert_eq!((off.width(), off.height()), (ICON.width(), ICON.height()));
+        let seen = |i: &Image| {
+            i.rgba()
+                .chunks_exact(4)
+                .map(|p| u32::from(p[3]))
+                .sum::<u32>()
+        };
+        assert!(seen(&off) > 0);
+        let strong = |i: &Image| i.rgba().chunks_exact(4).filter(|p| p[3] > 200).count();
+        // Of the shape nothing is strong any more, only the line is, and it goes from corner to corner.
+        let side = ICON.width() as usize;
+        assert!(strong(&off) >= side && strong(&off) < side * 6);
+        let corner = |x: usize, y: usize| off.rgba()[(y * side + x) * 4 + 3];
+        assert_eq!([corner(side - 1, 1), corner(1, side - 1)], [255, 255]);
+        assert_eq!(corner(0, 0), 0);
+    }
 
     #[test]
     fn a_request_that_nobody_takes_is_answered_with_the_reason() {

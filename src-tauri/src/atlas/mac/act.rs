@@ -17,7 +17,7 @@
 //! The decisions (which mechanism, what is refused, how typing is paced) live in
 //! `atlas::actuate`; this file only turns each `ActOs` call into one OS call.
 
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::ptr::{self, NonNull};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -36,15 +36,17 @@ use objc2_core_graphics::{
 
 use crate::atlas::action::{MouseButton, RefuseReason};
 use crate::atlas::actuate::{
-    focus_matches, is_non_text_role, is_spotlight_panel, is_text_role, live_index_in_parent,
-    menu_step, selection_state, title_matches, tree_look, unnamed_text, ActOs, Anchor, FocusTree,
-    KeyReceiver, KeyboardIn, LiveTarget, MenuLookup, MenuStep, MouseKind, PostErr, RangeRead,
-    RawEvent, SyntheticEvent, SystemUi, TargetFacts, TextSelection, TreeLook, ATLAS_EVENT_TAG,
-    FOCUS_PARENT_STEPS, LIVE_INDEX_MISSING, LIVE_INDEX_UNKNOWN, SYSTEM_UI_BUNDLES,
+    focus_matches, is_non_text_role, is_spotlight_panel, is_text_role, is_typed_value,
+    live_index_in_parent, menu_step, order_of, selection_state, title_matches, tree_look,
+    unnamed_text, ActOs, Anchor, FieldPart, FocusTree, KeyReceiver, KeyboardIn, LiveTarget,
+    MenuLookup, MenuStep, MouseKind, PostErr, RangeRead, RawEvent, SyntheticEvent, SystemUi,
+    TargetFacts, TextSelection, TreeLook, Unit, ATLAS_EVENT_TAG, FOCUS_PARENT_STEPS,
+    LIVE_INDEX_MISSING, LIVE_INDEX_UNKNOWN, SYSTEM_UI_BUNDLES,
 };
+use crate::atlas::hold::{Gate, HoldPost, Holds};
 use crate::atlas::mac::ax::{
-    action_names_strict, copy_array, copy_attr, elements_of, is_secure, parent_of, read_app_focus,
-    snapshot_pid_with_elements, take, AxElement, FocusRead, MacAx,
+    action_names_strict, attr_text, copy_array, copy_attr, elements_of, is_secure, parent_of,
+    read_app_focus, snapshot_pid_with_elements, take, AxElement, FocusRead, MacAx,
 };
 use crate::atlas::model::{AppRef, DeskEvent, Node, NodeId, Rect, Snapshot, SnapshotId};
 use crate::atlas::refs::identity_of;
@@ -53,6 +55,12 @@ use crate::atlas::walk::{
     ReadErr, WalkBudget,
 };
 
+/// How many elements of a date field are looked at, how deep its parts may lie in it, and how far around a part the
+/// field may be.
+const FIELD_NODES_MAX: usize = 60;
+const FIELD_DEPTH: usize = 4;
+const FIELD_STEPS_UP: usize = 2;
+const FIELD_READ: Duration = Duration::from_millis(600);
 /// Messaging timeout for every element the actuator talks to. The walker leaves a deadline-sized
 /// timeout (down to 1 ms) on the elements it read, so each call site sets this first.
 const ACT_TIMEOUT_SECS: f32 = 1.0;
@@ -69,7 +77,6 @@ const ACTIVATE_WAIT: Duration = Duration::from_millis(200);
 /// The label of a system control is on the element under the point or on one just around it.
 const SYSTEM_UI_LABEL_STEPS: usize = 3;
 
-type Gate = Arc<dyn Fn() -> Result<(), RefuseReason> + Send + Sync>;
 type EventSource = Arc<dyn Fn() -> Vec<DeskEvent> + Send + Sync>;
 
 /// The real OS seam for one snapshot of one app.
@@ -85,14 +92,14 @@ pub struct MacAct {
     pid: i32,
     gate: Gate,
     events: EventSource,
-    /// What this handle's global events are made from (`own_source`).
-    source: OnceCell<Option<CFRetained<CGEventSource>>>,
-    /// Where the real pointer was before the first mouse event of an action.
-    saved_pointer: Cell<Option<CGPoint>>,
-    /// The mouse button that is down right now, if any (released on `Drop`).
-    held: Cell<Option<Held>>,
+    pointer: Pointer,
+    /// What is held down on this desk, for longer than this handle lives.
+    holds: Option<Arc<Holds>>,
     /// What the walk behind `snap` took.
     read_ms: u64,
+    /// The date or time field that was asked for last, and its parts.
+    field: RefCell<Option<(AxElement, Vec<AxElement>)>>,
+    shown: RefCell<Option<String>>,
 }
 
 impl MacAct {
@@ -109,10 +116,11 @@ impl MacAct {
             pid,
             gate: Arc::new(|| Ok(())),
             events: Arc::new(Vec::new),
-            source: OnceCell::new(),
-            saved_pointer: Cell::new(None),
-            held: Cell::new(None),
+            pointer: Pointer::default(),
+            holds: None,
             read_ms: began.elapsed().as_millis() as u64,
+            field: RefCell::default(),
+            shown: RefCell::default(),
         };
         (s.snapshot, act)
     }
@@ -127,6 +135,12 @@ impl MacAct {
         self
     }
 
+    /// What holds keys and the mouse button down for this handle. Until set, nothing can be held.
+    pub fn with_holds(mut self, holds: Arc<Holds>) -> MacAct {
+        self.holds = Some(holds);
+        self
+    }
+
     /// Where `drain_events` gets the desktop events seen since the snapshot (the observer).
     /// Until set, none are reported and every delivered act stays unverified by events.
     pub fn with_event_source(
@@ -137,52 +151,42 @@ impl MacAct {
         self
     }
 
-    /// The handle's own event source, made when the first event needs it. One for all of them: a press, the way
-    /// of a drag and the release belong together, and the state table in which the button is down lives only as
-    /// long as its source. `None` (none could be made): the events come from the default source.
-    fn source(&self) -> Option<&CGEventSource> {
-        self.source.get_or_init(own_source).as_deref()
+    /// What a field shows after the last act, if that was told.
+    pub fn take_shown(&self) -> Option<String> {
+        self.shown.take()
     }
 
-    /// One mouse event through the HID tap, which moves the real pointer; the place it had before the first one is
-    /// remembered and `Restore` puts it back. A button that is down is remembered until its up (`Drop` releases
-    /// it).
-    fn post_mouse(
-        &self,
-        kind: MouseKind,
-        at: CGPoint,
-        button: MouseButton,
-        click_state: i64,
-        flags: u64,
-        tag: i64,
-    ) -> Result<(), PostErr> {
-        if kind == MouseKind::Restore {
-            if let Some(p) = self.saved_pointer.take() {
-                self.move_pointer(p, tag)?;
+    /// The parts in `el` that a person types a number into, as they stand there: the innermost ones.
+    fn typed_parts(&self, el: &AxElement, deadline: Instant) -> Vec<AxElement> {
+        let mut found: Vec<AxElement> = Vec::new();
+        let mut open = vec![(el.clone(), 0)];
+        let mut looked = 0;
+        while let Some((e, depth)) = open.pop() {
+            looked += 1;
+            if looked > FIELD_NODES_MAX || Instant::now() >= deadline {
+                break;
             }
-            return Ok(());
+            if depth > 0 && attr_text(&e.0, "AXRole").is_some_and(|r| is_typed_value(&r)) {
+                // Comes right after what it is in.
+                if (found.last()).is_some_and(|l| is_same_or_inside(&e.0, &l.0)) {
+                    found.pop();
+                }
+                found.push(e.clone());
+            }
+            if depth < FIELD_DEPTH {
+                let inside = self.ax.children(&e, deadline).unwrap_or_default();
+                open.extend(inside.into_iter().rev().map(|k| (k, depth + 1)));
+            }
         }
-        if self.saved_pointer.get().is_none() {
-            let here = CGEvent::new(None)
-                .map(|e| CGEvent::location(Some(&e)))
-                .ok_or(PostErr)?;
-            self.saved_pointer.set(Some(here));
-        }
-        let e = mouse_event(self.source(), kind, at, button, click_state, flags)?;
-        post_global(&e, tag);
-        match kind {
-            MouseKind::Down => self.held.set(Some(Held { at, button })),
-            MouseKind::Up => self.held.set(None),
-            _ => {}
-        }
-        Ok(())
+        found
     }
 
-    fn move_pointer(&self, to: CGPoint, tag: i64) -> Result<(), PostErr> {
-        let (source, left) = (self.source(), MouseButton::Left);
-        let e = mouse_event(source, MouseKind::Move, to, left, 0, 0)?;
-        post_global(&e, tag);
-        Ok(())
+    fn part<T>(&self, i: usize, look: impl FnOnce(&AXUIElement) -> T) -> Option<T> {
+        let field = self.field.borrow();
+        let e = &field.as_ref()?.1.get(i)?.0;
+        // SAFETY: `e` is live; the call only stores a float in the reference.
+        unsafe { e.set_messaging_timeout(ACT_TIMEOUT_SECS) };
+        Some(look(e))
     }
 
     /// The open menu of the element `n`, which holds one only while it is open. `None`: the entry of the menu bar
@@ -312,27 +316,131 @@ impl MacAct {
     }
 }
 
-/// A mouse button this handle pressed and has not released yet.
+/// The real pointer in Atlas' hand, and the source its events are made from.
+#[derive(Default)]
+struct Pointer {
+    source: OnceCell<Option<CFRetained<CGEventSource>>>,
+    /// Where the real pointer was before the first mouse event of an action.
+    saved: Cell<Option<CGPoint>>,
+    /// The mouse button that is down right now, if any (released on `Drop`).
+    pressed: Cell<Option<Pressed>>,
+}
+
+impl Pointer {
+    /// Its own event source, made when the first event needs it. One for all of them: a press, the way
+    /// of a drag and the release belong together, and the state table in which the button is down lives only as
+    /// long as its source. `None` (none could be made): the events come from the default source.
+    fn source(&self) -> Option<&CGEventSource> {
+        self.source.get_or_init(own_source).as_deref()
+    }
+
+    /// One mouse event through the HID tap, which moves the real pointer; the place it had before the first one is
+    /// remembered and `Restore` puts it back. A button that is down is remembered until its up (`Drop` releases
+    /// it).
+    fn post(&self, ev: &SyntheticEvent) -> Result<(), PostErr> {
+        let RawEvent::Mouse {
+            kind,
+            x,
+            y,
+            button,
+            click_state,
+            flags,
+        } = ev.kind
+        else {
+            return Err(PostErr);
+        };
+        let (at, tag) = (CGPoint { x, y }, ev.tag);
+        if kind == MouseKind::Restore {
+            if let Some(p) = self.saved.take() {
+                self.move_to(p, tag)?;
+            }
+            return Ok(());
+        }
+        if self.saved.get().is_none() {
+            let here = CGEvent::new(None)
+                .map(|e| CGEvent::location(Some(&e)))
+                .ok_or(PostErr)?;
+            self.saved.set(Some(here));
+        }
+        let e = mouse_event(self.source(), kind, at, button, click_state, flags)?;
+        post_global(&e, tag);
+        match kind {
+            MouseKind::Down => self.pressed.set(Some(Pressed { at, button })),
+            MouseKind::Up => self.pressed.set(None),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn move_to(&self, to: CGPoint, tag: i64) -> Result<(), PostErr> {
+        let (source, left) = (self.source(), MouseButton::Left);
+        let e = mouse_event(source, MouseKind::Move, to, left, 0, 0)?;
+        post_global(&e, tag);
+        Ok(())
+    }
+}
+
+/// A mouse button this pointer pressed and has not released yet.
 #[derive(Clone, Copy)]
-struct Held {
+struct Pressed {
     at: CGPoint,
     button: MouseButton,
 }
 
-impl Drop for MacAct {
+impl Drop for Pointer {
     /// Whatever was pressed is released, and a real pointer that was moved is put back: a stop, a panic
     /// or a dropped snapshot must never leave a button down.
     fn drop(&mut self) {
-        if let Some(h) = self.held.take() {
+        if let Some(h) = self.pressed.take() {
             let up = mouse_event(self.source(), MouseKind::Up, h.at, h.button, 1, 0);
             if let Ok(e) = up {
                 post_global(&e, ATLAS_EVENT_TAG);
             }
         }
-        if let Some(p) = self.saved_pointer.take() {
-            let _ = self.move_pointer(p, ATLAS_EVENT_TAG);
+        if let Some(p) = self.saved.take() {
+            let _ = self.move_to(p, ATLAS_EVENT_TAG);
         }
     }
+}
+
+/// Sends the events of held keys and of the held mouse button (`Holds`). Its pointer lives as long as the desk: the
+/// press and the release of a button belong to one source, and between them come other acts with other handles.
+#[derive(Default)]
+pub struct HeldEvents(Pointer);
+
+// SAFETY: as for the desk's `MacAct`: CoreFoundation counts references atomically and CoreGraphics takes events from any
+// thread. `Holds` keeps it behind a lock, so no two threads use it at once.
+unsafe impl Send for HeldEvents {}
+
+impl HoldPost for HeldEvents {
+    fn post(&mut self, pid: i32, ev: &SyntheticEvent) -> Result<(), PostErr> {
+        // Without the grant the post is silently dropped.
+        // SAFETY: plain C call without arguments.
+        if !unsafe { AXIsProcessTrusted() } {
+            return Err(PostErr);
+        }
+        match &ev.kind {
+            RawEvent::Key { .. } => {
+                let e = keyboard_event(&ev.kind, None)?;
+                post_to_app(pid, &e, ev.tag);
+                Ok(())
+            }
+            _ => self.0.post(ev),
+        }
+    }
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    /// The region settings of the person (`CFLocaleRef`).
+    fn CFLocaleCopyCurrent() -> *mut CFType;
+    /// How a region writes the given parts of a date.
+    fn CFDateFormatterCreateDateFormatFromTemplate(
+        allocator: *const CFType,
+        template: &CFString,
+        options: usize,
+        locale: *const CFType,
+    ) -> *mut CFString;
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -350,6 +458,12 @@ fn own_source() -> Option<CFRetained<CGEventSource>> {
     let source = unsafe { CGEventSourceCreate(CGEventSourceStateID::Private) };
     // SAFETY: not null, and owned by the caller (the create rule).
     NonNull::new(source).map(|p| unsafe { CFRetained::from_raw(p) })
+}
+
+/// Tags `e` and sends it to one app.
+fn post_to_app(pid: i32, e: &CGEvent, tag: i64) {
+    CGEvent::set_integer_value_field(Some(e), CGEventField::EventSourceUserData, tag);
+    CGEvent::post_to_pid(pid, Some(e));
 }
 
 /// Tags `e` and sends it in where the events of the hardware come in: the window server finds the window for it.
@@ -652,7 +766,7 @@ impl FocusTree for AxFocusTree {
     fn is_editable(&self, el: &Self::El) -> bool {
         let el = Self::timed(el);
         match attr_string(el, "AXRole").as_deref() {
-            Some(role) if is_text_role(role) => true,
+            Some(role) if is_text_role(role) || is_typed_value(role) => true,
             Some(role) if is_non_text_role(role) => false,
             _ => value_settable(el),
         }
@@ -891,7 +1005,7 @@ impl ActOs for MacAct {
         attr_string(&f, "AXValue")
     }
 
-    /// The app's focused element takes typed text: a text role, or (not a range or page role) a
+    /// The app's focused element takes typed text: a text role, a date or number that has the keyboard, or (not a range or page role) a
     /// settable value with no `AXPress`, like `actuate::is_text_box` minus the selection read (a rich-text
     /// box often has none until typed into). Fails closed: nothing focused, a role that cannot be read
     /// or is empty, or an action list that cannot be read (any AX error): no.
@@ -902,7 +1016,7 @@ impl ActOs for MacAct {
         let Some(role) = attr_string(&f, "AXRole").filter(|r| !r.is_empty()) else {
             return false;
         };
-        if is_text_role(&role) {
+        if is_text_role(&role) || is_typed_value(&role) {
             return true;
         }
         if is_non_text_role(&role) {
@@ -920,6 +1034,10 @@ impl ActOs for MacAct {
 
     fn may_continue(&self) -> Result<(), RefuseReason> {
         (self.gate)()
+    }
+
+    fn holds(&self) -> Option<(&Holds, Gate)> {
+        Some((self.holds.as_deref()?, self.gate.clone()))
     }
 
     fn read_target(&self, n: NodeId) -> Result<LiveTarget, ReadErr> {
@@ -1134,7 +1252,127 @@ impl ActOs for MacAct {
     }
 
     fn read_value(&self, n: NodeId) -> Option<String> {
-        attr_string(self.el(n)?, "AXValue")
+        attr_text(self.el(n)?, "AXValue")
+    }
+
+    /// The nearest element around `n`, or `n` itself, that has more than one part in it. Not beyond a few steps: two
+    /// numbers in one form are no date (and `date_field.rs` looks whether they fit one).
+    fn field_parts(&self, n: NodeId) -> Vec<FieldPart> {
+        let deadline = Instant::now() + FIELD_READ;
+        let mut at = self.element(n).cloned();
+        for _ in 0..=FIELD_STEPS_UP {
+            let Some(el) = at else { break };
+            let parts = self.typed_parts(&el, deadline);
+            if parts.len() > 1 {
+                let read = |e: &AxElement| {
+                    let text = |name| attr_text(&e.0, name);
+                    let number = |name| text(name)?.parse().ok();
+                    let names = ["AXTitle", "AXDescription"].map(|n| text(n).unwrap_or_default());
+                    FieldPart {
+                        label: names.join(" "),
+                        min: number("AXMinValue"),
+                        max: number("AXMaxValue"),
+                        frame: self.ax.read(e, Instant::now() + READ_TIMEOUT).ok()?.frame,
+                    }
+                    .into()
+                };
+                let read: Option<Vec<FieldPart>> = parts.iter().map(read).collect();
+                *self.field.borrow_mut() = Some((el, parts));
+                return read.unwrap_or_default();
+            }
+            let role = attr_text(&el.0, "AXRole").unwrap_or_default();
+            // A whole field without parts: those around it are of another one.
+            let whole = is_typed_value(&role) && role != "AXIncrementor";
+            if whole || matches!(role.as_str(), "AXWebArea" | "AXWindow") {
+                break;
+            }
+            at = self.ax.parent(&el, deadline);
+        }
+        *self.field.borrow_mut() = None;
+        Vec::new()
+    }
+
+    fn part_focus(&self, part: usize) -> i32 {
+        self.part(part, |e| {
+            set_attr(e, "AXFocused", CFBoolean::new(true).as_ref())
+        })
+        .unwrap_or(AXError::InvalidUIElement.0)
+    }
+
+    fn part_focused(&self, part: usize) -> bool {
+        let focused = focused_element(self.pid);
+        self.part(part, |e| {
+            focused.is_some_and(|f| is_same_or_inside(&f, e))
+                || attr_text(e, "AXFocused").is_some_and(|f| f == "true")
+        }) == Some(true)
+    }
+
+    fn part_set(&self, part: usize, value: &str) -> i32 {
+        self.part(part, |e| {
+            if !value_settable(e) {
+                return AXError::AttributeUnsupported.0;
+            }
+            // What a part holds is a number where it says one.
+            let is_number =
+                copy_attr(e, &cf("AXValue")).is_ok_and(|v| v.downcast_ref::<CFNumber>().is_some());
+            match value.parse::<i32>() {
+                Ok(n) if is_number => set_attr(e, "AXValue", CFNumber::new_i32(n).as_ref()),
+                _ => set_attr(e, "AXValue", cf(value).as_ref()),
+            }
+        })
+        .unwrap_or(AXError::InvalidUIElement.0)
+    }
+
+    fn part_reads(&self, part: usize) -> Vec<String> {
+        self.part(part, |e| {
+            let inside = AxElement(e.retain());
+            let inside = (self.ax)
+                .children(&inside, Instant::now() + READ_TIMEOUT)
+                .unwrap_or_default();
+            let inside = inside.iter().filter_map(|k| attr_text(&k.0, "AXValue"));
+            let own = ["AXValueDescription", "AXValue"];
+            let mut reads: Vec<String> = attr_text(e, own[0]).into_iter().collect();
+            reads.extend(inside);
+            reads.extend(attr_text(e, own[1]));
+            reads.retain(|r| !r.trim().is_empty());
+            reads
+        })
+        .unwrap_or_default()
+    }
+
+    fn field_focused(&self) -> bool {
+        let field = self.field.borrow();
+        let (Some(f), Some((whole, _))) = (focused_element(self.pid), field.as_ref()) else {
+            return false;
+        };
+        CFEqual(Some(f.as_ref()), Some(whole.0.as_ref()))
+    }
+
+    fn field_reads(&self) -> Vec<String> {
+        let field = self.field.borrow();
+        let value = field.as_ref().and_then(|(w, _)| attr_text(&w.0, "AXValue"));
+        value.into_iter().collect()
+    }
+
+    fn date_order(&self) -> [Unit; 3] {
+        // SAFETY: plain calls with live arguments; both results are owned (+1) or null.
+        let pattern = unsafe {
+            let locale = NonNull::new(CFLocaleCopyCurrent()).map(|l| CFRetained::from_raw(l));
+            let parts = cf("yMd");
+            let locale = locale.as_deref().map_or(ptr::null(), ptr::from_ref);
+            NonNull::new(CFDateFormatterCreateDateFormatFromTemplate(
+                ptr::null(),
+                &parts,
+                0,
+                locale,
+            ))
+            .map(|p| CFRetained::from_raw(p))
+        };
+        order_of(&pattern.map_or_else(|| "M/d/y".to_string(), |p| p.to_string()))
+    }
+
+    fn tell_shown(&self, shows: &str) {
+        *self.shown.borrow_mut() = Some(shows.to_string());
     }
 
     fn post(&self, pid: i32, ev: &SyntheticEvent) -> Result<(), PostErr> {
@@ -1148,29 +1386,18 @@ impl ActOs for MacAct {
             // Chrome takes no wheel event as live input that was posted to a pid. The pointer is on the point
             // already: a `Mouse` event before this one moved it there.
             RawEvent::HidScroll { x, y, dy } => {
-                let e = wheel_event(self.source(), CGPoint { x: *x, y: *y }, 0, *dy)?;
+                let e = wheel_event(self.pointer.source(), CGPoint { x: *x, y: *y }, 0, *dy)?;
                 post_global(&e, ev.tag);
                 return Ok(());
             }
             RawEvent::Wheel { x, y, dx, dy } => {
-                let e = wheel_event(self.source(), CGPoint { x: *x, y: *y }, *dx, *dy)?;
+                let e = wheel_event(self.pointer.source(), CGPoint { x: *x, y: *y }, *dx, *dy)?;
                 post_global(&e, ev.tag);
                 return Ok(());
             }
-            RawEvent::Mouse {
-                kind,
-                x,
-                y,
-                button,
-                click_state,
-                flags,
-            } => {
-                let at = CGPoint { x: *x, y: *y };
-                return self.post_mouse(*kind, at, *button, *click_state, *flags, ev.tag);
-            }
+            RawEvent::Mouse { .. } => return self.pointer.post(ev),
         };
-        CGEvent::set_integer_value_field(Some(&event), CGEventField::EventSourceUserData, ev.tag);
-        CGEvent::post_to_pid(pid, Some(&event));
+        post_to_app(pid, &event, ev.tag);
         Ok(())
     }
 
@@ -1197,7 +1424,7 @@ impl ActOs for MacAct {
         if !unsafe { AXIsProcessTrusted() } {
             return Err(PostErr);
         }
-        let event = keyboard_event(&ev.kind, self.source())?;
+        let event = keyboard_event(&ev.kind, self.pointer.source())?;
         post_global(&event, ev.tag);
         Ok(())
     }
@@ -1205,7 +1432,7 @@ impl ActOs for MacAct {
     /// The pointer a hover moved rests where it is: forget the position saved before the move, so the
     /// handle's `Drop` does not teleport the pointer back later.
     fn keep_pointer(&self) {
-        self.saved_pointer.take();
+        self.pointer.saved.take();
     }
 
     /// A fresh walk of the app against the snapshot this handle was bound to.

@@ -1,10 +1,10 @@
-/* Atlas' own things on the screen: the mic dot (AtlasHud), the outline of the target (AtlasHighlight) and the scene
+/* Atlas' own things on the screen: the mic and the switch (AtlasHud), the outline of the target (AtlasHighlight) and the scene
    with the cursor, the answers and the ink (AtlasScene). Always dark, so they read on any background. The colours are
    in src/styles/overlay.css. No animation runs while Atlas is idle: one that never ends keeps the compositor busy
    (src/styles/no-continuous-animation.test.ts). */
 
 /* -- Floating HUD dot and target outline --------------------------------------------------------------
-   Rendered by two transparent, always-on-top windows (AtlasOverlayRoot). The HUD is only the mic dot: the words Atlas says, hears and asks go to the speech bubble at its cursor (.atlas-bubble, below).
+   Rendered by two transparent, always-on-top windows (AtlasOverlayRoot). The HUD is only the mic and the switch: the words Atlas says, hears and asks go to the speech bubble at its cursor (.atlas-bubble, below).
    Transitions only: no continuous animation. */
 
 html.atlas-overlay-root,
@@ -28,18 +28,19 @@ html.atlas-overlay-root #root {
   pointer-events: auto;
 }
 
-/* The pill is a 28 pt dark disc around the mic, centred in the 64 x 64 HUD box. It grows to 36 pt while the person
-   is being heard; the page reports the new rect. The shadow (2 + 10 pt below) stays inside the box at 36 pt (14 pt
-   free on each side). */
+/* The pill is a dark capsule of 42 x 28 pt with the mic and the switch, centred in the 64 x 64 HUD box. It grows to
+   44 x 36 pt while the person is being heard; the page reports the new rect. The shadow (10 pt to the sides, 12 pt
+   below) stays inside the box then, too: 10 pt are free on the left and right, 14 pt below. */
 .atlas-pill {
   position: relative;
   box-sizing: border-box;
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: space-between;
   flex: none;
-  width: 28px;
+  width: 42px;
   height: 28px;
+  padding-left: 4px;
   color: var(--text);
   background: rgb(14 16 24 / 0.9);
   border: 1px solid rgb(255 255 255 / 0.3);
@@ -58,8 +59,51 @@ html.atlas-overlay-root #root {
 }
 
 .atlas-pill:has(.atlas-hud-mic[data-activity="hearing"]) {
-  width: 36px;
+  width: 44px;
   height: 36px;
+}
+
+/* Switched off by the person: dimmed, and no sign that it listens. */
+.atlas-pill[data-off="true"] {
+  background: rgb(14 16 24 / 0.75);
+  border-color: rgb(255 255 255 / 0.16);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.25);
+}
+
+.atlas-hud-off {
+  width: 18px;
+  color: #aab0bd;
+  font: 600 10px/1 var(--font-ui);
+  text-align: center;
+}
+
+/* Always there, not only under the pointer: the window is never the key one, and WebKit may not tell such a page where
+   the pointer is. */
+.atlas-hud-switch {
+  flex: none;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  margin: 0;
+  padding: 0;
+  color: #aab0bd;
+  background: none;
+  border: 0;
+  border-radius: 0 var(--r-pill) var(--r-pill) 0;
+  cursor: pointer;
+}
+
+.atlas-hud-switch:hover,
+.atlas-pill[data-off="true"] .atlas-hud-switch,
+.atlas-pill:has(.atlas-hud-mic[data-activity="hearing"]) .atlas-hud-switch {
+  color: #fff;
+}
+
+.atlas-hud-switch:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: -3px;
 }
 
 /* The window itself is see-through (alpha 0) while hidden. */
@@ -148,10 +192,10 @@ html.atlas-overlay-root #root {
   }
 }
 
-/* The mic is open while another shape is shown: a small mic on the lower right edge of the disc. */
+/* The mic is open while another shape is shown: a small mic on the lower left edge, away from the switch. */
 .atlas-hud-live {
   position: absolute;
-  right: -5px;
+  left: -5px;
   bottom: -5px;
   display: flex;
   align-items: center;

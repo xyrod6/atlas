@@ -37,7 +37,8 @@ use crate::atlas::executor::{
     act_gate, forward_voice_with, BehindOwnSource, DeskPort, EarconPlayer, FrontmostSource,
     InputSource, ObserverSource, SignalSource, SnapshotTable, StatusSource, SystemClock,
 };
-use crate::atlas::mac::act::MacAct;
+use crate::atlas::hold::Holds;
+use crate::atlas::mac::act::{HeldEvents, MacAct};
 use crate::atlas::mac::ax::front_page;
 use crate::atlas::mac::capture::MacCapturer;
 use crate::atlas::mac::input_tap::{hands_off, MacInputTap, TapErr};
@@ -201,6 +202,8 @@ impl Platform for MacPlatform {
             cell: cell.clone(),
             expected: Arc::new(AtomicU64::new(0)),
             key_quiet: KeyQuiet::default(),
+            shown: None,
+            holds: Arc::new(Holds::new(Box::new(HeldEvents::default()))),
         };
         Ok(Parts {
             desk: Box::new(desk),
@@ -314,6 +317,10 @@ struct MacDesk {
     /// Which apps showed no evidence for their last key. One per desk: the per-snapshot `MacAct`
     /// handles die with their snapshot, this memory must outlive them.
     key_quiet: KeyQuiet,
+    /// What a field showed after the last act.
+    shown: Option<String>,
+    /// The keys and the mouse button that are down. Dropped with the desk, they come up.
+    holds: Arc<Holds>,
 }
 
 impl MacDesk {
@@ -505,7 +512,8 @@ impl DeskPort for MacDesk {
                     hands_off(),
                 )
             })
-            .with_event_source(move || reader.drain());
+            .with_event_source(move || reader.drain())
+            .with_holds(self.holds.clone());
         self.acts.insert(id, SendAct(act));
         Ok(snapshot)
     }
@@ -518,6 +526,10 @@ impl DeskPort for MacDesk {
         anchor: Option<&Anchor>,
         epoch: Epoch,
     ) -> Actuation {
+        // What another task held is not this one's, and its gate would be asked about this one's epoch from here on.
+        if self.expected.swap(epoch.0, Ordering::SeqCst) != epoch.0 {
+            self.holds.release_all();
+        }
         // `SnapshotId(0)` is the runtime's "no snapshot": a launch by name with no target app.
         match &action.action {
             Action::OpenApp(_) if snap == OPEN_EARLY => {
@@ -537,8 +549,13 @@ impl DeskPort for MacDesk {
                 verify: VerifyOutcome::NoEvidence,
             };
         };
-        self.expected.store(epoch.0, Ordering::SeqCst);
-        actuate_with(&act.0, action, anchor, &self.key_quiet)
+        let done = actuate_with(&act.0, action, anchor, &self.key_quiet);
+        self.shown = act.0.take_shown();
+        done
+    }
+
+    fn take_shown(&mut self) -> Option<String> {
+        self.shown.take()
     }
 
     fn close_menu(&mut self, snap: SnapshotId, node: Option<NodeId>, epoch: Epoch) {
@@ -546,6 +563,10 @@ impl DeskPort for MacDesk {
             self.expected.store(epoch.0, Ordering::SeqCst);
             close_menu(&act.0, node);
         }
+    }
+
+    fn release_held(&mut self) {
+        self.holds.release_all();
     }
 }
 

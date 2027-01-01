@@ -93,6 +93,7 @@ use super::capture::Word as ReadWord;
 use super::model::{Identity, Node, NodeId, Rect, Snapshot};
 use super::runtime::{facts_of, names_of, node_at, CONTAINER_ROLES};
 use super::safety::{is_risky_label, is_risky_text};
+use super::web_apps::address_of;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
@@ -676,7 +677,7 @@ fn combo(key: &str, cmd: bool, shift: bool, ctrl: bool) -> KeyCombo {
         cmd,
         shift,
         ctrl,
-        opt: false,
+        ..KeyCombo::default()
     }
 }
 
@@ -1022,6 +1023,13 @@ pub fn parse_open_first(t: &str) -> Option<OpenFirst> {
         joined: end < said.len(),
         rest: rest.map(|w| w.to_string()).collect(),
     })
+}
+
+/// "Open Google Sheets", "go to YouTube": the front page of the app in the browser that `t` asks for, when it asks for
+/// nothing else.
+pub(super) fn web_app_named(t: &str) -> Option<(&'static str, OpenFirst)> {
+    let open = parse_open_first(t).filter(|o| !o.joined)?;
+    Some((address_of(&open.name)?, open))
 }
 
 /// Words after which nothing is opened before the whole sentence is known: it takes something back, or asks for

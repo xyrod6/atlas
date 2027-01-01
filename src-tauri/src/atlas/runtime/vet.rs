@@ -199,6 +199,14 @@ fn text_boxes(snap: &Snapshot) -> impl Iterator<Item = &Node> {
         .filter(|n| is_text_role(&n.role) && n.subrole.as_deref() != Some("AXSecureTextField"))
 }
 
+/// The field that `a` only fills: a text with no line break, which could send what is there, for one element.
+pub(super) fn fills(a: &ResolvedAction) -> Option<NodeId> {
+    let (Action::TypeText(t) | Action::ReplaceText(t) | Action::SetValue(t)) = &a.action else {
+        return None;
+    };
+    a.target.filter(|_| !t.chars().any(char::is_control))
+}
+
 /// The text box a `type` was meant for when what it would go to is none: the nearest one to the planner's
 /// last click (or to the element it named). A box can be 20 points high, and a click beside it gives the focus
 /// to the page. `None`: the target stays.
@@ -211,7 +219,7 @@ fn missed_text_box(
     let target = a.target.or(snap.focus).and_then(node);
     let mut up = target;
     while let Some(n) = up {
-        if is_text_role(&n.role) {
+        if is_text_role(&n.role) || is_typed_value(&n.role) {
             return None;
         }
         up = n.parent.and_then(node);

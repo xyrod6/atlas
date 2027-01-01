@@ -11,8 +11,8 @@
 //!   is not shown as pending, is `false` and nothing is sent (a bad decision leaves the question open).
 //! - `stop` and `reset` are no-ops when nothing runs.
 //! - `hud_set_mode(host, mode)` (`hidden`, `passive`, `interactive`; an unknown mode changes nothing), `highlight_hide`
-//!   and `sync_overlay(host, status)` (`Running` puts the windows up, anything else takes them down). `TauriEmitter`
-//!   sends every UI event through `overlay::route_ui_event` before it broadcasts it.
+//!   and `sync_overlay(host, status)` (`Running` puts the windows up, `Stopped` leaves the pill, anything else takes
+//!   them down). `TauriEmitter` sends every UI event through `overlay::route_ui_event` before it broadcasts it.
 //! - The pill can be moved: `hud_pill(host, x, y, w, h)` forwards only a finite, non-empty rect inside its box;
 //!   `hud_drag` and `hud_reset` forward once each.
 //! - `policy_set(bundle_id, status)`: `allow`, `deny` or `ask` (`ask` forgets the app). An unknown status or an empty id
@@ -20,7 +20,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use tauri::{Emitter, Manager, State};
 
@@ -234,22 +234,53 @@ pub fn hud_reset(host: &dyn OverlayHost) {
     host.hud_reset();
 }
 
-/// The overlay windows exist exactly while Atlas runs: after every enable or disable, build them for
-/// `Running` and hide them for anything else. Running also shows the HUD pill (passive): it is the always-visible
-/// "is Atlas hearing me" indicator (but see `overlay::WhenReady`), and `activate` alone leaves a re-activated window at alpha 0 while the HUD
+/// After every enable or disable: the overlay windows are built for `Running`, only the pill stays for `Stopped` (the
+/// person switched Atlas off and can switch it on there), and all are hidden for anything else. Running also shows the
+/// HUD pill (passive): it is the always-visible "is Atlas hearing me" indicator (but see `overlay::WhenReady`), and `activate` alone leaves a re-activated window at alpha 0 while the HUD
 /// page, which remembers having asked for passive, sends nothing again.
 pub fn sync_overlay(host: &dyn OverlayHost, status: &AtlasStatus) {
-    if status.availability == Availability::Running {
-        host.activate();
-        host.hud(HudMode::Passive);
-    } else {
-        host.deactivate();
+    match status.availability {
+        Availability::Running => {
+            host.activate();
+            host.hud(HudMode::Passive);
+        }
+        Availability::Stopped => host.switched_off(),
+        _ => host.deactivate(),
     }
 }
 
-/// `set_enabled` plus `sync_overlay`.
-pub fn set_enabled_synced(h: &AtlasHandle, host: &dyn OverlayHost, on: bool) -> AtlasStatus {
+/// Who switches Atlas on or off, for the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum By {
+    /// Home or the settings.
+    Window,
+    Pill,
+    MenuBar,
+    /// The app started, and the setup was done before.
+    Launch,
+    /// The last page of the setup.
+    Setup,
+}
+
+/// `set_enabled` plus `sync_overlay`, and a log line when that changed something.
+pub fn set_enabled_synced(
+    h: &AtlasHandle,
+    host: &dyn OverlayHost,
+    on: bool,
+    by: By,
+) -> AtlasStatus {
+    // The window, the pill and the menu bar can each be pressed: the windows must not end up showing the other state.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _held = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let was = h.status().availability;
     let st = set_enabled(h, on);
+    if st.availability != was {
+        super::logfile::line(&format!(
+            "[atlas] switched {} by={by:?} now={:?}",
+            if on { "on" } else { "off" },
+            st.availability
+        ));
+    }
     sync_overlay(host, &st);
     st
 }
@@ -303,12 +334,12 @@ pub fn atlas_status(h: State<'_, AtlasHandle>) -> AtlasStatus {
 // shutdown can take a moment (the shutdown joins the executor for up to a second) and the main
 // thread must keep running the event loop. The overlay host hops to the main thread itself.
 #[tauri::command(async)]
-pub fn atlas_set_enabled(
-    h: State<'_, AtlasHandle>,
-    overlays: State<'_, Overlays>,
-    on: bool,
-) -> AtlasStatus {
-    set_enabled_synced(&h, &*overlays.0, on)
+pub fn atlas_set_enabled(window: tauri::WebviewWindow, on: bool) -> AtlasStatus {
+    let by = match window.label() {
+        crate::shell::MAIN => By::Window,
+        _ => By::Pill,
+    };
+    crate::shell::switch(window.app_handle(), on, by)
 }
 
 #[tauri::command]

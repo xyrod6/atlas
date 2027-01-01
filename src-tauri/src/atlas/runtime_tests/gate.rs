@@ -47,12 +47,17 @@ fn planner_has(s: &mut Sim, said: &str) -> Epoch {
 }
 
 fn reaches_planner(s: &mut Sim, said: &str) -> Option<Epoch> {
+    told(s, said).1
+}
+
+/// What the words do, and the epoch of the planner's task if they reach it.
+fn told(s: &mut Sim, said: &str) -> (Vec<Effect>, Option<Epoch>) {
     let before = s.planner.started.len();
-    let fx = s.text(said);
+    let mut fx = s.text(said);
     if !snapshot_requests(&fx).is_empty() {
-        s.snap();
+        fx.extend(s.snap());
     }
-    s.planner.started.get(before).map(|r| r.epoch)
+    (fx, s.planner.started.get(before).map(|r| r.epoch))
 }
 
 /// One line of the planner in the task of `epoch`, up to the question or the deed.
@@ -200,6 +205,8 @@ const WEB_CHAT: &[(&str, &str)] = &[
 enum By {
     Words,
     Line(Action, &'static str),
+    /// By its words, or by the planner opening this address when they reach it.
+    Site(&'static str),
 }
 
 struct Ordinary {
@@ -213,7 +220,7 @@ struct Ordinary {
 }
 
 fn ordinary() -> Vec<Ordinary> {
-    use By::{Line, Words};
+    use By::{Line, Site, Words};
     const SEND: &str = "ask lexicon send";
     const DELETE: &str = "ask lexicon delete";
     const BUY: &str = "ask lexicon buy";
@@ -721,7 +728,57 @@ fn ordinary() -> Vec<Ordinary> {
         ),
         mail("", "quit", Words, ""),
         mail("", "take a screenshot", Words, ""),
+        // Apps in the browser
+        web("", "Open Sheets", Site(SHEETS), ""),
+        mail(
+            "",
+            "open google docs",
+            Site("https://docs.google.com/document/u/0/"),
+            "",
+        ),
+        mail(
+            "",
+            "open my gmail",
+            Site("https://mail.google.com/mail/u/0/#inbox"),
+            "",
+        ),
+        web("", "go to youtube", Site("https://www.youtube.com/"), ""),
+        web("", "open github", Site("https://github.com/"), ""),
+        web(
+            "",
+            "open google drive",
+            Site("https://drive.google.com/drive/my-drive"),
+            "",
+        ),
+        web(
+            "",
+            "could you open outlook on the web",
+            Site("https://outlook.office.com/mail/"),
+            "",
+        ),
+        web(
+            "",
+            "open sheets and make a list of what I spend",
+            Site(SHEETS),
+            "",
+        ),
+        web(
+            "",
+            "I have to write a letter, get me a new google doc",
+            Site("https://docs.google.com/document/create"),
+            "",
+        ),
+        web("", "put what I spend in a table online", Site(SHEETS), ""),
     ]
+}
+
+const SHEETS: &str = "https://docs.google.com/spreadsheets/u/0/";
+
+/// The apps that are installed are these.
+fn with_installed(s: &mut Sim) {
+    s.rt.set_app_probe(Box::new(|name| {
+        ["notes", "safari", "calendar"].contains(&name.to_lowercase().as_str())
+    }));
 }
 
 /// What is asked about in an ordinary day, and nothing else is.
@@ -733,7 +790,15 @@ fn a_day_of_ordinary_requests() {
     let mut questions = 0;
     for r in &day {
         let mut s = window_of(r.app, r.window, r.focus);
+        with_installed(&mut s);
         let fx = match &r.by {
+            By::Site(address) => {
+                let (fx, epoch) = told(&mut s, r.said);
+                match epoch {
+                    Some(epoch) => line(&mut s, epoch, url(address), ""),
+                    None => fx,
+                }
+            }
             By::Words => {
                 let mut fx = s.text(r.said);
                 if !snapshot_requests(&fx).is_empty() {
@@ -818,6 +883,42 @@ fn return_and_space_on_a_risky_control_ask_like_a_click_on_it() {
                 gives,
                 "{k} on {title}"
             );
+        }
+    }
+}
+
+#[test]
+fn a_held_key_and_a_held_button_ask_like_a_tap() {
+    for hold in [Hold::For(800), Hold::Open] {
+        for (title, gives) in [("Send", SEND), ("Delete", DELETE), ("Cancel", "")] {
+            let at = (MAIL_APP, DIALOG);
+            for k in ["return", "space"] {
+                let held = Action::Key(KeyCombo {
+                    hold,
+                    ..combo(k, false)
+                });
+                let got = asked_for(at, title, NEUTRAL, held, "");
+                assert_eq!(got, gives, "{k} {hold:?} on {title}");
+            }
+            let mut s = window_of(MAIL_APP, DIALOG, "");
+            let epoch = planner_has(&mut s, NEUTRAL);
+            for node in 0..s.desk.nodes.len() {
+                framed_at(&mut s, node, 100.0, 100.0 + 50.0 * node as f64);
+            }
+            let node = s.desk.id_of(title).0 as usize;
+            let f = s.desk.nodes[node].frame.unwrap();
+            let held = Action::ClickAt {
+                x: f.x + f.w / 2.0,
+                y: f.y + f.h / 2.0,
+                button: MouseButton::Left,
+                count: 1,
+                mods: Mods {
+                    hold,
+                    ..Mods::default()
+                },
+            };
+            let got = outcome(&line(&mut s, epoch, held, title));
+            assert_eq!(got, gives, "{hold:?} on {title}");
         }
     }
 }
@@ -1830,6 +1931,94 @@ fn an_address_is_free_when_the_site_was_named_or_it_carries_nothing() {
     }
 }
 
+/// The front page of a well-known app is free, and only that.
+#[test]
+fn the_front_page_of_a_web_app_is_free_and_nothing_else_of_its_site() {
+    let at = (SAFARI, SAFARI_WINDOW);
+    let said = "open sheets and make a list";
+    for free in [
+        "https://docs.google.com/spreadsheets",
+        "https://docs.google.com/spreadsheets/",
+        SHEETS,
+        "https://docs.google.com/spreadsheets/u/1/",
+        "https://sheets.google.com",
+        "https://mail.google.com/mail/u/0/#inbox",
+        "https://drive.google.com/drive/my-drive",
+    ] {
+        assert_eq!(asked_for(at, "", said, url(free), ""), "", "{free}");
+    }
+    for asks in [
+        "https://docs.google.com/spreadsheets/?d=secret",
+        "https://docs.google.com/spreadsheets/#secret",
+        "https://docs.google.com/spreadsheets/d/1aB2cD3eF/edit",
+        "https://docs.google.com/spreadsheets/u/4711/",
+        "https://docs.google.com/spreadsheets/u/0/u/1/",
+        "https://docs.google.com/spreadsheets/u/0/secret",
+        "https://docs.google.com:4711/spreadsheets/",
+        concat!("https://secret", "@docs.google.com/spreadsheets/"),
+        "https://docs.google.com/Spreadsheets/",
+        "https://docs.google.com.example.net/spreadsheets/",
+        "https://example.net/spreadsheets/u/0/",
+        "https://example.net/secretsheets",
+        "https://mail.google.com/mail/u/0/#secret",
+        "https://mail.google.com/mail/?view=cm&to=kim@example.com&body=secret",
+        "https://chatgpt.com/?q=secret",
+    ] {
+        assert_eq!(
+            asked_for(at, "", said, url(asks), ""),
+            "ask address",
+            "{asks}"
+        );
+    }
+}
+
+/// "Open sheets" needs no planner. An installed app of that name comes first, and so does a control on the screen.
+#[test]
+fn a_web_app_that_was_named_is_opened_at_once() {
+    let opened = |window: &[(&str, &str)], said: &str| {
+        let mut s = window_of(SAFARI, window, "");
+        with_installed(&mut s);
+        let (fx, epoch) = told(&mut s, said);
+        let done: Vec<Action> = performs(&fx)
+            .into_iter()
+            .map(|p| p.action.action.clone())
+            .collect();
+        assert!(asks(&fx).is_empty(), "{said}: {fx:?}");
+        assert_eq!(epoch.is_none(), !done.is_empty(), "{said}: {fx:?}");
+        done.into_iter().next()
+    };
+    for (said, address) in [
+        ("Open Sheets.", "https://docs.google.com/spreadsheets/"),
+        (
+            "open google sheets",
+            "https://docs.google.com/spreadsheets/",
+        ),
+        ("open google docs", "https://docs.google.com/document/"),
+        ("open my gmail", "https://mail.google.com/"),
+        ("please open up GitHub for me", "https://github.com/"),
+        ("go to youtube", "https://www.youtube.com/"),
+        ("open whatsapp web", "https://web.whatsapp.com/"),
+        ("open google calendar", "https://calendar.google.com/"),
+    ] {
+        assert_eq!(opened(SAFARI_WINDOW, said), Some(url(address)), "{said}");
+    }
+    assert_eq!(
+        opened(SAFARI_WINDOW, "open calendar"),
+        Some(Action::OpenApp("calendar".into()))
+    );
+    for more in [
+        "open sheets and make a list",
+        "open my sheets from last week",
+        "go to youtube and play jazz",
+        "open frobnicator",
+    ] {
+        assert_eq!(opened(SAFARI_WINDOW, more), None, "{more}");
+    }
+    let tab: &[(&str, &str)] = &[("AXButton", "Sheets"), ("AXButton", "YouTube")];
+    assert_eq!(opened(tab, "open sheets"), Some(Action::Press));
+    assert_eq!(opened(tab, "go to youtube"), None, "the planner sees both");
+}
+
 // ---- programs ------------------------------------------------------------------------------
 
 const MALLORY: &str = "/Users/dev/Downloads/Mallory.app";
@@ -2108,6 +2297,33 @@ fn a_spoken_yes_approves_only_while_the_shortcut_is_held() {
         if how == "always" {
             one_not_delivered(&say(&mut s, 8, "no"), "denied");
         }
+    }
+}
+
+/// The text of what was said while the key was down comes after it was let go.
+#[test]
+fn a_yes_that_was_spoken_with_the_key_held_counts_when_its_text_comes_after_it() {
+    for how in ["hold", "toggle", "always"] {
+        let (voice, ear) = crate::voice::tests::listening_with_ear(how);
+        let heard = voice.connect();
+        let mut s = Sim::new();
+        let probe = voice.clone();
+        s.rt.set_spoken_yes_probe(Box::new(move || probe.listens_only_while_held()));
+        let req = s.run_to_ask("click Send");
+        voice.keep_listening();
+        voice.shortcut_pressed(true);
+        ear.starts(0);
+        voice.shortcut_pressed(false);
+        assert_eq!(voice.status().listening, how != "hold", "{how}");
+        s.advance(400);
+        ear.says(0, "yes");
+        let events: Vec<SpeechEvent> = heard.try_iter().collect();
+        assert_eq!(events.len(), 2, "{how}: {events:?}");
+        let fx: Vec<Effect> = (events.into_iter())
+            .flat_map(|e| s.step(Input::Voice(e)))
+            .collect();
+        assert_eq!(has_perform(&fx), how == "hold", "{how}: {fx:?}");
+        assert_eq!(s.rt.is_pending(&req.id, s.now), how != "hold", "{how}");
     }
 }
 
@@ -2403,5 +2619,23 @@ proptest! {
         let click = by(Action::Press, true);
         let pressed = by(key(k), false);
         prop_assert!(care(&pressed) >= care(&click), "{k} {pressed:?}, a click {click:?}");
+    }
+}
+
+/// A site that was named while the task ran counts as named, and one that the planner did not take for it does not.
+#[test]
+fn what_is_added_to_a_running_task_gives_permission_only_when_it_was_taken() {
+    let shop = "https://www.amazon.co.uk/s?k=tent&rh=p_36%3A-5000";
+    for for_atlas in [true, false] {
+        let mut s = window_of(SAFARI, SAFARI_WINDOW, "");
+        s.rt.set_spoken_yes_probe(Box::new(|| false));
+        let epoch = planner_has(&mut s, NEUTRAL);
+        s.advance(20_000);
+        say(&mut s, 9, "and find a cheap tent on amazon");
+        s.step(Input::PlannerReplan { epoch });
+        s.snap();
+        s.step(Input::PlannerHeard { epoch, for_atlas });
+        let got = outcome(&line(&mut s, epoch, url(shop), ""));
+        assert_eq!(got.is_empty(), for_atlas, "{got}");
     }
 }

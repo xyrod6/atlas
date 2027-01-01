@@ -13,6 +13,8 @@ The small model runs on your Mac, and so does speech recognition: the sound is n
 
 With a planner in the cloud, do not count on a step staying on your Mac just because the small model did it. To save time Atlas asks both at once, the planner may check the result at the end, and it is told what was done before. If nothing may leave your Mac, use a local planner or none.
 
+**If Atlas listens all the time:** every sentence it hears, also one that was meant for somebody else in the room, goes to the planner with the controls and a picture of the screen, because the planner is what decides whether it was a request. Hold-to-talk sends only what you say while you hold the keys. With *Only when I say "Atlas" first* switched on, only sentences that begin with the name are sent.
+
 **So:** what is on your screen while Atlas works can reach the service you picked. Close what it should not see, or block the app in the settings.
 
 ## What is kept on your Mac

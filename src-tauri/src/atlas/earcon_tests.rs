@@ -317,6 +317,40 @@ fn words_that_were_not_for_atlas_end_without_a_sound() {
 }
 
 #[test]
+fn in_an_open_room_a_sentence_sounds_only_once_something_is_done_about_it() {
+    let quiet = UiEvent::Transcript {
+        session: None,
+        text: NOT_FOR_ME.to_string(),
+        stage: TranscriptStage::Final,
+    };
+    let mut e = Earcons::new();
+    e.set_open(true);
+    // Said to somebody else: nothing, however long the planner thinks about it.
+    assert_eq!(e.on_event(&voice_final(), 1_000), None);
+    assert_eq!(e.on_event(&state(UiState::Thinking), 1_010), None);
+    assert_eq!(e.on_tick(4_000), None);
+    assert_eq!(e.on_event(&quiet, 4_500), None);
+    assert_eq!(e.on_event(&state(UiState::Idle), 4_600), None);
+    // A request: at its first action, and once.
+    assert_eq!(e.on_event(&voice_final(), 10_000), None);
+    assert_eq!(e.on_event(&state(UiState::Thinking), 10_010), None);
+    let acting = state(UiState::Acting);
+    assert_eq!(e.on_event(&acting, 11_000), Some(Earcon::Heard));
+    assert_eq!(e.on_event(&acting, 12_000), None);
+    // Words that were taken for the task that runs.
+    assert_eq!(e.on_event(&voice_final(), 13_000), Some(Earcon::Heard));
+    let idle = state(UiState::Idle);
+    assert_eq!(e.on_event(&idle, 14_000), Some(Earcon::Done));
+    // With the name there is no doubt.
+    let named = UiEvent::Transcript {
+        session: Some(4),
+        text: "Atlas, open Notes".into(),
+        stage: TranscriptStage::Final,
+    };
+    assert_eq!(e.on_event(&named, 20_000), Some(Earcon::Heard));
+}
+
+#[test]
 fn an_ask_replaces_the_done_sound() {
     let mut e = Earcons::new();
     e.on_event(&state(UiState::Thinking), 10_000);

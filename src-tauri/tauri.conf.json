@@ -34,7 +34,7 @@
         "connect-src": "'self' ipc: http://ipc.localhost ws://localhost:1420",
         "object-src": "'none'"
       },
-      "capabilities": ["main", "atlas-overlay"]
+      "capabilities": ["main", "atlas-overlay", "atlas-pill"]
     }
   },
   "bundle": {

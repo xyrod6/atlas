@@ -1248,6 +1248,8 @@ proptest! {
             .iter()
             .map(|b| b.what.to_lowercase().replace("open fontbook", "open font book"))
             .map(|w| if w.contains("scroll {") { "scroll down".to_string() } else { w })
+            // Alone it opens at once.
+            .map(|w| if w.contains("www.wikipedia.org") { "go to wikipedia".to_string() } else { w })
             .collect::<Vec<_>>()
             .join(" | ");
         let plain = |t: &str| t.to_lowercase().replace("the calculator", "calculator");

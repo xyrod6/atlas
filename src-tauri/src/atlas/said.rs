@@ -11,6 +11,7 @@ use unicode_normalization::char::is_combining_mark;
 
 use super::hidden::is_hidden;
 use super::risky_words::{tokens, Token};
+use super::web_apps::is_front_page;
 
 /// Whether `word` is one of `words`, in small letters and without accents.
 fn any(word: Option<&Token>, words: &[&str]) -> bool {
@@ -858,8 +859,12 @@ const SEARCHED: [&str; 9] = [
     "search_terms",
 ];
 
-/// Whether `address` can carry something from the screen to its site. The person's own words are nothing of that kind.
+/// Whether `address` can carry something from the screen to its site. The person's own words are nothing of that kind,
+/// and neither is the front page of a well-known app.
 pub(super) fn carries_data(said: &[String], address: &Url) -> bool {
+    if is_front_page(address) {
+        return false;
+    }
     let host = address.host_str().unwrap_or("");
     let own = name_of(host).map_or("", |(name, ending)| {
         &host[..host.len() - name.len() - ending.len() - 1]

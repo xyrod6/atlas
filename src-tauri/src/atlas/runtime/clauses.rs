@@ -89,6 +89,11 @@ impl Clauses {
         self.session == Some(session) && !self.taken.is_empty()
     }
 
+    /// What runs now is a part of a longer sentence.
+    pub(super) fn are_begun(&self) -> bool {
+        !self.taken.is_empty()
+    }
+
     fn running(&self) -> bool {
         self.taken.last().is_some_and(|t| t.how == How::Running)
     }

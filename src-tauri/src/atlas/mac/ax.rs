@@ -345,6 +345,13 @@ fn decode(v: &CFType) -> Val {
     Val::Other
 }
 
+/// An attribute that holds a text or a number, as text.
+pub(super) fn attr_text(el: &AXUIElement, name: &str) -> Option<String> {
+    text(&decode(
+        copy_attr(el, &CFString::from_str(name)).ok()?.as_ref(),
+    ))
+}
+
 fn text(v: &Val) -> Option<String> {
     match v {
         Val::Text(s) => Some(s.clone()),

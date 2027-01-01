@@ -119,6 +119,7 @@ mod tests {
         for c in [
             include_str!("../capabilities/main.json"),
             include_str!("../capabilities/atlas-overlay.json"),
+            include_str!("../capabilities/atlas-pill.json"),
         ] {
             assert!(!c.contains("allow-atlas-command"));
         }
@@ -184,5 +185,22 @@ mod tests {
                 .contains(&p);
             assert!(fine, "{p}");
         }
+    }
+
+    #[test]
+    fn of_the_windows_over_other_apps_only_the_pill_can_switch_atlas_off_and_on() {
+        let c: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/atlas-pill.json")).unwrap();
+        assert_eq!(c["windows"], serde_json::json!(["atlas-hud"]));
+        assert_eq!(
+            c["permissions"],
+            serde_json::json!(["allow-atlas-set-enabled"])
+        );
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(
+            conf["app"]["security"]["capabilities"],
+            serde_json::json!(["main", "atlas-overlay", "atlas-pill"])
+        );
     }
 }

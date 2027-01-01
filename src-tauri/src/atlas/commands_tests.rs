@@ -9,10 +9,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use super::commands;
+use super::commands::{self, By};
 use super::exec_fakes::*;
 use super::executor::*;
 use super::fakes::{mail_app, MAIL_BUNDLE, OWN_PID};
+use super::logfile;
 use super::model::Epoch;
 use super::runtime::{Input, UiState, VoiceState};
 use super::safety::{AppPolicy, AppStatus};
@@ -966,16 +967,52 @@ impl super::overlay::OverlayHost for HostLog {
 fn set_enabled_syncs_the_windows() {
     let h = hand(allowing_mail());
     let host = HostLog::default();
-    let st = commands::set_enabled_synced(&h.handle, &host, true);
+    let st = commands::set_enabled_synced(&h.handle, &host, true, By::Window);
     assert_eq!(st.availability, Availability::Running);
     assert_eq!(host.calls(), vec!["activate"]);
 
-    commands::set_enabled_synced(&h.handle, &host, false);
+    commands::set_enabled_synced(&h.handle, &host, false, By::Pill);
     assert_eq!(
         host.calls(),
         vec!["activate", "deactivate"],
         "disabling hides the windows"
     );
+}
+
+#[test]
+fn the_log_says_who_switched_atlas_and_only_when_that_changed_something() {
+    let h = hand(allowing_mail());
+    let host = HostLog::default();
+    let _ = logfile::seen();
+    for (on, by) in [
+        (true, By::Launch),
+        (true, By::Window),
+        (false, By::Pill),
+        (false, By::MenuBar),
+    ] {
+        commands::set_enabled_synced(&h.handle, &host, on, by);
+    }
+    let said: Vec<String> = (logfile::seen().into_iter())
+        .filter(|l| l.contains("switched"))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "[atlas] switched on by=Launch now=Running",
+            "[atlas] switched off by=Pill now=Stopped"
+        ]
+    );
+}
+
+#[test]
+fn switched_off_is_off_also_when_atlas_could_not_start() {
+    let h = hand(allowing_mail());
+    *lock(&h.plat.fail) = Some(StartError::NeedsPermission("Allow it.".into()));
+    let host = HostLog::default();
+    let st = commands::set_enabled_synced(&h.handle, &host, true, By::Window);
+    assert_eq!(st.availability, Availability::NeedsPermission);
+    let st = commands::set_enabled_synced(&h.handle, &host, false, By::Window);
+    assert_eq!((st.availability, st.reason), (Availability::Stopped, None));
 }
 
 // ---------------------------------------------------------------------------

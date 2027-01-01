@@ -25,6 +25,8 @@ pub(super) struct TypeCtx {
     maybe_text: bool,
     /// The target is page text (`is_page_text`): no text box, but focusing it presses nothing.
     page_text: bool,
+    /// `is_typed_value`, and no text box: it is focused, and never clicked.
+    typed_value: bool,
     /// An `AXComboBox`: web combo boxes open their list on ArrowDown whatever the Cmd flag says, so the
     /// caret-to-end key after a click is not sent to one.
     combo_box: bool,
@@ -44,6 +46,7 @@ impl TypeCtx {
             text_entry: is_text_box(f),
             maybe_text: is_maybe_text_box(f),
             page_text: is_page_text(f),
+            typed_value: is_typed_value(&f.role) && !is_text_box(f),
             combo_box: f.role == "AXComboBox",
         }
     }
@@ -51,7 +54,7 @@ impl TypeCtx {
     /// A target that can never take text, and that the focus must not be moved onto: a button, a link,
     /// a range control, the page. (Page text and "maybe text" are focused first.)
     fn definitely_not_text(&self) -> bool {
-        !self.text_entry && !self.maybe_text && !self.page_text
+        !self.text_entry && !self.maybe_text && !self.page_text && !self.typed_value
     }
 }
 
@@ -143,6 +146,9 @@ fn focus_for_typing(
                 if ctx.frame.is_some() { "yes" } else { "no" }
             ));
             let cannot_take_focus = code == AX_ATTRIBUTE_UNSUPPORTED || code == AX_FAILURE;
+            if ctx.typed_value {
+                return Err(unsent(not_performed(AxErr::AttributeUnsupported)));
+            }
             // Not a text box: whatever the code, the receipt is `NotATextBox`. `AttributeUnsupported`
             // tells the planner to click the middle, which would press this element by pixel. A "maybe
             // text" element (a Chromium rich-text box reports a group role) whose `AXFocused` fails
@@ -195,6 +201,9 @@ fn click_to_focus(
     maybe_text_ok: bool,
 ) -> Result<(), Actuation> {
     let no_focus = || unsent(not_performed(AxErr::AttributeUnsupported));
+    if ctx.typed_value {
+        return Err(no_focus());
+    }
     if !(ctx.text_entry || maybe_text_ok && ctx.maybe_text) {
         crate::atlas::logfile::line(&format!(
             "[atlas-act] pid {} click-to-focus skipped: the target is not a text box",
@@ -339,7 +348,7 @@ fn replace_focused(
 }
 
 /// The result of typing, with a line in the log when the field echoed the text.
-fn typed(a: &ResolvedAction, delivery: Delivery, verify: VerifyOutcome) -> Actuation {
+pub(super) fn typed(a: &ResolvedAction, delivery: Delivery, verify: VerifyOutcome) -> Actuation {
     if verify == VerifyOutcome::Verified {
         log_verified(a, false, "echo");
     }
@@ -600,4 +609,74 @@ fn type_focused(
         return unsent(Delivery::SentUncertain);
     }
     typed(a, delivery, verify)
+}
+
+/// Between two characters of `type_by_key`.
+pub(super) const KEY_GAP_MS: u64 = 40;
+
+/// Typing into a date, a time or a number that is no text box (`is_typed_value`), as a person does: it gets the keyboard,
+/// then one key after the other. A full part hands the keyboard to the next, so the target may lose it; what has it
+/// then must take text too, and be no password. What was there is typed over by the field itself. `text` is
+/// non-empty and the target is not secure (`actuate` checked both).
+pub(super) fn type_by_key(
+    os: &dyn ActOs,
+    a: &ResolvedAction,
+    ctx: &TypeCtx,
+    text: &str,
+) -> Actuation {
+    let Some(node) = a.target else {
+        return unsent(not_performed(AxErr::InvalidUIElement));
+    };
+    if let Err(done) = focus_for_typing(os, a, node, ctx) {
+        return done;
+    }
+    let before = os.read_value(node);
+    let panel = os.in_file_panel(a.pid);
+    for (i, key) in text.graphemes(true).enumerate() {
+        if i > 0 {
+            os.sleep_ms(KEY_GAP_MS);
+        }
+        let stop = |d: Delivery| unsent(if i > 0 { Delivery::SentUncertain } else { d });
+        if os.secure_focus(a.pid) {
+            return stop(Delivery::Refused(RefuseReason::SecureField));
+        }
+        if !os.focused_takes_text() {
+            log_not_a_text_box(a.pid, "focused", ctx);
+            return stop(not_performed(AxErr::NotATextBox));
+        }
+        if let Err(r) = os.may_continue() {
+            return stop(Delivery::Refused(r));
+        }
+        for down in [true, false] {
+            let text = key.to_string();
+            let ev = SyntheticEvent::new(RawEvent::Unicode { text, down });
+            if post_typed(os, a.pid, panel, &ev).is_err() {
+                return if down {
+                    stop(not_performed(AxErr::ApiDisabled))
+                } else {
+                    unsent(Delivery::SentUncertain)
+                };
+            }
+        }
+    }
+    let mut waited = 0;
+    loop {
+        let now = os.read_value(node);
+        // A number has to be there as it was typed. Of a text only the change can be told.
+        let there = match (text.parse::<f64>(), &now) {
+            (Ok(n), Some(now)) => now.trim().parse() == Ok(n),
+            (_, now) => now.is_some() && *now != before,
+        };
+        if there {
+            return typed(a, Delivery::Sent, VerifyOutcome::Verified);
+        }
+        if waited >= SELECTION_WAIT_MS {
+            if let Some(now) = now.filter(|n| !n.is_empty()) {
+                os.tell_shown(&now);
+            }
+            return typed(a, Delivery::Sent, VerifyOutcome::NoEvidence);
+        }
+        os.sleep_ms(FOCUS_POLL_MS);
+        waited += FOCUS_POLL_MS;
+    }
 }

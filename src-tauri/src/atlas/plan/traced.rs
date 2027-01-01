@@ -251,9 +251,11 @@ fn met(
             let name = path.last().map(|n| clean(n));
             return (Some("Command".to_string()), name, None);
         }
-        Action::Key(_) | Action::OpenApp(_) | Action::OpenUrl(_) | Action::Screenshot { .. } => {
-            return (None, None, None)
-        }
+        Action::Key(_)
+        | Action::Release(_)
+        | Action::OpenApp(_)
+        | Action::OpenUrl(_)
+        | Action::Screenshot { .. } => return (None, None, None),
         _ => {}
     }
     let at = match a.action {

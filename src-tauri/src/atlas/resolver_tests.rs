@@ -1683,7 +1683,7 @@ fn key(k: &str, cmd: bool, shift: bool, ctrl: bool) -> Option<Intent> {
         cmd,
         shift,
         ctrl,
-        opt: false,
+        ..KeyCombo::default()
     }))
 }
 

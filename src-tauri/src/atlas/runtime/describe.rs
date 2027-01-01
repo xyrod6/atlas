@@ -124,7 +124,13 @@ pub(super) fn describe_as_seen(
             format!("Type \"{}\" over the selection in {}", clip(t), quoted())
         }
         Action::SelectText(t) => format!("Select \"{}\" in {}", clip(t), quoted()),
-        Action::Key(k) => format!("Press the key {}", key_name(k)),
+        Action::Key(k) => match k.hold {
+            Hold::Tap => format!("Press the key {}", key_name(k)),
+            _ => format!("Hold down the key {}", key_name(k)),
+        },
+        Action::Release(Release::All) => "Let go of everything held".to_string(),
+        Action::Release(Release::Mouse) => "Let go of the mouse button".to_string(),
+        Action::Release(Release::Key(k)) => format!("Let go of the key {k}"),
         Action::Scroll { dy } => format!("Scroll {}", if *dy < 0 { "up" } else { "down" }),
         Action::ScrollBy { dx, dy, .. } => format!(
             "Scroll {}",
@@ -146,6 +152,7 @@ pub(super) fn describe_as_seen(
             mods,
         } => {
             let verb = match (button, count) {
+                _ if mods.hold != Hold::Tap => "Hold the mouse on",
                 (MouseButton::Right, _) => "Right-click",
                 (_, 2) => "Double-click",
                 (_, 3) => "Triple-click",

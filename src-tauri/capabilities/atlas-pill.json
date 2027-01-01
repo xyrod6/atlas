@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "atlas-pill",
+  "description": "The switch on the pill: the person can turn Atlas off and on there. Atlas itself cannot press it, it never acts on its own windows.",
+  "windows": ["atlas-hud"],
+  "permissions": ["allow-atlas-set-enabled"]
+}

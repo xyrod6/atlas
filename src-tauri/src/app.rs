@@ -8,11 +8,11 @@ use atlas_install::{self as install, Installer};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
-use crate::atlas::commands::Overlays;
+use crate::atlas::commands::By;
+use crate::atlas::logfile;
 use crate::atlas::plan::model_process;
 use crate::atlas::plan::try_it::{self, Tried};
 use crate::atlas::usage::SETTINGS_FILE;
-use crate::atlas::{commands, logfile, AtlasHandle};
 use crate::programs::{self, Probe};
 use crate::provider::{self, Keys, ProviderView};
 use crate::support::{read_object, write_object};
@@ -147,15 +147,14 @@ pub fn licenses_open(app: AppHandle) -> Result<(), String> {
 /// Done: Atlas starts to work now, and with every start of the app from then on.
 #[tauri::command(async)]
 pub fn onboarding_set(
+    app: AppHandle,
     dir: State<'_, DataDir>,
-    h: State<'_, AtlasHandle>,
-    overlays: State<'_, Overlays>,
     voice: State<'_, Arc<Voice>>,
     done: bool,
 ) -> Result<AppInfo, String> {
     set_onboarding(&dir.0, done)?;
     if done {
-        commands::set_enabled_synced(&h, &*overlays.0, true);
+        crate::shell::switch(&app, true, By::Setup);
         voice.warm();
     }
     Ok(info(&dir.0))
@@ -418,8 +417,7 @@ pub fn start_if_set_up(app: &AppHandle) {
         if !onboarding_done(&app.state::<DataDir>().0) {
             return;
         }
-        let (h, overlays) = (app.state::<AtlasHandle>(), app.state::<Overlays>());
-        commands::set_enabled_synced(&h, &*overlays.0, true);
+        crate::shell::switch(&app, true, By::Launch);
         app.state::<Arc<Voice>>().warm();
     });
 }

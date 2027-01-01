@@ -4,8 +4,8 @@
 // step line, and has no text and no tooltip of its own.
 //
 // Contract under test:
-// - Visible while Atlas runs (status availability running): `.atlas-pill[data-hud-grip]` is the dot (its only content is the
-//   `atlas-hud-mic` dot), the element whose rect is reported and that is dragged. The dot's state is data on
+// - Visible while Atlas runs (status availability running) and while the person has switched it off (stopped):
+//   `.atlas-pill[data-hud-grip]` holds the `atlas-hud-mic` dot, or "Off", and the switch; it is the element whose rect is reported and that is dragged. The dot's state is data on
 //   `atlas-hud-mic`: `data-activity` is
 //     listening    the microphone is open, waiting for speech (calm pulse)
 //     hearing      state `listening` = speech started (stronger pulse, cyan)
@@ -16,7 +16,7 @@
 //     error        a say of kind `error` arrived (red); goes with the next utterance (state listening) or after 10 s
 //   `aria-label` says it for screen readers ("Listening…", "Hearing you", "Ready", ...). Nothing
 //   else in the HUD has text or a `title`.
-// - Window mode (atlasHudSetMode): `hidden` while Atlas is not running, `passive` while it runs, never `interactive`.
+// - Window mode (atlasHudSetMode): `hidden` while Atlas cannot run, `passive` while it runs or is off, never `interactive`.
 //   It is sent only when it changes and `hidden` is sent on unmount if the mode was not hidden.
 // - Movable (the existing machinery): the dot is measured and reported with atlasHudPill, a plain left press drags,
 //   a double click resets, no browser chrome.
@@ -55,8 +55,8 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn().mockResolvedValue(() =
 import AtlasHud from "./AtlasHud";
 
 type Listener = (e: unknown) => void;
-type Channel = "state" | "transcript" | "receipt" | "confirm" | "step" | "say" | "voice";
-const listeners: Record<Channel, Listener[]> = { state: [], transcript: [], receipt: [], confirm: [], step: [], say: [], voice: [] };
+type Channel = "state" | "transcript" | "receipt" | "confirm" | "step" | "say" | "voice" | "layout";
+const listeners: Record<Channel, Listener[]> = { state: [], transcript: [], receipt: [], confirm: [], step: [], say: [], voice: [], layout: [] };
 const unlisten = vi.fn();
 
 function emit(ch: Channel, e: unknown) {
@@ -144,7 +144,7 @@ beforeEach(() => {
   m.onAtlasConfirm.mockImplementation(sub("confirm"));
   m.onAtlasStep.mockImplementation(sub("step"));
   m.onAtlasSay.mockImplementation(sub("say"));
-  m.onAtlasLayout.mockResolvedValue(unlisten);
+  m.onAtlasLayout.mockImplementation(sub("layout"));
   onVoice.mockImplementation(sub("voice"));
   m.atlasConfirmRespond.mockResolvedValue(true);
   m.atlasGetStatus.mockResolvedValue(runningStatus());
@@ -187,8 +187,8 @@ describe("AtlasHud: gating and lifecycle", () => {
     expect(modes()).toEqual(["passive"]);
   });
 
-  it("stays hidden and sends no mode while Atlas does not run", async () => {
-    m.atlasGetStatus.mockResolvedValue(runningStatus({ availability: "stopped" }));
+  it("stays hidden and sends no mode while Atlas cannot run", async () => {
+    m.atlasGetStatus.mockResolvedValue(runningStatus({ availability: "needs_permission" }));
     render(<AtlasHud />);
     await flush();
     expect(hud()).toHaveAttribute("data-mode", "hidden");
@@ -384,13 +384,14 @@ describe("AtlasHud: nothing but the dot (the words moved to the speech bubble)",
     expect(hud().querySelector("[title]")).toBeNull();
   });
 
-  it("the grip is the dot and nothing else: its rect is what is reported and dragged", async () => {
+  it("the grip holds the dot and the switch and nothing else: its rect is what is reported and dragged", async () => {
     render(<AtlasHud />);
     await flush();
     const grip = document.querySelector(".atlas-pill") as HTMLElement;
     expect(grip).toHaveAttribute("data-hud-grip");
     const inside = Array.from(grip.querySelectorAll("*"));
-    expect(inside.every((el) => el === dot() || dot().contains(el))).toBe(true);
+    const button = screen.getByRole("button", { name: "Turn Atlas off" });
+    expect(inside.every((el) => dot().contains(el) || button.contains(el))).toBe(true);
     expect(grip === dot() || grip.contains(dot())).toBe(true);
     expect(grip.textContent).toBe("");
   });
@@ -473,7 +474,7 @@ describe("AtlasHud: the movable dot", () => {
     });
 
     it("reports when the dot appears after Atlas starts running (a mode change from hidden)", async () => {
-      m.atlasGetStatus.mockResolvedValue(runningStatus({ availability: "stopped" }));
+      m.atlasGetStatus.mockResolvedValue(runningStatus({ availability: "needs_permission" }));
       setPill(PILL);
       render(<AtlasHud />);
       await flush();
@@ -484,7 +485,7 @@ describe("AtlasHud: the movable dot", () => {
     });
 
     it("reports nothing for a hidden dot, even when it resizes", async () => {
-      m.atlasGetStatus.mockResolvedValue(runningStatus({ availability: "stopped" }));
+      m.atlasGetStatus.mockResolvedValue(runningStatus({ availability: "needs_permission" }));
       setPill(PILL);
       render(<AtlasHud />);
       await flush();
@@ -580,7 +581,7 @@ describe("AtlasHud: the movable dot", () => {
     });
 
     it("a hidden dot cannot be dragged", async () => {
-      m.atlasGetStatus.mockResolvedValue(runningStatus({ availability: "stopped" }));
+      m.atlasGetStatus.mockResolvedValue(runningStatus({ availability: "needs_permission" }));
       render(<AtlasHud />);
       await flush();
       fireEvent.mouseDown(pillEl(), left);
@@ -659,12 +660,136 @@ describe("AtlasHud: the movable dot", () => {
     });
 
     it("a hidden dot does not reset", async () => {
-      m.atlasGetStatus.mockResolvedValue(runningStatus({ availability: "stopped" }));
+      m.atlasGetStatus.mockResolvedValue(runningStatus({ availability: "needs_permission" }));
       render(<AtlasHud />);
       await flush();
       fireEvent.doubleClick(pillEl());
       expect(m.atlasHudReset).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe("AtlasHud: the switch", () => {
+  const OFF = "Turn Atlas off";
+  const ON = "Turn Atlas on";
+  const button = (name: string) => screen.getByRole("button", { name });
+  const pill = () => document.querySelector(".atlas-pill") as HTMLElement;
+  const click = (name: string, init = {}) => act(async () => void fireEvent.click(button(name), init));
+  const stopped = () => runningStatus({ availability: "stopped", voice: "absent" });
+  const looksOff = () => {
+    expect(pill()).toHaveAttribute("data-off", "true");
+    expect(pill()).toHaveAttribute("data-visible", "true");
+    expect(pill()).toHaveTextContent("Off");
+    expect(hud()).toHaveAttribute("data-mode", "passive");
+    expect(screen.queryByTestId("atlas-hud-mic")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("atlas-hud-live")).not.toBeInTheDocument();
+    expect(button(ON)).toBeInTheDocument();
+  };
+
+  it("one click switches Atlas off, and the pill stays to switch it on again", async () => {
+    render(<AtlasHud />);
+    await flush();
+    mic(true);
+    m.atlasSetEnabled.mockResolvedValueOnce(stopped());
+    await click(OFF);
+    expect(m.atlasSetEnabled.mock.calls).toEqual([[false]]);
+    looksOff();
+    m.atlasSetEnabled.mockResolvedValueOnce(runningStatus());
+    await click(ON);
+    expect(m.atlasSetEnabled.mock.calls).toEqual([[false], [true]]);
+    expect(pill()).not.toHaveAttribute("data-off", "true");
+    expect(dot()).toBeInTheDocument();
+    expect(button(OFF)).toBeInTheDocument();
+    expect(modes()).toEqual(["passive"]);
+  });
+
+  it("follows the switch in the Atlas window", async () => {
+    render(<AtlasHud />);
+    await flush();
+    m.atlasGetStatus.mockResolvedValue(stopped());
+    emit("layout", { type: "layout", reset: true });
+    await flush();
+    looksOff();
+    emit("state", state("idle"));
+    expect(dot()).toHaveAttribute("data-activity", "ready");
+    expect(button(OFF)).toBeInTheDocument();
+  });
+
+  it("shows that Atlas is off when it was so from the beginning", async () => {
+    m.atlasGetStatus.mockResolvedValue(stopped());
+    render(<AtlasHud />);
+    await flush();
+    looksOff();
+    expect(modes()).toEqual(["passive"]);
+  });
+
+  it("a state event from before the click does not bring a switched-off Atlas back", async () => {
+    let answer: (v: unknown) => void = () => {};
+    m.atlasSetEnabled.mockReturnValueOnce(new Promise((r) => (answer = r)));
+    render(<AtlasHud />);
+    await flush();
+    await click(OFF);
+    emit("state", state("idle"));
+    await act(async () => answer(stopped()));
+    looksOff();
+  });
+
+  it("stays as it is when the backend refuses, and can be tried again when Atlas cannot start", async () => {
+    render(<AtlasHud />);
+    await flush();
+    m.atlasSetEnabled.mockResolvedValueOnce(null);
+    await click(OFF);
+    expect(dot()).toBeInTheDocument();
+    m.atlasSetEnabled.mockResolvedValueOnce(stopped());
+    await click(OFF);
+    m.atlasSetEnabled.mockResolvedValueOnce(runningStatus({ availability: "needs_permission" }));
+    await click(ON);
+    looksOff();
+  });
+
+  it("the second click of a double click, or one while it is switching, does nothing", async () => {
+    let answer: (v: unknown) => void = () => {};
+    m.atlasSetEnabled.mockReturnValueOnce(new Promise((r) => (answer = r)));
+    render(<AtlasHud />);
+    await flush();
+    await click(OFF, { detail: 1 });
+    await click(OFF);
+    await act(async () => answer(stopped()));
+    await click(ON, { detail: 2 });
+    expect(m.atlasSetEnabled.mock.calls).toEqual([[false]]);
+    looksOff();
+  });
+
+  it("neither drags nor resets the pill, whose rest still does both, also while Atlas is off", async () => {
+    render(<AtlasHud />);
+    await flush();
+    const press = (el: Element) => {
+      fireEvent.mouseDown(el, { button: 0 });
+      fireEvent.doubleClick(el);
+    };
+    press(button(OFF));
+    press(button(OFF).querySelector("svg")!);
+    m.atlasSetEnabled.mockResolvedValueOnce(stopped());
+    await click(OFF);
+    press(button(ON));
+    expect(m.atlasHudDrag).not.toHaveBeenCalled();
+    expect(m.atlasHudReset).not.toHaveBeenCalled();
+    press(screen.getByText("Off"));
+    expect(m.atlasHudDrag).toHaveBeenCalledTimes(1);
+    expect(m.atlasHudReset).toHaveBeenCalledTimes(1);
+  });
+
+  // jsdom does not turn keys into clicks; a native, enabled button does that by itself when its keys are left alone.
+  it("is a real button for the keyboard, inside of the rect that the backend catches the mouse over", async () => {
+    render(<AtlasHud />);
+    await flush();
+    const b = button(OFF) as HTMLButtonElement;
+    expect(b.tagName).toBe("BUTTON");
+    expect([b.type, b.disabled, b.tabIndex]).toEqual(["button", false, 0]);
+    expect(pill()).toContainElement(b);
+    b.focus();
+    expect(b).toHaveFocus();
+    for (const key of ["Enter", " "]) expect(fireEvent.keyDown(b, { key })).toBe(true);
   });
 });
 
@@ -679,7 +804,7 @@ describe("AtlasHud: unmount", () => {
   });
 
   it("sends nothing when it leaves while already hidden", async () => {
-    m.atlasGetStatus.mockResolvedValue(runningStatus({ availability: "stopped" }));
+    m.atlasGetStatus.mockResolvedValue(runningStatus({ availability: "needs_permission" }));
     const { unmount } = render(<AtlasHud />);
     await flush();
     unmount();

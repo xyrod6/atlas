@@ -14,7 +14,7 @@
 //! - `may_act(snap_ms, now_ms)`: `now - snap > 2000` (saturating) -> `TooOld`; a snapshot taken
 //!   before the last unexpected change -> `ChangedSince`; equal times are fresh.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::model::{DeskEvent, Epoch};
 
@@ -27,6 +27,8 @@ pub struct EpochCell {
     cur: AtomicU64,
     /// `claim`: the session and one more, 0 for none.
     claimed: AtomicU64,
+    /// `set_goes_on`.
+    goes_on: AtomicBool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +54,15 @@ impl EpochCell {
 
     pub fn is_claimed(&self, session: u64) -> bool {
         self.claimed.load(Ordering::SeqCst) == session.wrapping_add(1)
+    }
+
+    /// A task runs that ordinary words from the room do not end (`runtime::is_aside`).
+    pub fn set_goes_on(&self, yes: bool) {
+        self.goes_on.store(yes, Ordering::SeqCst);
+    }
+
+    pub fn goes_on(&self) -> bool {
+        self.goes_on.load(Ordering::SeqCst)
     }
 
     pub fn check(&self, e: Epoch) -> Result<(), StaleEpoch> {

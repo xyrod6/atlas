@@ -1766,6 +1766,46 @@ fn ignore_ends_the_task_without_a_card_and_without_memory() {
 }
 
 #[test]
+fn what_was_said_meanwhile_is_ignored_or_taken_by_the_first_line_and_the_task_goes_on() {
+    let heard = |got: &[Command]| -> Vec<(usize, bool)> {
+        got.iter()
+            .enumerate()
+            .filter_map(|(i, c)| match c {
+                Command::Input(Input::PlannerHeard { for_atlas, .. }) => Some((i, *for_atlas)),
+                _ => None,
+            })
+            .collect()
+    };
+    for (reply, for_atlas, clicks) in [
+        ("ignore\nclick @2\n", false, 1),
+        ("ignore\n", false, 0),
+        ("click @2\n", true, 1),
+    ] {
+        let mut rig = Rig::with_capture(&replies(reply), FakeCapture::ok());
+        let mut req = framed_request("click reply", 1);
+        req.turn.meanwhile = vec!["yeah, I'll call you back later".into()];
+        rig.port().start(req);
+        let got = rig.until_replan();
+        assert_eq!(actions(&got).len(), clicks, "{reply:?}: {got:?}");
+        let said = heard(&got);
+        assert_eq!(said.len(), 1, "{reply:?}");
+        assert_eq!(said[0].1, for_atlas, "{reply:?}");
+        // Before any command that may lean on the words.
+        let first = got
+            .iter()
+            .position(|c| matches!(c, Command::Input(Input::Action { .. })));
+        assert!(first.is_none_or(|at| said[0].0 < at), "{got:?}");
+        assert!(texts(&got).is_empty(), "nobody notices: {got:?}");
+        let told = rig.file("stdin");
+        assert!(told.contains("click reply"), "{told}");
+        assert!(
+            told.contains("(while you work) yeah, I'll call you back later"),
+            "{told}"
+        );
+    }
+}
+
+#[test]
 fn a_failed_screenshot_runs_the_turn_on_the_element_table() {
     let broken: Arc<dyn Capturer> =
         Arc::new(FakeCapture(Err(CaptureError::Failed("no display".into()))));

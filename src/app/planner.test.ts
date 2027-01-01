@@ -60,7 +60,7 @@ it("knows when a planner can work now, and when that cannot be told yet", () => 
 });
 
 it("names a model as a person would", () => {
-  expect(["claude:sonnet", "claude:opus", "claude:claude-made-up", "chatgpt:default", "chatgpt:some-model"].map(modelName)).toEqual(["Sonnet", "Opus", "claude-made-up", "the one that Codex chooses", "some-model"]);
+  expect(["claude:claude-opus-5-6", "claude:sonnet", "claude:opus", "claude:claude-made-up", "chatgpt:default", "chatgpt:some-model"].map(modelName)).toEqual(["Opus 5.6", "Sonnet", "Opus", "claude-made-up", "the one that Codex chooses", "some-model"]);
 });
 
 describe("what Home warns about", () => {

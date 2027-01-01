@@ -59,6 +59,11 @@
 //!   emitter, so a UI that reacts to an event can answer it at once (`confirm_respond` checks the
 //!   board).
 //!
+//! # What is held down
+//! A key or the mouse button that an action left down (`Hold::Open`) is let go (`DeskPort::release_held`) after every
+//! input that ends the planner's turn, and after every input on which the runtime says that nothing may be held
+//! (`Runtime::may_hold`: a stop, a refused or failed command, the person's hands, no planner at work).
+//!
 //! # The loop
 //! `EventLoop::iterate(now_ms)` is one pass: (1) poll every source in the order given, handling the
 //! inputs of each in order; (2) drain the command channel without blocking, FIFO; (3) when
@@ -86,8 +91,8 @@ use super::model::{AppRef, Epoch, NodeId, Snapshot, SnapshotId};
 use super::observe::EventReader;
 use super::overlay::step_text;
 use super::runtime::{
-    final_is_a_command, is_addressed, is_stop, says_stop, CursorPhase, Effect, Input, PlannerPort,
-    Runtime, SayKind, SnapshotError, UiEvent, UiState, VoiceState,
+    final_is_a_command, is_addressed, is_aside, is_stop, says_stop, CursorPhase, Effect, Input,
+    PlannerPort, Runtime, SayKind, SnapshotError, UiEvent, UiState, VoiceState,
 };
 use super::safety::AppPolicy;
 use super::settings::AtlasSettings;
@@ -137,6 +142,12 @@ pub trait DeskPort: Send {
     ) -> Actuation;
     /// Closes the menu that `node` of the snapshot `snap` opened (`None`: one of the menu bar), if it is open.
     fn close_menu(&mut self, _snap: SnapshotId, _node: Option<NodeId>, _epoch: Epoch) {}
+    /// What a field shows after the last `perform`, if that looked.
+    fn take_shown(&mut self) -> Option<String> {
+        None
+    }
+    /// Lets go of every key and of the mouse button that an action left down.
+    fn release_held(&mut self) {}
 }
 
 /// The recent snapshots' per-snapshot payload (the `MacAct` with its element table), keyed by
@@ -436,7 +447,8 @@ pub enum Command {
 /// does not bump the epoch, so it cannot void a running task; it is still forwarded, in order, and the
 /// runtime drops it. A spoken stop (`says_stop`) always bumps it: the loop, which will read the stop, may be busy with
 /// a long action until then.
-/// Nor does the final of an utterance the runtime is acting on already (`EpochCell::claim`).
+/// Nor does the final of an utterance the runtime is acting on already (`EpochCell::claim`), nor what is said in the room
+/// while a task goes on (`EpochCell::goes_on`): the planner decides on that.
 pub fn forward_voice_with(
     rx: Receiver<SpeechEvent>,
     epoch: Arc<EpochCell>,
@@ -451,6 +463,7 @@ pub fn forward_voice_with(
                     if says_stop(text)
                         || (final_is_a_command(text)
                             && !epoch.is_claimed(*session)
+                            && !(epoch.goes_on() && is_aside(text))
                             && (!name_required.load(Ordering::SeqCst) || is_addressed(text))))
                 {
                     epoch.bump();
@@ -863,11 +876,26 @@ impl Executor {
     /// Step the runtime with every queued input, FIFO, until nothing is left.
     fn drain(&mut self, inbox: &mut VecDeque<Input>, now_ms: u64) {
         while let Some(input) = inbox.pop_front() {
+            // Every command of the turn was carried out before this.
+            let turn_is_over = matches!(
+                input,
+                Input::PlannerReplan { .. }
+                    | Input::PlannerSaidDone { .. }
+                    | Input::PlannerRefusedDone { .. }
+                    | Input::PlannerEnded { .. }
+                    | Input::PlannerDone { .. }
+            );
             let step = catch("runtime step", &mut self.panics, || {
                 self.runtime.step(input, now_ms)
             });
+            self.earcons.set_open(self.runtime.hears_the_room());
             if let Some(effects) = step {
                 self.apply(effects, inbox);
+            }
+            if turn_is_over || !self.runtime.may_hold() {
+                catch("release held", &mut self.panics, || {
+                    self.ports.desk.release_held()
+                });
             }
         }
     }
@@ -1003,6 +1031,9 @@ impl Executor {
                         }
                         done
                     };
+                    if let Some(shows) = self.ports.desk.take_shown() {
+                        inbox.push_back(Input::FieldShows { action_id, shows });
+                    }
                     inbox.push_back(Input::Delivered { action_id, result });
                 }
                 Effect::AskConfirm(req) => self.emit(UiEvent::Confirm(req)),

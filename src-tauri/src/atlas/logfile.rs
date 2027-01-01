@@ -175,9 +175,22 @@ pub fn panic_line(file: &str, line: u32) -> String {
     format!("[atlas] panic at {}:{line}", file.to_string_lossy())
 }
 
+#[cfg(test)]
+thread_local! {
+    static SEEN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// What this thread has logged since the last call, for a test.
+#[cfg(test)]
+pub fn seen() -> Vec<String> {
+    SEEN.with_borrow_mut(std::mem::take)
+}
+
 /// A `[atlas*]` line: to stderr as always, and to the installed log when there is one.
 pub fn line(text: &str) {
     eprintln!("{text}");
+    #[cfg(test)]
+    let _ = SEEN.try_with(|s| s.borrow_mut().push(text.to_string()));
     if let Some(log) = slot().lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         log.append(text);
     }

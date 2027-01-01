@@ -1,10 +1,12 @@
 //! Earcons: the short sounds Atlas plays. `earcon_tests.rs` is the spec. Pure state machine:
 //! it reads the UI events the executor emits and the ticks, and says which sound to play, if any.
+//! When Atlas hears everything that is said in the room (`set_open`), a sentence is not known to be for it: `Heard` then
+//! waits until the first thing is done about it, and no thinking sounds before that.
 //! The clock is an argument; the player (`afplay` on macOS) lives in `mac/platform.rs`.
 
 use std::path::Path;
 
-use crate::atlas::runtime::{SayKind, TranscriptStage, UiEvent, UiState, NOT_FOR_ME};
+use crate::atlas::runtime::{is_addressed, SayKind, TranscriptStage, UiEvent, UiState, NOT_FOR_ME};
 use crate::atlas::usage::SETTINGS_FILE;
 
 /// Thinking that lasts this long sounds once.
@@ -33,6 +35,10 @@ pub struct Earcons {
     ended: bool,
     /// A confirm sheet is open: if the task goes Idle from here it was refused, not done.
     awaiting_confirm: bool,
+    /// `set_open`.
+    open: bool,
+    /// A sentence was heard that may not be for Atlas.
+    undecided: bool,
     last_sound: Option<u64>,
 }
 
@@ -51,12 +57,19 @@ impl Earcons {
             thinking_sounded: false,
             ended: false,
             awaiting_confirm: false,
+            open: false,
+            undecided: false,
             last_sound: None,
         }
     }
 
     pub fn set_enabled(&mut self, on: bool) {
         self.enabled = on;
+    }
+
+    /// Whether nobody has to hold a key or to say the name (`Runtime::hears_the_room`).
+    pub fn set_open(&mut self, open: bool) {
+        self.open = open;
     }
 
     pub fn on_event(&mut self, ev: &UiEvent, now_ms: u64) -> Option<Earcon> {
@@ -66,9 +79,14 @@ impl Earcons {
         let want = match ev {
             UiEvent::Transcript {
                 session: Some(_),
+                text,
                 stage: TranscriptStage::Final,
-                ..
-            } => Some(Earcon::Heard),
+            } => {
+                // Words that are shown while a task runs were taken for it.
+                let meant = !self.open || is_addressed(text) || (self.active && !self.undecided);
+                self.undecided = !meant;
+                meant.then_some(Earcon::Heard)
+            }
             UiEvent::Say {
                 kind: SayKind::Error,
                 ..
@@ -100,6 +118,9 @@ impl Earcons {
         if !self.enabled {
             return None;
         }
+        if self.undecided {
+            return None;
+        }
         let since = self.thinking_since?;
         // A clock that ran backwards reads as "just started".
         if now_ms.saturating_sub(since) < THINKING_AFTER_MS {
@@ -123,7 +144,7 @@ impl Earcons {
                 self.begin_task();
                 self.thinking_since = None;
                 self.awaiting_confirm = false;
-                None
+                std::mem::take(&mut self.undecided).then_some(Earcon::Heard)
             }
             UiState::Idle => {
                 let done = self.active && !self.ended && !self.awaiting_confirm;
@@ -153,6 +174,7 @@ impl Earcons {
         self.thinking_sounded = false;
         self.ended = false;
         self.awaiting_confirm = false;
+        self.undecided = false;
     }
 
     /// The 120 ms rule: a second sound that close to the last is dropped.

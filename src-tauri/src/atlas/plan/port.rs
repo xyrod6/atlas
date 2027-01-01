@@ -112,7 +112,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::atlas::action::{Action, Mods, MouseButton, ResolvedAction};
+use crate::atlas::action::{Action, Hold, Mods, MouseButton, ResolvedAction};
 use crate::atlas::actuate::{anchor_of, title_matches, Anchor};
 use crate::atlas::capture::{CaptureError, Capturer, Eyes, Shot, QUESTION_COMES};
 use crate::atlas::condition;
@@ -122,7 +122,8 @@ use crate::atlas::model::{AppRef, Epoch, NodeId, Snapshot};
 use crate::atlas::resolver::{label_on_screen, name_in_tree, same_words, AtPoint, By};
 use crate::atlas::runtime::{
     Ink, InkAlign, InkColor, InkShape, InkValign, Input, PlannerEnd, PlannerPort, PlannerRequest,
-    SayKind, TranscriptStage, UiEvent, ANSWER_MARK, NOT_FOR_ME, NO_SUCH_APP, OPENED_EARLY,
+    SayKind, TranscriptStage, UiEvent, ANSWER_MARK, MEANWHILE_MARK, NOT_FOR_ME, NO_SUCH_APP,
+    OPENED_EARLY,
 };
 use crate::atlas::safety::is_risky_key;
 use crate::atlas::serialize::request_fits;
@@ -150,7 +151,7 @@ use super::process::{
     read_turn_hedged, HedgeReport, Killer, PlannerProcess, ProcessConfig, Side, TurnOutcome,
     MESSAGE_END,
 };
-use super::prompt::{vision_message, TurnInput, VisionInput, SYSTEM_PROMPT};
+use super::prompt::{vision_message, TurnInput, VisionInput, SYSTEM_PROMPT, WHILE_YOU_WORK};
 use super::selection::SelectionReader;
 use super::steps::{read_menu, under, Next, Steps, LOADING};
 use super::stream_json::{user_message, user_message_with_image};
@@ -508,6 +509,7 @@ pub fn to_action(
             }
             (Action::Key(k.clone()), None)
         }
+        Cmd::Release(what) => (Action::Release(what.clone()), None),
         Cmd::Scroll { target, dir, pages } => {
             let (dx, dy) = scroll_pages(*dir, *pages);
             let action = if dx == 0 {
@@ -842,6 +844,8 @@ struct TurnCtx<'a> {
     began: Instant,
     first_line: Option<Duration>,
     first_action: Option<Duration>,
+    /// The turn was told words said meanwhile, and nothing says yet whether they were for Atlas.
+    undecided: bool,
     /// The verb word of the turn's first command line (the timing line; never its arguments).
     first_verb: Option<&'static str>,
     /// The turn had a `wait`: the planner let something load and wants another look, which is progress.
@@ -862,6 +866,13 @@ struct TurnCtx<'a> {
     since: Since,
     /// One of them may have scrolled it.
     scrolled: bool,
+}
+
+/// The request, and what was said while it is worked on, marked as the prompt names it.
+fn transcript_of(req: &PlannerRequest) -> Vec<String> {
+    let aside = req.turn.meanwhile.join(" / ");
+    let aside = (!aside.is_empty()).then(|| format!("{WHILE_YOU_WORK} {aside}"));
+    std::iter::once(req.msg.clone()).chain(aside).collect()
 }
 
 /// Whether `cmd` may scroll: the keys do so on a page.
@@ -887,6 +898,7 @@ pub(super) fn verb_of(cmd: &Cmd) -> &'static str {
             button: MouseButton::Right,
             ..
         } => "rightclick",
+        Cmd::ClickWith { mods, .. } if mods.hold != Hold::Tap => "hold",
         Cmd::ClickWith { count: 3, .. } => "tripleclick",
         Cmd::ClickWith { count: 2, .. } => "doubleclick",
         Cmd::Click(_) | Cmd::ClickPx { .. } | Cmd::ClickWith { .. } => "click",
@@ -897,7 +909,9 @@ pub(super) fn verb_of(cmd: &Cmd) -> &'static str {
         Cmd::Replace(..) => "replace",
         Cmd::Type(..) => "type",
         Cmd::Select(..) => "select",
+        Cmd::Key(k) if k.hold != Hold::Tap => "hold",
         Cmd::Key(_) | Cmd::KeyTimes(..) => "key",
+        Cmd::Release(_) => "release",
         Cmd::Scroll { .. } | Cmd::ScrollPx { .. } => "scroll",
         Cmd::Menu(_) => "menu",
         Cmd::Open(_) => "open",
@@ -1056,7 +1070,12 @@ impl<'a> TurnCtx<'a> {
             refs,
             commands,
             cancel,
-            parser: LineParser::new(),
+            parser: if req.turn.meanwhile.is_empty() {
+                LineParser::new()
+            } else {
+                LineParser::going_on()
+            },
+            undecided: !req.turn.meanwhile.is_empty(),
             dispatched: 0,
             handled,
             batch_closed: None,
@@ -1531,6 +1550,18 @@ impl<'a> TurnCtx<'a> {
         };
         self.first_line.get_or_insert_with(|| self.began.elapsed());
         self.first_verb.get_or_insert_with(|| verb_of(&cmd));
+        // The first line decides; the runtime hears it before any command that may lean on those words.
+        if std::mem::take(&mut self.undecided) {
+            self.send(Command::Input(Input::PlannerHeard {
+                epoch: self.req.epoch,
+                for_atlas: cmd != Cmd::Ignore,
+            }));
+        }
+        if cmd == Cmd::Ignore && !self.req.turn.meanwhile.is_empty() {
+            // With nothing after it the task goes on with the next turn, as after a wait.
+            self.waited = true;
+            return;
+        }
         // Nobody would look before a `then` presses what the task may have pressed already.
         if self.check.is_some() && matches!(cmd, Cmd::Then(_)) {
             self.batch_closed.get_or_insert(AFTER_REJECTED);
@@ -2054,7 +2085,7 @@ impl Worker {
                 now_ms: now,
                 since: None,
                 events: Vec::new(),
-                transcript: vec![req.msg.clone()],
+                transcript: transcript_of(req),
                 last_turn,
                 user_interacted: req.turn.user_interacted,
             },
@@ -2485,14 +2516,15 @@ impl Worker {
             self.remembered = Facts::default();
             return;
         }
-        // An answered question is added to the request (`Runtime::answered`).
+        // An answered question and a wish said meanwhile are added to the request.
         let own = |request: &str| {
             req.turn.continued
                 && !request.is_empty()
-                && req
-                    .msg
-                    .strip_prefix(request)
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(ANSWER_MARK))
+                && req.msg.strip_prefix(request).is_some_and(|rest| {
+                    rest.is_empty()
+                        || rest.starts_with(ANSWER_MARK)
+                        || rest.starts_with(MEANWHILE_MARK)
+                })
         };
         if !own(&self.remembered_for) {
             let before = (
@@ -2536,6 +2568,11 @@ impl Worker {
             Ask::Step
         };
         if lines.is_empty() {
+            return false;
+        }
+        if !t.meanwhile.is_empty() && self.choice != PlannerChoice::None {
+            self.feedback
+                .push("the then lines did not run: the user said something first".to_string());
             return false;
         }
         if !self.hand.is_on() {
@@ -2722,6 +2759,16 @@ impl Worker {
         }
         if t.asked_if_done {
             return false;
+        }
+        if !t.meanwhile.is_empty() {
+            // Only a planner can tell whether they were for Atlas.
+            if self.choice != PlannerChoice::None {
+                return false;
+            }
+            let _ = self.commands.send(Command::Input(Input::PlannerHeard {
+                epoch: req.epoch,
+                for_atlas: false,
+            }));
         }
         let mut steps = match self.steps.take() {
             Some(steps) => steps,

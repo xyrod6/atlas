@@ -255,7 +255,7 @@ screen or at the words of a model. So these ask only when your request does not 
 | A command in a terminal, or a script in Script Editor | You said every word and every sign of it ("dash", "slash", "dot"), as a request. A command of one word needs a verb such as "run" |
 | `return` in a terminal when it is not known what stands on the line | The screen shows an empty prompt, or you asked for return and Atlas did nothing else there |
 | Pasting into a terminal | You asked to paste |
-| A web address with data in it: a search, a path, a number, a port | You named the site as a place to go to ("on", "open", "go to"), or with its ending. So is an address made of your words or of usual ones such as "news", and a plain Google or YouTube search |
+| A web address with data in it: a search, a path, a number, a port | You named the site as a place to go to ("on", "open", "go to"), or with its ending. So is an address made of your words or of usual ones such as "news", the front page of a well-known app in the browser (`web_apps.rs`), and a plain Google or YouTube search |
 | A program outside the folders for apps, one opened in Finder, or a file that Spotlight finds | You named it |
 
 A question ("what does this command do?") and a denial ("but not force") permit nothing. Neither does naming a site when
@@ -366,6 +366,7 @@ So only tasks that the small model can do alone get faster, and the speed has a 
 | `epoch.rs` | Whether a step is still wanted and its snapshot fresh |
 | `speech.rs`, `clause.rs` | Speech events; splits a sentence into parts |
 | `resolver.rs` | Simple commands without a model |
+| `web_apps.rs` | Apps in the browser by the names people say, and their front pages |
 | `model.rs`, `refs.rs` | The snapshot as plain data; numbers for controls |
 | `walk.rs`, `observe.rs` | Reads the accessibility tree; collects changes |
 | `serialize.rs` | The snapshot as text for the planner |

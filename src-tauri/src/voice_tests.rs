@@ -25,7 +25,16 @@ impl FakeEar {
         }
     }
 
-    fn says(&self, session: u64, text: &str) {
+    /// Somebody begins to speak.
+    pub fn starts(&self, session: u64) {
+        self.hears(Heard::Event(SpeechEvent::SpeechStart {
+            session,
+            seq: 0,
+            ts_ms: 0,
+        }));
+    }
+
+    pub fn says(&self, session: u64, text: &str) {
         self.hears(Heard::Event(final_text(session, text)));
     }
 
@@ -76,9 +85,13 @@ impl Ear for FakeEar {
 
 /// A `Voice` that listens in this way, with a microphone and a model.
 pub fn listening(how: &str) -> Arc<Voice> {
+    listening_with_ear(how).0
+}
+
+pub fn listening_with_ear(how: &str) -> (Arc<Voice>, Arc<FakeEar>) {
     let s = set_up(Microphone::Granted, true);
     mode(&s, how);
-    s.voice
+    (s.voice, s.ear)
 }
 
 /// A model that is there, or not.

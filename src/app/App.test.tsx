@@ -44,6 +44,17 @@ describe("the window", () => {
     }
   });
 
+  it("notices that Atlas was switched off from the pill or the menu bar", async () => {
+    const b = await start(settled());
+    expect(heading()).toBe("Ready");
+    b.state.status = { availability: "stopped", state: "idle", voice: "absent", reason: null };
+    await act(() => b.emit("atlas://layout", { type: "layout", reset: true }));
+    expect(heading()).toBe("Switched off");
+    const asked = b.called("atlas_status").length;
+    await act(() => b.emit("atlas://layout", { type: "layout" }));
+    expect(b.called("atlas_status")).toHaveLength(asked);
+  });
+
   it("says so when the app cannot tell how it is, instead of staying empty", async () => {
     const f = settled();
     f.refuse.app_info = "The settings could not be read.";
@@ -340,6 +351,24 @@ describe("the setup", () => {
     ]);
   });
 
+  it.each([
+    ["hold", "only from the moment you talk to it until", "To hear you, only while you talk to Atlas."],
+    ["always", "only from the moment it hears someone speak until", "To hear you, the whole time Atlas is on."],
+  ] as const)("says when Atlas looks and listens (%s), in the setup and in the settings", async (mode, looks, hears) => {
+    const both = () => {
+      expect(screen.getByRole("main")).toHaveTextContent(looks);
+      expect(screen.getByTestId("permission-microphone")).toHaveTextContent(hears);
+    };
+    await during("permissions", (f) => (f.voice.mode = mode));
+    both();
+    cleanup();
+    const f = settled();
+    f.voice.mode = mode;
+    await start(f);
+    await go("Permissions");
+    both();
+  });
+
   it("shows no steps for what is allowed, or what macOS asks by itself", async () => {
     await during("permissions", (f) => (f.voice.microphone = "undetermined"));
     expect(screen.queryAllByRole("listitem").filter((li) => li.closest("main"))).toEqual([]);
@@ -533,6 +562,32 @@ describe("the planner cards", () => {
     await during("planner", (f) => ((f.planner.planner = "api:some-model"), (f.provider = { ...f.provider, model: "some-model", has_key: false })));
     expect(tag()).toBe("Not ready yet");
     expect(body()).toContain("No API key is saved.");
+  });
+
+  it("Claude: a new choice begins with Opus 5.6, and says so", async () => {
+    const b = await during("planner", (f) => (f.planner.planner = "none"));
+    await choose("Use my Claude subscription");
+    expect(b.called("atlas_planner_set")).toEqual([{ planner: "claude:claude-opus-5-6" }]);
+    expect(b.state.planner.effort).toBe("low");
+    expect(body()).toContain("Model: Opus 5.6.");
+  });
+
+  it("recommends Opus 5.6 first, says what Sonnet is good for, and leaves a model that is set alone", async () => {
+    const options = () => within(screen.getByLabelText("Model")).getAllByRole("option").map((o) => o.textContent);
+    const b = await start(settled());
+    await go("Planner");
+    expect(options()).toEqual(["Opus 5.6 (recommended)", "Sonnet", "Haiku"]);
+    expect(screen.getByLabelText("Model")).toHaveValue("claude:sonnet");
+    expect(body()).toContain("Sonnet uses less of your plan’s limit.");
+    await choose("Use my Claude subscription");
+    expect(b.called("atlas_planner_set")).toEqual([]);
+    cleanup();
+    const f = settled();
+    f.planner.planner = "claude:opus";
+    await start(f);
+    await go("Planner");
+    expect(options()).toEqual(["Opus 5.6 (recommended)", "Sonnet", "Haiku", "Opus"]);
+    expect(screen.getByLabelText("Model")).toHaveValue("claude:opus");
   });
 
   it("names the model that is used and where to change it", async () => {

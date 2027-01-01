@@ -7,6 +7,7 @@
 //!           `(...)` behind it; see `Cursor::finished`)
 //! command = ("click" | "doubleclick" | "tripleclick" | "rightclick") target [mods] | "focus" ref
 //!         | "drag" target target | "hover" target | "set" ref jstr | "replace" ref jstr | "type" [ref] jstr | ("key"|"press") combo ["x" 1*2DIGIT]
+//!         | "hold" (combo | target) [1*4DIGIT ["ms"]] | "release" [combo | "mouse"]
 //!         | "scroll" [ref] dir [amount] [ref | num num] | "menu" jstr *(">" jstr) | "open" name | "spotlight" jstr
 //!         | "open_url" url
 //!         | "wait" 1*4DIGIT ["ms"] | "remember" jstr
@@ -27,6 +28,7 @@
 //! dir     = up|down|left|right       amount = 1..=20 pages; a point without an amount needs a number over 20
 //! mods    = mod *("+" mod)       held during the click
 //! name    = jstr / the rest of the line      url = jstr / one word, http or https only
+//!           (`hold` without a time: until `release`; `hold 5` is the key, `hold 50 60` a point)
 //! combo   = *(mod "+") key        mod = cmd|ctrl|alt|shift (also command, control, opt, option), key from `COMBO_KEYS`
 //! jstr    = a JSON string, at most 2000 bytes decoded
 //! ```
@@ -47,7 +49,7 @@
 //!   the unterminated tail.
 //! - A line over `MAX_LINE` bytes (CR before the LF not counted) is `TooLong`; its bytes are dropped
 //!   and parsing resumes at the next LF. A line that is not UTF-8 is `NotUtf8`.
-//! - `done`, `fail`, `ask` and `answer` end the turn: nothing after them is parsed, now or in later `feed`s.
+//! - `done`, `fail`, `ask`, `answer` and `ignore` (but see `LineParser::going_on`) end the turn: nothing after them is parsed, now or in later `feed`s.
 //! - At most `MAX_ACTIONS` action lines (`Cmd::is_action`) per turn; every further one is `BatchCap`.
 //!   Invalid lines do not count. `wait`, `say` and the overlay verbs are not actions.
 //! - A parsed ref only says the planner wrote `@N`; whether `N` exists in the snapshot is the
@@ -57,7 +59,7 @@
 
 use serde_json::de::Deserializer;
 
-use crate::atlas::action::{KeyCombo, Mods, MouseButton};
+use crate::atlas::action::{Hold, KeyCombo, Mods, MouseButton, Release};
 use crate::atlas::runtime::{InkAlign, InkColor, InkValign};
 
 /// A line longer than this many bytes is `TooLong`.
@@ -68,6 +70,10 @@ pub const MAX_ACTIONS: usize = 12;
 pub const MAX_STRING: usize = 2000;
 /// The longest `wait`.
 pub const MAX_WAIT_MS: u16 = 5000;
+/// The shortest and longest `hold` with a time. A program that looks at the keys once per picture (every 17 ms at 60 Hz,
+/// every 33 ms at 30) can miss a shorter one.
+pub const MIN_HOLD_MS: u16 = 50;
+pub const MAX_HOLD_MS: u16 = 5000;
 /// The most pages of a `scroll`, and presses of a `key combo xN`.
 pub const MAX_PAGES: u8 = 20;
 pub const MAX_KEY_TIMES: u8 = 20;
@@ -83,7 +89,7 @@ const MAX_NAME: usize = 200;
 const MAX_COORD: f64 = 99_999.0;
 
 /// Every verb of the grammar, in the order the prompt lists them.
-pub const VERBS: [&str; 41] = [
+pub const VERBS: [&str; 43] = [
     "click",
     "doubleclick",
     "tripleclick",
@@ -97,6 +103,8 @@ pub const VERBS: [&str; 41] = [
     "select",
     "key",
     "press",
+    "hold",
+    "release",
     "scroll",
     "menu",
     "open",
@@ -356,7 +364,7 @@ pub enum Cmd {
         button: MouseButton,
         count: u8,
     },
-    /// A click with modifiers held, and every triple click.
+    /// A click with modifiers held, every triple click, and `hold @N [ms]`, `hold X Y [ms]`.
     ClickWith {
         target: Target,
         button: MouseButton,
@@ -382,9 +390,11 @@ pub enum Cmd {
     Type(Option<Ref>, String),
     /// `select [@N] "words"`: these words of a text, by their place in it; a `type` after it goes over them.
     Select(Option<Ref>, String),
+    /// `key combo`, and `hold combo [ms]`.
     Key(KeyCombo),
     /// `key combo xN`: the same key N times (2 to `MAX_KEY_TIMES`).
     KeyTimes(KeyCombo, u8),
+    Release(Release),
     Scroll {
         target: Option<Ref>,
         dir: Dir,
@@ -497,6 +507,7 @@ impl Cmd {
                 | Cmd::Select(..)
                 | Cmd::Key(_)
                 | Cmd::KeyTimes(..)
+                | Cmd::Release(_)
                 | Cmd::Scroll { .. }
                 | Cmd::ScrollPx { .. }
                 | Cmd::Menu(_)
@@ -518,6 +529,7 @@ impl Cmd {
                 | Cmd::Select(None, _)
                 | Cmd::Key(_)
                 | Cmd::KeyTimes(..)
+                | Cmd::Release(_)
                 | Cmd::Scroll { target: None, .. }
                 | Cmd::Menu(_)
                 | Cmd::Open(_)
@@ -575,6 +587,7 @@ pub enum LineError {
     /// Not an http or https URL.
     BadUrl,
     WaitTooLong,
+    HoldLength,
     /// An argument the verb needs is not there.
     Missing,
     /// Something follows a complete command.
@@ -604,6 +617,7 @@ impl LineError {
             LineError::BadUrl => "bad url (http or https only)".to_string(),
             LineError::BadAmount => "bad amount".to_string(),
             LineError::WaitTooLong => format!("wait is at most {MAX_WAIT_MS}ms"),
+            LineError::HoldLength => format!("a hold is {MIN_HOLD_MS} to {MAX_HOLD_MS}ms"),
             LineError::Missing => "an argument is missing".to_string(),
             LineError::Trailing => "unexpected text after the command".to_string(),
             LineError::BatchCap => format!("more than {MAX_ACTIONS} actions in one turn"),
@@ -828,6 +842,23 @@ impl<'a> Cursor<'a> {
         })
     }
 
+    /// What follows the thing to hold: nothing (until `release`), or how many milliseconds.
+    fn hold(&mut self) -> Result<Hold, LineError> {
+        if self.at_end() {
+            return Ok(Hold::Open);
+        }
+        let w = self.word().unwrap_or("");
+        let digits = w.strip_suffix("ms").unwrap_or(w);
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(LineError::HoldLength);
+        }
+        let ms = digits.parse().map_err(|_| LineError::HoldLength)?;
+        if !(MIN_HOLD_MS..=MAX_HOLD_MS).contains(&ms) {
+            return Err(LineError::HoldLength);
+        }
+        Ok(Hold::For(ms))
+    }
+
     /// A JSON string, or the rest of the line as it is (an app name may be written bare).
     fn name(&mut self) -> Result<String, LineError> {
         self.skip_ws();
@@ -1024,6 +1055,11 @@ pub fn parse_line(line: &str) -> Result<Option<Cmd>, LineError> {
     let is_done =
         lower.trim_end_matches(['.', '!', '`']) == "done" && (c.finished() || c.0.starts_with('"'));
     let verb = if is_done { "done" } else { &lower };
+    // "Style is everything.", "Hold on, it loads." and "Release notes are open." are prose.
+    let prose = |e| match unknown_verb_or_prose(line, written) {
+        LineError::Prose => LineError::Prose,
+        _ => e,
+    };
     // The style words behind a drawing command.
     let mut style = Style::default();
     let mut cmd = match verb {
@@ -1108,6 +1144,43 @@ pub fn parse_line(line: &str) -> Result<Option<Cmd>, LineError> {
                 }
             }
         }
+        "hold" => {
+            c.skip_ws();
+            // A single digit is its key (as a pixel it would be the very edge of the screen), and so is a bracket.
+            let at_a_place = matches!(
+                c.0.as_bytes(),
+                [b'@', ..] | [b'[' | b'0'..=b'9', b'0'..=b'9', ..]
+            );
+            if at_a_place {
+                let target = c.target()?;
+                let mods = Mods {
+                    hold: c.hold()?,
+                    ..Mods::default()
+                };
+                Cmd::ClickWith {
+                    target,
+                    button: MouseButton::Left,
+                    count: 1,
+                    mods,
+                }
+            } else {
+                let k = combo(c.word().ok_or(LineError::Missing)?).map_err(prose)?;
+                Cmd::Key(KeyCombo {
+                    hold: c.hold()?,
+                    ..k
+                })
+            }
+        }
+        "release" => Cmd::Release(if c.at_end() {
+            Release::All
+        } else {
+            let w = c.word().unwrap_or("");
+            if w.eq_ignore_ascii_case("mouse") {
+                Release::Mouse
+            } else {
+                Release::Key(combo(w).map_err(prose)?.key)
+            }
+        }),
         "scroll" => {
             // `scroll [@N] dir [pages]`, `scroll dir [pages] [@N]` and `scroll dir [pages] X Y`.
             let mut target = if c.starts_ref() {
@@ -1292,14 +1365,8 @@ pub fn parse_line(line: &str) -> Result<Option<Cmd>, LineError> {
             id: c.mark()?,
             text: c.string()?,
         },
-        // "Style is everything." is prose.
         "style" => {
-            let id = c
-                .mark()
-                .map_err(|e| match unknown_verb_or_prose(line, written) {
-                    LineError::Prose => LineError::Prose,
-                    _ => e,
-                })?;
+            let id = c.mark().map_err(prose)?;
             let style = c.styles(None)?;
             if style == Style::default() {
                 return Err(LineError::Missing);
@@ -1420,6 +1487,8 @@ pub struct LineParser {
     line_no: usize,
     actions: usize,
     ended: bool,
+    /// `going_on`.
+    goes_on: bool,
     /// The lines `parse_line` refused: their number and text.
     refused: Vec<(usize, String)>,
 }
@@ -1427,6 +1496,14 @@ pub struct LineParser {
 impl LineParser {
     pub fn new() -> LineParser {
         LineParser::default()
+    }
+
+    /// For a turn that was told words said meanwhile: `ignore` is about those, and the lines after it about the task.
+    pub fn going_on() -> LineParser {
+        LineParser {
+            goes_on: true,
+            ..LineParser::default()
+        }
     }
 
     /// The text of line `line` when `parse_line` refused it, cut to `REFUSED_CLIP` characters.
@@ -1507,7 +1584,7 @@ impl LineParser {
                     }
                     self.actions += 1;
                 }
-                if cmd.ends_turn() {
+                if cmd.ends_turn() && !(self.goes_on && cmd == Cmd::Ignore) {
                     self.ended = true;
                 }
                 out.push(Parsed::Cmd { line, cmd });

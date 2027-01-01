@@ -555,7 +555,7 @@ impl Runtime {
             self.gate.draft = (!sent).then(|| (on.identity.clone(), all));
         } else if !matches!(
             a.action,
-            Action::Screenshot { .. } | Action::Hover { .. } | Action::Raise
+            Action::Screenshot { .. } | Action::Hover { .. } | Action::Raise | Action::Release(_)
         ) {
             self.gate.draft = None;
         }
@@ -1139,6 +1139,7 @@ pub(super) fn is_macos_question(a: &ResolvedAction, snap: &Snapshot) -> bool {
             | Action::Spotlight(_)
             | Action::Screenshot { .. }
             | Action::Hover { .. }
+            | Action::Release(_)
             | Action::Scroll { .. }
             | Action::ScrollBy { .. }
     );

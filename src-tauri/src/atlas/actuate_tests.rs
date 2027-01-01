@@ -648,6 +648,7 @@ fn the_route_is_decided_by_the_combo_alone_global_exactly_when_it_is_a_system_co
                 shift: bits & 2 != 0,
                 opt: bits & 4 != 0,
                 ctrl: bits & 8 != 0,
+                ..KeyCombo::default()
             };
             let routed = choose_mechanism(&Action::Key(k.clone()), None);
             if is_system_combo(&k) {
@@ -829,7 +830,8 @@ fn key_flags_are_the_cgeventflags_masks() {
             cmd: true,
             shift: true,
             opt: true,
-            ctrl: true
+            ctrl: true,
+            ..KeyCombo::default()
         }),
         0x0002_0000 | 0x0004_0000 | 0x0008_0000 | 0x0010_0000
     );
@@ -995,6 +997,7 @@ fn ordinary_keys_carry_no_intrinsic_flags_so_event_flags_equal_key_flags() {
                 shift: bits & 2 != 0,
                 opt: bits & 4 != 0,
                 ctrl: bits & 8 != 0,
+                ..KeyCombo::default()
             };
             assert_eq!(key_event_flags(&k), key_flags(&k), "{k:?}");
         }
@@ -2494,6 +2497,10 @@ enum AppFocus {
 }
 
 struct FakeOs {
+    /// The date field of a page, which then gets the keys and the clicks.
+    date: RefCell<Option<date_field::FakeDate>>,
+    /// What the actuator said the field shows.
+    shown: RefCell<Option<String>>,
     calls: RefCell<Vec<Call>>,
     posts: RefCell<Vec<(i32, SyntheticEvent)>>,
     refuse: Cell<Option<RefuseReason>>,
@@ -2667,6 +2674,8 @@ impl FakeOs {
             AppFocus::Other
         };
         FakeOs {
+            date: RefCell::new(None),
+            shown: RefCell::new(None),
             calls: RefCell::new(vec![]),
             posts: RefCell::new(vec![]),
             refuse: Cell::new(None),
@@ -2952,6 +2961,36 @@ impl ActOs for FakeOs {
         self.release_act_events();
         self.menu_path
     }
+    fn field_parts(&self, _n: NodeId) -> Vec<FieldPart> {
+        (self.date.borrow().as_ref()).map_or_else(Vec::new, |d| d.fields())
+    }
+    fn part_focus(&self, part: usize) -> i32 {
+        (self.date.borrow_mut().as_mut()).map_or(-25205, |d| d.focus_part(part))
+    }
+    fn part_focused(&self, part: usize) -> bool {
+        (self.date.borrow().as_ref()).is_some_and(|d| d.names_part && d.focus == Some(part))
+    }
+    fn field_focused(&self) -> bool {
+        (self.date.borrow().as_ref()).is_some_and(|d| !d.names_part && d.focus.is_some())
+    }
+    fn part_set(&self, part: usize, value: &str) -> i32 {
+        (self.date.borrow_mut().as_mut()).map_or(-25205, |d| d.set(part, value))
+    }
+    fn part_reads(&self, part: usize) -> Vec<String> {
+        (self.date.borrow().as_ref()).map_or_else(Vec::new, |d| d.reads(part))
+    }
+    fn field_reads(&self) -> Vec<String> {
+        let date = self.date.borrow();
+        date.iter().filter_map(|d| d.whole.clone()).collect()
+    }
+    fn date_order(&self) -> [Unit; 3] {
+        let date = self.date.borrow();
+        date.as_ref()
+            .map_or([Unit::Month, Unit::Day, Unit::Year], |d| d.region)
+    }
+    fn tell_shown(&self, shows: &str) {
+        *self.shown.borrow_mut() = Some(shows.to_string());
+    }
     fn read_value(&self, n: NodeId) -> Option<String> {
         self.calls.borrow_mut().push(Call::ReadValue(n));
         if let Some(to) = self.focus_jump_on_read.take() {
@@ -2971,6 +3010,10 @@ impl ActOs for FakeOs {
             return Err(PostErr);
         }
         self.posts.borrow_mut().push((pid, e.clone()));
+        if let Some(date) = self.date.borrow_mut().as_mut() {
+            date.take(&e.kind);
+            return Ok(());
+        }
         if let Some((late, at, len)) = self.act_selects.take() {
             self.chosen.set(Some((self.clock_ms.get() + late, at, len)));
         }
@@ -8001,17 +8044,15 @@ fn unfocused_element_os(
 }
 
 /// Elements that take no text, as the AX tree reports them: (role, actions, settable, selection).
-/// A slider or a stepper has a settable value and no press action, so "settable and not pressable"
+/// A slider has a settable value and no press action, so "settable and not pressable"
 /// is not a text signal; a readable text selection is.
-const NON_TEXT_ELEMENTS: [(&str, &[&str], bool, Option<bool>); 10] = [
+const NON_TEXT_ELEMENTS: [(&str, &[&str], bool, Option<bool>); 8] = [
     ("AXSlider", &["increment", "decrement"], true, None),
-    ("AXIncrementor", &["increment", "decrement"], true, None),
     ("AXLevelIndicator", &[], true, None),
     ("AXScrollBar", &[], true, None),
     ("AXValueIndicator", &[], true, None),
     // The range roles are denied by name, whatever the selection read says.
     ("AXSlider", &[], true, Some(false)),
-    ("AXIncrementor", &[], true, Some(false)),
     // "AXSearchField" is a subrole, never a role: a bare element with that role is no text signal.
     ("AXSearchField", &[], false, None),
     ("AXGroup", &[], true, None),
@@ -8508,6 +8549,87 @@ fn assert_nothing_posted(os: &FakeOs, what: &str) {
     assert!(os.posted().is_empty(), "{what}: {:?}", tags(os));
 }
 
+/// Fields a person types into although they are no text boxes, as a browser and AppKit report them: the parts of a
+/// date or a time, a number with arrows, and the whole date.
+const TYPED_VALUES: [(&str, &[&str], bool); 5] = [
+    ("AXIncrementor", &["increment", "decrement"], true),
+    ("AXIncrementor", &["increment", "decrement"], false),
+    ("AXDateField", &[], true),
+    ("AXTimeField", &["press"], false),
+    ("AXDateTimeArea", &[], true),
+];
+
+#[test]
+fn the_digits_of_a_date_are_typed_one_by_one_once_the_field_has_the_focus() {
+    for (role, actions, settable) in TYPED_VALUES {
+        for action in [Action::TypeText, Action::ReplaceText] {
+            let os = focus_taking_element_os(role, actions, settable, None);
+            os.focused_takes_text.set(true);
+            let r = actuate(&os, &ra(action("04122027".into()), Some(2)), None);
+            assert_eq!(r.delivery, Delivery::Sent, "{role}: {:?}", os.calls());
+            let typed = os.typed_downs();
+            assert_eq!(typed.len(), 8, "{role}: a part reads one digit per key");
+            assert_eq!(typed.concat(), "04122027");
+            assert!(mouse_events(&os).is_empty(), "{role}: no click");
+        }
+    }
+}
+
+#[test]
+fn a_date_part_passes_the_keyboard_on_to_the_next_and_the_typing_goes_on() {
+    let os = focus_taking_element_os("AXIncrementor", &["increment"], true, None);
+    os.focused_takes_text.set(true);
+    // After the first digit went down and up.
+    os.focus_jump_after_events.set(Some((2, AppFocus::Other)));
+    let r = actuate(&os, &ra(Action::TypeText("0412".into()), Some(2)), None);
+    assert_eq!(r.delivery, Delivery::Sent);
+    assert_eq!(os.typed_downs().concat(), "0412");
+    // But not into a password field.
+    let os = focus_taking_element_os("AXIncrementor", &["increment"], true, None);
+    os.focused_takes_text.set(true);
+    os.focus_jump_after_events.set(Some((2, AppFocus::Secure)));
+    let r = actuate(&os, &ra(Action::TypeText("0412".into()), Some(2)), None);
+    assert_eq!(r.delivery, Delivery::SentUncertain);
+    assert_eq!(os.typed_downs(), ["0"]);
+}
+
+#[test]
+fn nothing_is_typed_into_a_stepper_that_does_not_take_the_keyboard() {
+    // The arrows of a native stepper: a click on them would change the value.
+    for code in [0, -25205, -25200] {
+        let mut os = unfocused_element_os("AXIncrementor", &["increment"], true, None);
+        os.focused_takes_text.set(true);
+        os.focus = code;
+        let r = actuate(&os, &ra(Action::TypeText("12".into()), Some(2)), None);
+        assert_nothing_posted(&os, "stepper");
+        assert_eq!(
+            r.delivery,
+            Delivery::NotPerformed(AxErr::AttributeUnsupported),
+            "{code}"
+        );
+    }
+    // The keyboard went to something that is no field, or to a password.
+    let os = focus_taking_element_os("AXIncrementor", &["increment"], true, None);
+    os.focused_takes_text.set(false);
+    let r = actuate(&os, &ra(Action::TypeText("12".into()), Some(2)), None);
+    assert_nothing_posted(&os, "a button has the keyboard");
+    assert_eq!(r.delivery, Delivery::NotPerformed(AxErr::NotATextBox));
+}
+
+#[test]
+fn a_number_field_that_reads_a_selection_is_a_text_box() {
+    // Chromium reports `<input type=number>` as an incrementor with text in it.
+    let os = focus_taking_element_os(
+        "AXIncrementor",
+        &["increment", "decrement"],
+        true,
+        Some(false),
+    );
+    let r = actuate(&os, &ra(Action::TypeText("12".into()), Some(2)), None);
+    assert_eq!(r.delivery, Delivery::Sent, "{:?}", os.calls());
+    assert_eq!(os.typed_downs(), ["12"]);
+}
+
 #[test]
 fn a_type_into_a_button_that_takes_the_focus_posts_nothing_and_says_not_a_text_box() {
     // `focus_matches` accepts focused == target with no editability check, so the focus that
@@ -8701,7 +8823,12 @@ fn the_text_box_predicate_table() {
             "{role:?} {actions:?} settable {settable} selection {selection:?}"
         );
     }
-    for role in ["AXIncrementor", "AXLevelIndicator", "AXValueIndicator"] {
+    // A number with arrows is one only with text in it.
+    for (selection, want) in [(None, false), (Some(false), true)] {
+        let f = text_facts("AXIncrementor", &["increment"], true, selection);
+        assert_eq!(is_text_box(&f), want, "{selection:?}");
+    }
+    for role in ["AXLevelIndicator", "AXValueIndicator"] {
         assert!(
             !is_text_box(&text_facts(role, &[], true, Some(false))),
             "{role}"
@@ -9161,6 +9288,52 @@ fn a_hover_on_atlas_own_window_is_refused_like_every_action() {
     let r = actuate(&os, &a, None);
     assert_eq!(r.delivery, Delivery::Refused(RefuseReason::OwnProcess));
     assert!(os.posted().is_empty());
+}
+
+#[test]
+fn no_line_of_the_planner_presses_the_switch_on_the_pill_or_in_the_menu_bar() {
+    // Both belong to Atlas and lie over the app that is worked in, so a point of that app can be on them.
+    let click = |hold| Action::ClickAt {
+        x: 40.0,
+        y: 50.0,
+        button: MouseButton::Left,
+        count: 1,
+        mods: Mods {
+            hold,
+            ..Mods::default()
+        },
+    };
+    let (on_it, beside) = ((40.0, 50.0), (400.0, 500.0));
+    for action in [
+        click(Hold::Tap),
+        click(Hold::For(300)),
+        click(Hold::Open),
+        Action::DragAt {
+            from: on_it,
+            to: beside,
+        },
+        Action::ScrollBy {
+            at: Some(on_it),
+            dx: 0,
+            dy: 1,
+        },
+    ] {
+        let mut os = button_os();
+        os.at_point = Some(OWN_PID);
+        let r = actuate(&os, &ra(action.clone(), None), None);
+        assert_eq!(
+            r.delivery,
+            Delivery::Refused(RefuseReason::Covered),
+            "{action:?}"
+        );
+        assert!(os.posted().is_empty(), "{action:?}: {:?}", tags(&os));
+    }
+    // To move the pointer over it presses nothing.
+    let mut os = button_os();
+    os.at_point = Some(OWN_PID);
+    actuate(&os, &ra(hover(40.0, 50.0), None), None);
+    let moves = |k: &MouseKind| matches!(k, MouseKind::Move | MouseKind::Restore);
+    assert!(mouse_events(&os).iter().all(|(k, ..)| moves(k)));
 }
 
 // ===========================================================================
@@ -11994,3 +12167,6 @@ fn the_log_says_that_the_page_verified_a_link() {
     );
     assert_eq!(opened(&[(0, OLD)]), [""; 0]);
 }
+
+#[path = "actuate_tests/date_field.rs"]
+mod date_field;

@@ -545,6 +545,7 @@ fn mods(key: &str, cmd: bool, shift: bool, opt: bool, ctrl: bool) -> Action {
         shift,
         opt,
         ctrl,
+        ..KeyCombo::default()
     })
 }
 

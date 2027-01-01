@@ -77,7 +77,7 @@ fn small() -> Snapshot {
 
 /// Pinned: the system prompt is the prompt-cache key, so a change must be deliberate. Update this
 /// hash together with the prompt, and read the diff.
-const PINNED_SHA256: &str = "8864a02412a34a9fe17f190d346003f8ae3d8cebd94e87c930b4775e90222867";
+const PINNED_SHA256: &str = "c554d73c80e3be56f2e8ce7d9cf39ad0482b16d0d838cefe8baf4b34030f11e2";
 
 // The model wrote tool-call markup as text (`<invoke`, 60% of rejected lines) and a sentence before
 // its first command. So the prompt says it calls no tools and writes no tags, that the first line is a
@@ -116,10 +116,15 @@ fn the_system_prompt_fits_its_budget() {
     // whole planner turn, or a command that no other command could do, is worth its tokens; anything
     // else has to make room elsewhere.
     assert!(
-        est_tokens(SYSTEM_PROMPT) <= 2504,
+        est_tokens(SYSTEM_PROMPT) <= 2608,
         "{} tokens",
         est_tokens(SYSTEM_PROMPT)
     );
+}
+
+#[test]
+fn the_prompt_names_the_mark_of_what_was_said_meanwhile() {
+    assert!(SYSTEM_PROMPT.contains(WHILE_YOU_WORK));
 }
 
 // ---- the planner knows it has a cursor

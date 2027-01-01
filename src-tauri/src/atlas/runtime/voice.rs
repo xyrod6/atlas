@@ -30,6 +30,9 @@ impl Runtime {
                     self.request_snapshot(app, fx);
                 }
             }
+            // Nobody is shown what may be said to somebody else, and nothing is begun on it.
+            SpeechEvent::Partial { .. } | SpeechEvent::Speculative { .. }
+                if self.task_goes_on() => {}
             SpeechEvent::Partial {
                 session,
                 committed,

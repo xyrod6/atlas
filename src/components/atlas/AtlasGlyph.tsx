@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 /** The small shapes that say what Atlas is doing, for the mic and for the rows of its speech bubble. */
-export type Glyph = "ready" | "mic" | "wave" | "lock" | "pause" | "stop" | "question" | "dots" | "cursor" | "alert" | "check" | "say";
+export type Glyph = "ready" | "mic" | "wave" | "lock" | "pause" | "stop" | "question" | "dots" | "cursor" | "alert" | "check" | "say" | "power";
 
 const MIC = (
   <>
@@ -44,6 +44,7 @@ const SHAPES: Record<Glyph, ReactNode> = {
   ),
   check: <path d="M3 8.5l3.3 3.3L13 4.8" strokeWidth="2" />,
   say: <path d="M2.5 3h11v7.5H7.5L4.5 13v-2.5h-2z" />,
+  power: <path d="M8 2v5.5M4.9 4.3a5 5 0 1 0 6.2 0" strokeWidth="1.8" />,
 };
 
 export default function AtlasGlyph({ glyph, size = 14 }: { glyph: Glyph; size?: number }) {

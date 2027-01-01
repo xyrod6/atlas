@@ -321,5 +321,6 @@ pub fn combo(shortcut: &str) -> Option<KeyCombo> {
         shift: has("shift"),
         opt: has("alt"),
         ctrl: has("ctrl"),
+        ..KeyCombo::default()
     })
 }

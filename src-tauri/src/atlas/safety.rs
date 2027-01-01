@@ -374,7 +374,9 @@ fn risk_of(a: &ResolvedAction, target: Option<&NodeFacts>) -> Option<RiskReason>
         // Only http(s) opens (the actuator refuses the rest), and the user's browser is the effect.
         // A screenshot only reads the screen and writes a new file on the Desktop. A hover presses
         // nothing: the pointer only rests on the element, whatever its label says. Selecting changes no text.
+        // Letting go of a key that was judged when it went down does nothing new.
         Action::Hover { .. }
+        | Action::Release(_)
         | Action::SelectText(_)
         | Action::Raise
         | Action::Scroll { .. }

@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::{json, Value};
 
-use super::action::{Action, MouseButton};
+use super::action::{Action, Hold, MouseButton};
 use super::actuate::Anchor;
 use super::executor::EVENT_PREFIX;
 use super::model::Rect;
@@ -90,7 +90,9 @@ pub fn step_text(action: &Action, anchor: Option<&Anchor>) -> String {
         Action::ReplaceText(_) => target.map_or("Replacing".to_string(), |t| {
             format!("Replacing the text in {t}")
         }),
+        Action::Key(k) if k.hold != Hold::Tap => "Holding a key".to_string(),
         Action::Key(_) => "Pressing a key".to_string(),
+        Action::Release(_) => "Letting go".to_string(),
         Action::Scroll { .. } | Action::ScrollBy { .. } => "Scrolling".to_string(),
         Action::MenuPath(path) => format!(
             "Choosing {}",
@@ -100,8 +102,14 @@ pub fn step_text(action: &Action, anchor: Option<&Anchor>) -> String {
                 .join(" > ")
         ),
         Action::OpenApp(name) | Action::Spotlight(name) => format!("Opening {}", label(name)),
-        Action::ClickAt { button, count, .. } => {
+        Action::ClickAt {
+            button,
+            count,
+            mods,
+            ..
+        } => {
             let verb = match (button, count) {
+                _ if mods.hold != Hold::Tap => "Holding",
                 (MouseButton::Right, _) => "Right-clicking",
                 (_, 2) => "Double-clicking",
                 (_, 3) => "Triple-clicking",
@@ -589,6 +597,11 @@ pub trait OverlayHost: Send + Sync {
     fn activate(&self);
     /// Atlas stopped: hide and release both windows. Idempotent.
     fn deactivate(&self);
+    /// The person switched Atlas off: a host that can (`WhenReady`) leaves the pill up, so that it can be switched on
+    /// again there.
+    fn switched_off(&self) {
+        self.deactivate();
+    }
     fn hud(&self, mode: HudMode);
     /// Cover the screen holding `rect` with the outline window and show it. Returns that screen's frame (AX
     /// coordinates), or `None` when the rect is on no screen or there is no window (nothing is shown).
@@ -638,7 +651,8 @@ pub trait OverlayHost: Send + Sync {
 }
 
 /// The windows of `host`, but only while Atlas can really be used: during the setup, or with a permission missing, they
-/// would lie over the questions of macOS, and the main window says what to do.
+/// would lie over the questions of macOS, and the main window says what to do. While the person has Atlas switched off
+/// only the pill is there.
 pub struct WhenReady {
     host: Arc<dyn OverlayHost>,
     may: Box<dyn Fn() -> bool + Send + Sync>,
@@ -649,6 +663,8 @@ pub struct WhenReady {
 struct Shown {
     /// Atlas runs.
     wanted: bool,
+    /// The person switched it off.
+    off: bool,
     /// The windows are there.
     up: bool,
 }
@@ -669,14 +685,21 @@ impl WhenReady {
         self.now.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The pill is there.
     fn up(&self) -> bool {
         self.now().up
+    }
+
+    /// The other windows may be shown.
+    fn works(&self) -> bool {
+        let now = self.now();
+        now.up && now.wanted
     }
 
     /// Puts the windows up or takes them down when that has changed. To be called about every second.
     pub fn look(&self) {
         let mut now = self.now();
-        let up = now.wanted && (self.may)();
+        let up = (now.wanted || now.off) && (self.may)();
         if up == now.up {
             return;
         }
@@ -692,7 +715,11 @@ impl WhenReady {
 
 impl OverlayHost for WhenReady {
     fn activate(&self) {
-        let was = std::mem::replace(&mut self.now().wanted, true);
+        let was = {
+            let mut now = self.now();
+            now.off = false;
+            std::mem::replace(&mut now.wanted, true)
+        };
         self.look();
         if was && self.up() {
             self.host.activate();
@@ -703,13 +730,25 @@ impl OverlayHost for WhenReady {
         *now = Shown::default();
         self.host.deactivate();
     }
+    fn switched_off(&self) {
+        {
+            let mut now = self.now();
+            *now = Shown {
+                off: true,
+                ..Shown::default()
+            };
+            // Ends what the windows show of the run that is over.
+            self.host.deactivate();
+        }
+        self.look();
+    }
     fn hud(&self, mode: HudMode) {
         if self.up() {
             self.host.hud(mode);
         }
     }
     fn highlight(&self, rect: &Rect) -> Option<Rect> {
-        self.up().then(|| self.host.highlight(rect)).flatten()
+        self.works().then(|| self.host.highlight(rect)).flatten()
     }
     fn highlight_hide(&self) {
         self.host.highlight_hide();
@@ -721,10 +760,10 @@ impl OverlayHost for WhenReady {
         self.host.highlight_hide_shown(shown);
     }
     fn scenes(&self) -> Option<SceneLayout> {
-        self.up().then(|| self.host.scenes()).flatten()
+        self.works().then(|| self.host.scenes()).flatten()
     }
     fn scene_layout(&self) -> Option<SceneLayout> {
-        self.up().then(|| self.host.scene_layout()).flatten()
+        self.works().then(|| self.host.scene_layout()).flatten()
     }
     fn held_back(&self) -> bool {
         let now = self.now();
@@ -740,7 +779,7 @@ impl OverlayHost for WhenReady {
         self.host.scene_hide_shown(idx, shown);
     }
     fn track(&self, channel: &'static str, rect: Option<Rect>) {
-        if self.up() {
+        if self.works() {
             self.host.track(channel, rect);
         }
     }

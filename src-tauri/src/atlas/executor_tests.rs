@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::action::RefuseReason;
-use super::action::{Action, ResolvedAction};
+use super::action::{Action, Hold, KeyCombo, ResolvedAction};
 use super::actuate::anchor_of;
 use super::confirm::{ConfirmAnswer, ConfirmRequest};
 use super::exec_fakes::*;
@@ -1810,6 +1810,29 @@ fn forwarded_epoch(flag: &Arc<std::sync::atomic::AtomicBool>, texts: &[&str]) ->
     now
 }
 
+/// The runtime says that a task goes on whatever is said in the room (`EpochCell::goes_on`).
+#[test]
+fn what_is_said_in_the_room_does_not_cut_a_task_that_goes_on() {
+    for (words, bumps) in [
+        ("I told my brother about the atlas on the shelf", false),
+        ("and also close it", false),
+        ("stop", true),
+        ("Atlas, click Reply", true),
+    ] {
+        let (bus_tx, bus_rx) = channel::<SpeechEvent>();
+        let (cmd_tx, cmd_rx) = channel::<Command>();
+        let epoch = Arc::new(super::epoch::EpochCell::default());
+        epoch.set_goes_on(true);
+        let h = forward_voice(bus_rx, epoch.clone(), cmd_tx).expect("spawn");
+        bus_tx.send(final_of(1, words)).unwrap();
+        cmd_rx.recv_timeout(DEADLINE).expect("forwarded");
+        assert_eq!(epoch.current() > Epoch(0), bumps, "{words}");
+        drop(bus_tx);
+        assert!(wait_finished(&h, DEADLINE));
+        h.join().unwrap();
+    }
+}
+
 fn flag(on: bool) -> Arc<std::sync::atomic::AtomicBool> {
     Arc::new(std::sync::atomic::AtomicBool::new(on))
 }
@@ -2792,6 +2815,71 @@ fn a_stop_does_not_wait_behind_the_planners_queued_commands() {
         let want = if what == "Tick" { 20 } else { 0 };
         assert_eq!(l.desk.perform_count(), want, "{what}: {:?}", l.ui.all());
     }
+}
+
+#[test]
+fn a_key_left_down_comes_up_when_the_turn_ends_and_when_anything_ends_the_task() {
+    let arrow = |epoch, hold| Input::Action {
+        action: ResolvedAction {
+            action: Action::Key(KeyCombo {
+                key: "right".into(),
+                hold,
+                ..Default::default()
+            }),
+            target: None,
+            ..press(0)
+        },
+        snap: SnapshotId(0),
+        anchor: None,
+        epoch,
+    };
+    let down = || {
+        let mut rig = Rig::new(allowing_mail()).with_mail_in_front();
+        rig.text("have a look at what is new here");
+        let epoch = lock(&rig.planner_started).last().unwrap().epoch;
+        rig.send(arrow(epoch, Hold::Open));
+        assert!(rig.desk.held.load(Ordering::SeqCst), "{:?}", rig.ui.all());
+        // It stays down across the next command and the ticks.
+        rig.send(arrow(epoch, Hold::Tap));
+        rig.send(Input::Tick);
+        assert_eq!(rig.desk.perform_count(), 2);
+        assert!(rig.desk.held.load(Ordering::SeqCst));
+        (rig, epoch)
+    };
+    type End = fn(&Rig, Epoch) -> Input;
+    let ends: [(&str, End); 7] = [
+        ("replan", |_, epoch| Input::PlannerReplan { epoch }),
+        ("done", |_, epoch| Input::PlannerDone { epoch }),
+        ("stop", |_, _| Input::Stop),
+        ("kill", |rig, _| {
+            rig.env.cell.publish(false, true, 1);
+            Input::Takeover(Signal::Kill)
+        }),
+        ("the person's hands", |rig, _| {
+            rig.env.cell.publish(true, false, 1);
+            Input::Takeover(Signal::Pause)
+        }),
+        ("a password field", |rig, _| {
+            rig.env.cell.set_keyboard_blind(true);
+            Input::KeyboardBlind(true)
+        }),
+        ("a new request", |_, _| Input::Text("click Reply".into())),
+    ];
+    for (what, end) in ends {
+        let (mut rig, epoch) = down();
+        let end = end(&rig, epoch);
+        rig.send(end);
+        assert!(!rig.desk.held.load(Ordering::SeqCst), "{what}");
+    }
+    // A later line that is refused.
+    let (mut rig, epoch) = down();
+    rig.send(Input::Action {
+        action: press(9_999),
+        snap: SnapshotId(1),
+        anchor: None,
+        epoch,
+    });
+    assert!(!rig.desk.held.load(Ordering::SeqCst), "a refusal");
 }
 
 #[test]

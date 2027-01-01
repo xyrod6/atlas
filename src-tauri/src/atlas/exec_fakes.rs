@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::action::{Delivery, RefuseReason, ResolvedAction, VerifyOutcome};
+use super::action::{Action, Delivery, Hold, RefuseReason, ResolvedAction, VerifyOutcome};
 use super::actuate::{Actuation, Anchor};
 use super::epoch::EpochCell;
 use super::executor::{
@@ -90,6 +90,8 @@ pub struct DeskLog {
     pub snapshots: AtomicUsize,
     pub performs: Mutex<Vec<PerformRec>>,
     pub closed_menus: Mutex<Vec<(SnapshotId, Option<NodeId>, Epoch)>>,
+    /// An action left a key or the mouse button down.
+    pub held: AtomicBool,
     active: AtomicUsize,
     /// Most `perform` + `snapshot` calls ever running at the same moment.
     pub max_active: AtomicUsize,
@@ -235,11 +237,20 @@ impl DeskPort for FakeDeskPort {
         if let Some(h) = self.before_perform.as_mut() {
             h(action_id);
         }
+        if let Action::Key(k) = &action.action {
+            self.log
+                .held
+                .fetch_or(k.hold == Hold::Open, Ordering::SeqCst);
+        }
         self.result
     }
 
     fn close_menu(&mut self, snap: SnapshotId, node: Option<NodeId>, epoch: Epoch) {
         lock(&self.log.closed_menus).push((snap, node, epoch));
+    }
+
+    fn release_held(&mut self) {
+        self.log.held.store(false, Ordering::SeqCst);
     }
 }
 

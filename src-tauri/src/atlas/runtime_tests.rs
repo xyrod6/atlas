@@ -24,6 +24,7 @@ mod clauses;
 mod early;
 mod gate;
 mod joined;
+mod meanwhile;
 mod names;
 mod off_limits;
 
@@ -4748,6 +4749,91 @@ fn a_type_line_whose_echo_did_not_match_stops_the_rest_of_the_turn() {
     assert!(notes.iter().any(|n| n.contains("skipped")), "{notes:?}");
     // And the planner may act again on the new turn.
     planner_press(&mut s, "Reply", pe);
+}
+
+/// A form of three fields and a button, and a planner's task on it.
+fn task_on_a_form() -> (Sim, Epoch) {
+    let mut s = Sim::new();
+    s.desk = FakeDesktop::with_items(&[
+        ("AXIncrementor", "month"),
+        ("AXTextField", "Name"),
+        ("AXTextField", "Town"),
+        ("AXButton", "Get Mail"),
+    ]);
+    let pe = planner_task(&mut s);
+    (s, pe)
+}
+
+fn types_into(s: &mut Sim, text: &str, field: &str, pe: Epoch) -> Vec<(u64, Option<NodeId>)> {
+    let view = s.desk.snapshot(s.now);
+    let on = s.desk.id_of(field);
+    let mut fx = s.action_in(&view, ra(Action::TypeText(text.into()), Some(on)), pe);
+    if !snapshot_requests(&fx).is_empty() {
+        fx = s.snap();
+    }
+    let done = performs(&fx).into_iter();
+    done.map(|p| (p.id, p.action.target)).collect()
+}
+
+#[test]
+fn a_field_that_could_not_be_filled_does_not_keep_the_other_fields_empty() {
+    let (mut s, pe) = task_on_a_form();
+    let fails = Delivery::NotPerformed(AxErr::NotATextBox);
+    let id = types_into(&mut s, "04122027", "month", pe)[0].0;
+    s.deliver(id, fails, VerifyOutcome::NoEvidence);
+    for (text, field) in [("Kim", "Name"), ("Oslo", "Town")] {
+        let p = types_into(&mut s, text, field, pe);
+        assert_eq!(p.len(), 1, "{field} does not depend on the month");
+        s.deliver(p[0].0, Delivery::Sent, VerifyOutcome::Verified);
+    }
+    // The button does: it would send the form without its date. And so does all that comes after it.
+    let view = s.desk.snapshot(s.now);
+    let button = s.desk.id_of("Get Mail");
+    let fx = s.action_in(&view, ra(Action::Press, Some(button)), pe);
+    assert!(fx.is_empty(), "{fx:?}");
+    assert!(types_into(&mut s, "Bergen", "Town", pe).is_empty());
+    // And `done` is not taken.
+    s.step(Input::PlannerReplan { epoch: pe });
+    let fx = s.snap();
+    let turn = &planner_starts(&fx)[0].turn;
+    assert!(turn.halted && turn.unverified);
+    assert!(
+        turn.last_turn.iter().any(|n| n.contains("skipped")),
+        "{:?}",
+        turn.last_turn
+    );
+}
+
+#[test]
+fn what_may_depend_on_the_field_that_failed_does_not_run() {
+    let fails = Delivery::NotPerformed(AxErr::NotATextBox);
+    for (text, field, result) in [
+        // The same field, a line break (it may send the form), and a field that holds a part of the text.
+        ("05", "month", fails),
+        ("Kim\n", "Name", fails),
+        ("Kim", "Name", Delivery::SentUncertain),
+    ] {
+        let (mut s, pe) = task_on_a_form();
+        let id = types_into(&mut s, "04122027", "month", pe)[0].0;
+        s.deliver(id, result, VerifyOutcome::NoEvidence);
+        let p = types_into(&mut s, text, field, pe);
+        assert!(p.is_empty(), "{text:?} into {field} after {result:?}");
+    }
+    // After a click that failed nothing is known about the screen.
+    let (mut s, pe) = task_on_a_form();
+    let id = planner_press(&mut s, "Get Mail", pe);
+    let fails = Delivery::NotPerformed(AxErr::ActionUnsupported);
+    s.deliver(id, fails, VerifyOutcome::NoEvidence);
+    assert!(types_into(&mut s, "Kim", "Name", pe).is_empty());
+}
+
+#[test]
+fn a_date_is_not_typed_into_the_text_box_beside_its_field() {
+    let (mut s, pe) = task_on_a_form();
+    framed_at(&mut s, 1, 10.0, 100.0);
+    framed_at(&mut s, 2, 75.0, 100.0);
+    let p = types_into(&mut s, "04122027", "month", pe);
+    assert_eq!(p[0].1, Some(s.desk.id_of("month")));
 }
 
 #[test]
@@ -15858,6 +15944,7 @@ fn only_a_key_that_enters_a_field_lets_the_text_in_it_be_typed_over() {
             shift: parts.contains(&"shift"),
             opt: parts.contains(&"opt"),
             ctrl: parts.contains(&"ctrl"),
+            ..KeyCombo::default()
         };
         ra(Action::Key(k), None)
     };
@@ -16579,4 +16666,28 @@ fn an_open_that_failed_is_taken_back_and_no_other() {
     does(&mut s, pe, open("Numbers"), &[calc_app()], failed);
     looks_again(&mut s, pe, 500);
     assert!(hears_of(&s, "Calculator"));
+}
+
+#[test]
+fn the_planner_hears_what_a_field_shows_after_it_was_filled() {
+    for (verify, shows) in [
+        (VerifyOutcome::Verified, "month 3, day 15, year 2027"),
+        (VerifyOutcome::NoEvidence, "month 3, day empty, year 2027"),
+    ] {
+        let (mut s, pe) = task_on_a_form();
+        let id = types_into(&mut s, "2027-03-15", "month", pe)[0].0;
+        s.step(Input::FieldShows {
+            action_id: id,
+            shows: shows.to_string(),
+        });
+        let delivery = match verify {
+            VerifyOutcome::Verified => Delivery::Sent,
+            VerifyOutcome::NoEvidence => Delivery::SentUncertain,
+        };
+        s.deliver(id, delivery, verify);
+        s.step(Input::PlannerReplan { epoch: pe });
+        let fx = s.snap();
+        let notes = &planner_starts(&fx)[0].turn.last_turn;
+        assert!(notes.iter().any(|n| n.contains(shows)), "{notes:?}");
+    }
 }

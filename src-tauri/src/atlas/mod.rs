@@ -15,6 +15,7 @@ pub mod earcon;
 pub mod epoch;
 pub mod executor;
 mod hidden;
+pub mod hold;
 pub mod logfile;
 pub mod memory;
 pub mod model;
@@ -37,6 +38,7 @@ pub mod trace;
 pub mod typing;
 pub mod usage;
 pub mod walk;
+mod web_apps;
 
 #[cfg(test)]
 mod capture_tests;
@@ -516,11 +518,12 @@ impl AtlasHandle {
         // The lock is held across the join (promptly, see below) so a concurrent `start` cannot bring
         // up a second run while this one still owns the tap.
         let mut run = self.switching();
-        let Some(run) = run.take() else {
+        let run = run.take();
+        // For everybody else it is off from now on, also when the last start failed.
+        *self.live() = Live::default();
+        let Some(run) = run else {
             return;
         };
-        // For everybody else it is off from now on.
-        *self.live() = Live::default();
         // A `Perform` in flight stops at its next gate; the loop then reads `Shutdown`.
         run.kill.store(true, std::sync::atomic::Ordering::SeqCst);
         let _ = run.commands.send(Command::Shutdown);
@@ -622,6 +625,8 @@ mod exec_fakes;
 mod executor_tests;
 #[cfg(test)]
 pub(crate) mod fakes;
+#[cfg(test)]
+mod hold_tests;
 #[cfg(test)]
 mod observe_tests;
 #[cfg(test)]

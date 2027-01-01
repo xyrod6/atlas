@@ -1178,8 +1178,6 @@ fn deactivate_on_main(app: &AppHandle) {
     }) {
         t.invalidate();
     }
-    // Only the first of several calls in a row ends a run.
-    let was_up = OVERLAYS.with_borrow(|o| o.as_ref().is_some_and(|o| o.hud.panel.isVisible()));
     OVERLAYS.with_borrow(|o| {
         if let Some(o) = o {
             o.hud.panel.may_become_key(false);
@@ -1190,9 +1188,8 @@ fn deactivate_on_main(app: &AppHandle) {
             }
         }
     });
-    if was_up {
-        let _ = app.emit(LAYOUT_EVENT, reset_payload());
-    }
+    // Each time, also when the windows were away already: the pages ask for the status then, and it may have changed.
+    let _ = app.emit(LAYOUT_EVENT, reset_payload());
 }
 
 /// The `OverlayHost` of a macOS build. Every call may come from any thread; the AppKit work runs on the main one.

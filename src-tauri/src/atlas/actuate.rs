@@ -103,6 +103,11 @@
 //!   `NotPerformed(IllegalArgument)`; otherwise cmd+space, the query and return through the HID tap
 //!   (`ActOs::post_hid`), never to a pid, with Spotlight checked up (`ActOs::spotlight_up`) before the text
 //!   and before the return. Evidence: another app in front, an activation or a window within 1500 ms.
+//! - A `Key` or a left `ClickAt` with a `Hold`: the same checks, then the down through `ActOs::holds`, which lifts it
+//!   whatever happens (`hold`). `Hold::For(ms)` waits out its time in slices of `HOLD_SLICE_MS` with `may_continue`
+//!   between them and lets go; cut short it is `SentUncertain`. `Hold::Open` returns at once with no evidence. A system
+//!   combo and a key in a file panel cannot be held (`NotPerformed(ActionUnsupported)`). `Release` lets go whatever
+//!   `may_continue` says; every other act first lets go of what cannot stay down during it (`make_way`).
 //! - `Hover { x, y }`: one pointer move and a rest; afterwards `ActOs::keep_pointer`, so nothing
 //!   puts the pointer back later.
 //! - `OpenUrl(u)`: `is_http_url` (http/https with a host, no whitespace or control char) else
@@ -162,6 +167,12 @@
 //!   `KeyReceiver::Target` that is the target (as above); for `KeyReceiver::Focused` it is the app's
 //!   focused element, asked through `ActOs::focused_takes_text` (default false: fail closed). Either
 //!   way a refusal posts nothing and is `NotPerformed(NotATextBox)`.
+//! - A date, a time, a part of one and a number with arrows (`is_typed_value`) that is no text box by its facts is typed
+//!   into one character per key event (`type_field::type_by_key`), once it took the keyboard by `ax_focus`. It is never
+//!   clicked for it: the click could hit an arrow. A part that is full hands the keyboard to the next one, so from then
+//!   on only `focused_takes_text` is asked; the evidence is that the target shows the number that was typed.
+//! - A date or a time in the ISO form (`date_of`) for a field made of parts, or for one of its parts, fills all of them
+//!   (`date_field.rs`), whichever of `type`, `replace` and `set` asks for it.
 //! - The Press click fallback (any framed element without `press` that is no container: a text box,
 //!   Electron's static text, a leaf group or image) is aimed like the type click fallback: the
 //!   point belongs to the app, and `ActOs::hit_within` must not say another element is there
@@ -169,26 +180,33 @@
 //!   list, outline, table, or a group with a pressable child) is never clicked at its centre: what is
 //!   there is some other element, and `ActionUnsupported` is the answer.
 
+use std::time::Duration;
+
 use unicode_normalization::UnicodeNormalization;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::action::{
-    delivery_from_ax_error, Action, AxErr, Delivery, KeyCombo, MouseButton, RefuseReason,
-    ResolvedAction, VerifyOutcome,
+    delivery_from_ax_error, Action, AxErr, Delivery, Hold, KeyCombo, MouseButton, RefuseReason,
+    Release, ResolvedAction, VerifyOutcome,
 };
+use super::hold::{self, Gate, Held, Holds};
 use super::model::{DeskEvent, Identity, Node, NodeId, Rect, Snapshot};
 use super::refs::identity_of;
 use super::safety::is_risky_label;
 use super::typing::{chunks, plan, plan_over, plan_replace, TypeTarget, TypingStep};
 use super::walk::{is_browser, may_set_value, AppKind, ReadErr, SetValueFacts, WalkBudget};
 
+mod date_field;
 mod open_link;
 mod spotlight;
 mod type_field;
+use date_field::fill_date;
+pub use date_field::{date_of, order_of, FieldPart, Unit};
 pub use open_link::{link_opened, FrontPage, LinkIo, LINK_OPEN_MS, LINK_REST_MS, LINK_SEEN_MS};
 use spotlight::{spotlight, spotlight_evidence};
 use type_field::{
-    entering_selected, replace_text, select_text, type_over, type_text, TypeCtx, SELECTION_WAIT_MS,
+    entering_selected, replace_text, select_text, type_by_key, type_over, type_text, TypeCtx,
+    SELECTION_WAIT_MS,
 };
 
 /// Value of the CGEvent `eventSourceUserData` field (`kCGEventSourceUserData`) on every synthetic
@@ -350,12 +368,17 @@ pub fn is_text_role(role: &str) -> bool {
 pub fn is_non_text_role(role: &str) -> bool {
     matches!(
         role,
-        "AXSlider"
-            | "AXIncrementor"
-            | "AXLevelIndicator"
-            | "AXScrollBar"
-            | "AXValueIndicator"
-            | "AXWebArea"
+        "AXSlider" | "AXLevelIndicator" | "AXScrollBar" | "AXValueIndicator" | "AXWebArea"
+    )
+}
+
+/// Roles whose value a person types although it is no text: a number with arrows, a date or a time and the parts of one.
+/// They report nothing that tells them from a native stepper, which has only arrows, so whether one takes keys is
+/// seen only when it is asked to take the keyboard (`type_field::type_by_key`).
+pub fn is_typed_value(role: &str) -> bool {
+    matches!(
+        role,
+        "AXIncrementor" | "AXDateField" | "AXTimeField" | "AXDateTimeArea"
     )
 }
 
@@ -382,6 +405,7 @@ pub fn is_maybe_text_box(f: &TargetFacts) -> bool {
     !is_text_box(f)
         && !f.role.is_empty()
         && !is_non_text_role(&f.role)
+        && !is_typed_value(&f.role)
         && f.settable
         && !f.actions.iter().any(|a| a == "press")
 }
@@ -393,6 +417,7 @@ pub fn is_maybe_text_box(f: &TargetFacts) -> bool {
 fn is_page_text(f: &TargetFacts) -> bool {
     !f.role.is_empty()
         && !is_non_text_role(&f.role)
+        && !is_typed_value(&f.role)
         && !f.settable
         && !f.actions.iter().any(|a| a == "press")
         && f.has_selection.is_some()
@@ -520,6 +545,9 @@ pub fn choose_mechanism(
         Action::Key(k) => {
             if key_code(&k.key).is_none() {
                 Err(not_performed(AxErr::IllegalArgument))
+            } else if is_system_combo(k) && k.hold != Hold::Tap {
+                // The system acts when it goes down; held, it would keep the modifiers down for everything else.
+                Err(not_performed(AxErr::ActionUnsupported))
             } else if is_system_combo(k) {
                 Ok(Mechanism::GlobalKey(k.clone()))
             } else {
@@ -577,9 +605,10 @@ pub fn choose_mechanism(
             y,
             button,
             count,
-            mods: _,
+            mods,
         } => {
-            if finite_point((*x, *y)) && matches!(count, 1..=3) {
+            let may_hold = mods.hold == Hold::Tap || (*button, *count) == (MouseButton::Left, 1);
+            if finite_point((*x, *y)) && matches!(count, 1..=3) && may_hold {
                 Ok(Mechanism::PostClick {
                     x: *x,
                     y: *y,
@@ -601,6 +630,8 @@ pub fn choose_mechanism(
                 Err(not_performed(AxErr::IllegalArgument))
             }
         }
+        // `actuate_with` lets go by itself.
+        Action::Release(_) => Err(not_performed(AxErr::IllegalArgument)),
         Action::Hover { x, y } => {
             if finite_point((*x, *y)) {
                 Ok(Mechanism::PostHover { x: *x, y: *y })
@@ -1517,7 +1548,7 @@ pub fn verify_effect(action: &Action, o: &Observed, pid: i32) -> VerifyOutcome {
         // `screencapture` reported success only after the file existed.
         Action::Screenshot { .. } => true,
         // Nothing was pressed: there is nothing to wait for. The pointer was moved or the move was refused.
-        Action::Hover { .. } => true,
+        Action::Hover { .. } | Action::Release(_) => true,
         Action::OpenApp(_) | Action::OpenUrl(_) => o
             .events
             .iter()
@@ -1642,6 +1673,11 @@ pub trait ActOs {
     fn focus_is(&self, n: NodeId) -> Result<bool, ReadErr>;
     /// Epoch and kill switch, atomically re-read on every call.
     fn may_continue(&self) -> Result<(), RefuseReason>;
+    /// What is held down through this handle and the others of its desk, and `may_continue` for it. `None`: nothing can
+    /// be held.
+    fn holds(&self) -> Option<(&Holds, Gate)> {
+        None
+    }
     fn read_target(&self, n: NodeId) -> Result<LiveTarget, ReadErr>;
     fn secure_focus(&self, pid: i32) -> bool;
     fn window_frame(&self, pid: i32) -> Option<Rect>;
@@ -1667,6 +1703,39 @@ pub trait ActOs {
     fn ax_focus(&self, n: NodeId) -> i32;
     fn ax_menu_path(&self, pid: i32, items: &[String]) -> i32;
     fn read_value(&self, n: NodeId) -> Option<String>;
+    /// The parts of the date or time field that `n` is, or is a part of, as they stand in it. The `part_*` and
+    /// `field_*` calls are about the field that was asked for last.
+    fn field_parts(&self, _n: NodeId) -> Vec<FieldPart> {
+        Vec::new()
+    }
+    /// Gives a part the keyboard: an AX code.
+    fn part_focus(&self, _part: usize) -> i32 {
+        -25205
+    }
+    fn part_focused(&self, _part: usize) -> bool {
+        false
+    }
+    fn part_set(&self, _part: usize, _value: &str) -> i32 {
+        -25205
+    }
+    /// All that a part says it shows, words first; a number that stands for "empty" may be among it.
+    fn part_reads(&self, _part: usize) -> Vec<String> {
+        Vec::new()
+    }
+    /// What has the keyboard is the field as a whole.
+    fn field_focused(&self) -> bool {
+        false
+    }
+    /// What the field as a whole says it holds.
+    fn field_reads(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// The order in which the region of this Mac writes a date.
+    fn date_order(&self) -> [Unit; 3] {
+        [Unit::Month, Unit::Day, Unit::Year]
+    }
+    /// What a field shows after this act, for who asked for it.
+    fn tell_shown(&self, _shows: &str) {}
     fn post(&self, pid: i32, ev: &SyntheticEvent) -> Result<(), PostErr>;
     fn open_app(&self, argv: &[String]) -> Result<(), i32>;
     fn drain_events(&self) -> Vec<DeskEvent>;
@@ -2482,20 +2551,28 @@ impl Ptr<'_> {
         button: MouseButton,
         click_state: i64,
     ) -> Result<(), PostErr> {
-        self.os.post(
-            self.pid,
-            &SyntheticEvent::new(RawEvent::Mouse {
-                kind,
-                x,
-                y,
-                button,
-                click_state,
-                flags: match kind {
-                    MouseKind::Down | MouseKind::Up => self.flags,
-                    MouseKind::Move | MouseKind::Drag | MouseKind::Restore => 0,
-                },
-            }),
-        )
+        self.os
+            .post(self.pid, &self.event(kind, (x, y), button, click_state))
+    }
+
+    fn event(
+        &self,
+        kind: MouseKind,
+        (x, y): (f64, f64),
+        button: MouseButton,
+        click_state: i64,
+    ) -> SyntheticEvent {
+        SyntheticEvent::new(RawEvent::Mouse {
+            kind,
+            x,
+            y,
+            button,
+            click_state,
+            flags: match kind {
+                MouseKind::Down | MouseKind::Up => self.flags,
+                MouseKind::Move | MouseKind::Drag | MouseKind::Restore => 0,
+            },
+        })
     }
 
     /// The real pointer goes back to where the person left it. Best effort.
@@ -2600,6 +2677,11 @@ fn click_at(
             _ => 0,
         },
     };
+    if let Action::ClickAt { mods, .. } = &a.action {
+        if mods.hold != Hold::Tap {
+            return hold_mouse(&ptr, at, mods.hold);
+        }
+    }
     let d = click_events(&ptr, at, button, count);
     ptr.restore();
     d
@@ -2634,6 +2716,98 @@ fn click_events(ptr: &Ptr, at: (f64, f64), button: MouseButton, count: u8) -> De
         }
     }
     Delivery::Sent
+}
+
+/// Between two looks at the kill switch while something is held.
+const HOLD_SLICE_MS: u64 = 10;
+/// A hold with a time is let go by `act`; only if that hangs does the watcher do it, so much later.
+const HOLD_GRACE_MS: u64 = 200;
+
+fn hold_key(os: &dyn ActOs, pid: i32, k: &KeyCombo) -> Delivery {
+    let Some(code) = key_code(&k.key) else {
+        return not_performed(AxErr::IllegalArgument);
+    };
+    let flags = key_event_flags(k);
+    let event = |down| SyntheticEvent::new(RawEvent::Key { code, down, flags });
+    // One down, and no repeats as from a keyboard: what was judged is one press of the key.
+    let press = [(event(true), event(false))];
+    keep_down(os, pid, Held::Key(code), press.into(), k.hold)
+}
+
+/// The pointer stays on the point as long as the button is down, and goes back after it.
+fn hold_mouse(ptr: &Ptr, at: (f64, f64), how: Hold) -> Delivery {
+    let event = |kind, state| ptr.event(kind, at, MouseButton::Left, state);
+    let press = vec![
+        (event(MouseKind::Move, 0), event(MouseKind::Restore, 0)),
+        (event(MouseKind::Down, 1), event(MouseKind::Up, 1)),
+    ];
+    keep_down(ptr.os, ptr.pid, Held::Mouse, press, how)
+}
+
+/// Sends the downs of `press`, each with the event that undoes it, and waits out the time if there is one.
+fn keep_down(
+    os: &dyn ActOs,
+    pid: i32,
+    what: Held,
+    press: Vec<(SyntheticEvent, SyntheticEvent)>,
+    how: Hold,
+) -> Delivery {
+    let Some((holds, gate)) = os.holds() else {
+        return not_performed(AxErr::ActionUnsupported);
+    };
+    let most = match how {
+        Hold::For(ms) => Duration::from_millis(u64::from(ms) + HOLD_GRACE_MS),
+        Hold::Tap | Hold::Open => hold::LONGEST,
+    };
+    for (i, events) in press.into_iter().enumerate() {
+        if i > 0 {
+            os.sleep_ms(SETTLE_MS);
+            if let Err(r) = os.may_continue() {
+                holds.release(what);
+                return Delivery::Refused(r);
+            }
+        }
+        if holds.press(what, pid, events, gate.clone(), most).is_err() {
+            holds.release(what);
+            return not_performed(AxErr::ApiDisabled);
+        }
+    }
+    let Hold::For(ms) = how else {
+        return Delivery::Sent;
+    };
+    let end = os.now_ms() + u64::from(ms);
+    let mut whole = true;
+    while whole && os.now_ms() < end {
+        os.sleep_ms((end - os.now_ms()).min(HOLD_SLICE_MS));
+        whole = os.may_continue().is_ok();
+    }
+    holds.release(what);
+    if whole {
+        Delivery::Sent
+    } else {
+        Delivery::SentUncertain
+    }
+}
+
+/// Lets go of what cannot stay down while `a` is done. Held keys go with other keys and with the mouse, a held button
+/// only with keys; everything else, and everything in another app, begins with nothing held.
+fn make_way(holds: &Holds, a: &ResolvedAction) {
+    if holds.pids().iter().any(|p| *p != a.pid) {
+        return holds.release_all();
+    }
+    match &a.action {
+        Action::Key(k) if !is_system_combo(k) => {
+            if let Some(code) = key_code(&k.key) {
+                holds.release(Held::Key(code));
+            }
+        }
+        Action::ClickAt { .. }
+        | Action::DragAt { .. }
+        | Action::Hover { .. }
+        | Action::Scroll { .. }
+        | Action::ScrollBy { .. } => holds.release(Held::Mouse),
+        _ => holds.release_all(),
+    }
 }
 
 /// How long a hovered point rests before the act reports: menus and tooltips open a moment after the pointer arrives.
@@ -2893,8 +3067,32 @@ pub fn actuate_with(
     quiet: &KeyQuiet,
 ) -> Actuation {
     let own = quiet.take_selected(a.pid);
+    let holds = os.holds().map(|(holds, _)| holds);
+    // Whatever refuses an act, letting go is always done.
+    if let Action::Release(what) = &a.action {
+        match (holds, what) {
+            (None, _) => {}
+            (Some(h), Release::All) => h.release_all(),
+            (Some(h), Release::Mouse) => h.release(Held::Mouse),
+            (Some(h), Release::Key(name)) => {
+                if let Some(code) = key_code(name) {
+                    h.release(Held::Key(code));
+                }
+            }
+        }
+        return Actuation {
+            delivery: Delivery::Sent,
+            verify: VerifyOutcome::Verified,
+        };
+    }
     if let Err(r) = os.may_continue() {
+        if let Some(h) = holds {
+            h.release_all();
+        }
         return unsent(Delivery::Refused(r));
+    }
+    if let Some(h) = holds {
+        make_way(h, a);
     }
     // Atlas never acts on its own windows. Opening an app touches none of them.
     if a.pid == os.own_pid() && !matches!(a.action, Action::OpenApp(_)) {
@@ -2994,6 +3192,19 @@ fn act(
         }
         _ => a,
     };
+    if let (Action::TypeText(t) | Action::ReplaceText(t) | Action::SetValue(t), Some(f)) =
+        (&a.action, facts)
+    {
+        let date = date_of(t).filter(|_| !is_text_role(&f.role) && !is_secure(f));
+        if let Some(done) = date.and_then(|d| fill_date(os, a, f, &d)) {
+            return done;
+        }
+    }
+    if let (Action::TypeText(text) | Action::ReplaceText(text), Some(f)) = (&a.action, facts) {
+        if is_typed_value(&f.role) && !is_text_box(f) && !is_secure(f) && !text.is_empty() {
+            return type_by_key(os, a, &TypeCtx::of(f), text);
+        }
+    }
     // The selection of a text box is often unreadable until it has the focus (Chromium), so typing
     // with an unknown one reads it after focusing; `choose_mechanism` itself still refuses it.
     if let (Action::TypeText(text), Some(f)) = (&a.action, facts) {
@@ -3082,7 +3293,10 @@ fn act(
                     None | Some(Ok(true)) => {
                         let panel = os.in_file_panel(a.pid);
                         match os.may_continue() {
-                            Ok(()) => post_key(os, a.pid, panel, &k),
+                            Ok(()) if k.hold == Hold::Tap => post_key(os, a.pid, panel, &k),
+                            // The panel's keys go to the keyboard, where a held one would be everybody's.
+                            Ok(()) if panel => not_performed(AxErr::ActionUnsupported),
+                            Ok(()) => hold_key(os, a.pid, &k),
                             Err(r) => Delivery::Refused(r),
                         }
                     }
@@ -3162,5 +3376,17 @@ fn act(
         // The platform takes screenshots itself, with no app's act behind them (`MacDesk::perform`).
         Mechanism::Screenshot(_) => not_performed(AxErr::IllegalArgument),
     };
+    // What is still down is not waited for: its time runs, and what it does shows when it is let go.
+    if stays_down(&a.action) {
+        return unsent(delivery);
+    }
     finish(os, a, delivery, quiet, tree_is_evidence, by_pointer)
+}
+
+fn stays_down(action: &Action) -> bool {
+    match action {
+        Action::Key(k) => k.hold == Hold::Open,
+        Action::ClickAt { mods, .. } => mods.hold == Hold::Open,
+        _ => false,
+    }
 }

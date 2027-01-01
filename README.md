@@ -78,7 +78,20 @@ Something wrong or out of date? Please open an issue.
 
 ## Numbers
 
-Results of Atlas on SkyBench and Realtime-Bench are being measured and will be added here.
+### Atlas on SkyBench
+
+[SkyBench](https://github.com/0xtigerclaw/skybench) gives an agent a made-up CV and a job application of 15 fields in Safari. A form counts only if every field is right.
+
+| | Forms right | Median time |
+|---|---|---|
+| **Atlas 0.1** with Claude Opus 5.6 (low effort) | **3 of 3** | **37 s** |
+| OpenAI Skydive | 3 of 3 | 24 s |
+| Kalino 0.2.1 with Claude Opus 5.6 | 3 of 3 | 68 s |
+| Freefall 0.3.0 with Claude Opus 5.6 | 3 of 3 | 71 s |
+
+Atlas: our own run of SkyBench's three seeds (2, 4 and 5, once each, nobody helping) on an Apple M5 Max on 1 January 2027, not yet reviewed by SkyBench. The instruction was spoken to Atlas, which is about 15 of the 37 seconds. In this task the planner chose every step; Sleight-2B was installed and passed them on. The other rows are from SkyBench's Mac study of December 2026, on other hardware.
+
+Atlas has not been run on Realtime-Bench yet.
 
 ### Sleight-2B, the small model inside Atlas
 

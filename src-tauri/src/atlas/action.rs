@@ -27,6 +27,29 @@ pub struct KeyCombo {
     pub shift: bool,
     pub opt: bool,
     pub ctrl: bool,
+    pub hold: Hold,
+}
+
+/// How long a key or a mouse button stays down. A part of the key and of the click, no action of its own: whatever
+/// judges the tapped one judges the held one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Hold {
+    /// Down and up at once.
+    #[default]
+    Tap,
+    /// For so many milliseconds.
+    For(u16),
+    /// Until an `Action::Release`, or until `hold::Holds` lets go by itself.
+    Open,
+}
+
+/// What an `Action::Release` lets go of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Release {
+    All,
+    Mouse,
+    /// A key by its name, whatever modifiers it was pressed with.
+    Key(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,13 +58,15 @@ pub enum MouseButton {
     Right,
 }
 
-/// Modifier keys held during a click (cmd-click adds to a selection, shift-click extends it).
+/// How a click is given: the modifier keys held during it (cmd-click adds to a selection, shift-click extends it),
+/// and how long the button stays down (a single left click only).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Mods {
     pub cmd: bool,
     pub shift: bool,
     pub opt: bool,
     pub ctrl: bool,
+    pub hold: Hold,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -64,6 +89,8 @@ pub enum Action {
     /// Select these words in the field's text, by their place in it (never by pixel).
     SelectText(String),
     Key(KeyCombo),
+    /// Lets go of what Atlas holds down. Touches nothing else, so it needs no target and nobody is asked.
+    Release(Release),
     Scroll {
         dy: i32,
     },
@@ -122,6 +149,7 @@ impl Action {
             Action::TypeOver { .. } => "TypeOver",
             Action::SelectText(_) => "SelectText",
             Action::Key(_) => "Key",
+            Action::Release(_) => "Release",
             Action::Scroll { .. } | Action::ScrollBy { .. } => "Scroll",
             Action::MenuPath(_) => "MenuPath",
             Action::OpenApp(_) => "OpenApp",

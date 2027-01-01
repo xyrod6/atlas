@@ -498,9 +498,50 @@ fn during_the_setup_or_without_a_permission_no_window_is_there() {
     assert!(gate.held_back());
     assert_eq!(host.calls()[2..], ["deactivate"]);
     commands::sync_overlay(&gate, &status(Availability::Stopped));
-    may.store(true, Ordering::SeqCst);
     gate.look();
     assert!(host.calls()[3..].iter().all(|c| c == "deactivate"));
+}
+
+#[test]
+fn switched_off_only_the_pill_stays_and_it_can_be_switched_on_there() {
+    let host = Arc::new(FakeHost::on_screen(SCREEN_2));
+    let may = Arc::new(AtomicBool::new(true));
+    let m = may.clone();
+    let gate = WhenReady::new(host.clone(), move || m.load(Ordering::SeqCst));
+    gate.look();
+    assert!(host.calls().is_empty(), "before the first start");
+    commands::sync_overlay(&gate, &status(Availability::Running));
+    let before = host.calls().len();
+    commands::sync_overlay(&gate, &status(Availability::Stopped));
+    gate.look();
+    // The pages begin anew (`deactivate` tells them), and the pill is there again.
+    let calls = host.calls()[before..].to_vec();
+    assert_eq!(calls, ["deactivate", "activate", "hud:Passive"]);
+    assert!(!gate.held_back());
+    gate.hud_drag();
+    gate.hud_pill(&r(1.0, 2.0, 30.0, 20.0));
+    assert_eq!(
+        host.calls()[before + 3..],
+        ["hud_drag", "hud_pill:1,2,30,20"]
+    );
+    // Nothing else is shown over the other apps.
+    let n = host.calls().len();
+    assert!(route_ui_event(&gate, "atlas://highlight", highlight_ev()).is_none());
+    gate.track("confirm", None);
+    assert!(gate.scenes().is_none() && gate.scene_layout().is_none());
+    assert_eq!(host.calls().len(), n);
+    // A permission goes: nor does the pill lie over what macOS asks. And it comes back.
+    for (there, want) in [(false, "deactivate"), (true, "hud:Passive")] {
+        may.store(there, Ordering::SeqCst);
+        gate.look();
+        assert_eq!(host.calls().last().unwrap(), want);
+    }
+    commands::sync_overlay(&gate, &status(Availability::Running));
+    assert!(route_ui_event(&gate, "atlas://highlight", highlight_ev()).is_some());
+    // Atlas that cannot start has no pill.
+    commands::sync_overlay(&gate, &status(Availability::NeedsPermission));
+    gate.look();
+    assert_eq!(host.calls().last().unwrap(), "deactivate");
 }
 
 #[test]

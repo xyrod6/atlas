@@ -50,6 +50,7 @@ fn combo(key: &str, cmd: bool, shift: bool, opt: bool, ctrl: bool) -> KeyCombo {
         shift,
         opt,
         ctrl,
+        ..KeyCombo::default()
     }
 }
 
@@ -173,7 +174,7 @@ fn a_planner_cannot_leave_something_to_watch_the_screen() {
 
 #[test]
 fn replace_is_a_verb_right_after_set_and_acts_on_the_desktop() {
-    assert_eq!(VERBS.len(), 41);
+    assert_eq!(VERBS.len(), 43);
     let (set_at, replace_at) = (
         VERBS
             .iter()
@@ -640,6 +641,73 @@ fn menu_is_a_path_of_strings() {
     assert_eq!(bad(r#"menu "File" >"#), LineError::Missing);
     assert_eq!(bad(r#"menu "File" "Edit""#), LineError::Trailing);
     assert_eq!(bad("menu"), LineError::Missing);
+}
+
+#[test]
+fn a_key_or_the_mouse_button_is_held_for_a_time_or_until_it_is_released() {
+    use crate::atlas::action::{Hold, Mods, MouseButton, Release};
+    let held = |k: KeyCombo, hold| Cmd::Key(KeyCombo { hold, ..k });
+    let space = || combo("space", false, false, false, false);
+    for (line, hold) in [
+        ("hold space 800", Hold::For(800)),
+        ("Hold space 800ms # jump", Hold::For(800)),
+        ("hold space 50", Hold::For(50)),
+        ("hold space 5000", Hold::For(5000)),
+        ("hold space", Hold::Open),
+    ] {
+        assert_eq!(one(line), held(space(), hold), "{line}");
+    }
+    let shift_right = combo("right", false, true, false, false);
+    assert_eq!(
+        one("hold shift+right 300"),
+        held(shift_right, Hold::For(300))
+    );
+    let five = combo("5", false, false, false, false);
+    assert_eq!(one("hold 5 800"), held(five, Hold::For(800)));
+    let bracket = combo("[", false, false, false, false);
+    assert_eq!(one("hold ["), held(bracket, Hold::Open));
+
+    let mouse = |target, hold| Cmd::ClickWith {
+        target,
+        button: MouseButton::Left,
+        count: 1,
+        mods: Mods {
+            hold,
+            ..Mods::default()
+        },
+    };
+    let at = Target::Px(412.0, 300.0);
+    assert_eq!(one("hold 412 300 900"), mouse(at, Hold::For(900)));
+    assert_eq!(one("hold 412 300"), mouse(at, Hold::Open));
+    let four = Target::Ref(Ref(4));
+    assert_eq!(one("hold @4 900"), mouse(four, Hold::For(900)));
+    assert_eq!(one("hold [4]"), mouse(four, Hold::Open));
+
+    for (line, what) in [
+        ("release", Release::All),
+        ("release mouse", Release::Mouse),
+        ("release right", Release::Key("right".into())),
+        ("release shift+right", Release::Key("right".into())),
+    ] {
+        let cmd = one(line);
+        assert_eq!(cmd, Cmd::Release(what), "{line}");
+        assert!(cmd.is_action() && !cmd.ends_turn(), "{line}");
+    }
+    for line in [
+        "hold space 49",
+        "hold space 5001",
+        "hold space 99999",
+        "hold space long",
+    ] {
+        assert_eq!(bad(line), LineError::HoldLength, "{line}");
+    }
+    assert_eq!(bad("hold"), LineError::Missing);
+    assert_eq!(bad("hold shift 800"), LineError::BadCombo);
+    assert_eq!(bad("hold space 800 now"), LineError::Trailing);
+    assert_eq!(bad("release the key"), LineError::BadCombo);
+    for line in ["Hold on, it loads.", "Release notes are open."] {
+        assert_eq!(bad(line), LineError::Prose, "{line}");
+    }
 }
 
 #[test]
@@ -1684,6 +1752,9 @@ fn the_verb_table_lists_every_verb_the_parser_accepts() {
         "select @1 \"a\"",
         // The color and alignment of a mark.
         "style k1 red",
+        // A key or a mouse button down for a time, and up again.
+        "hold a",
+        "release",
     ];
     assert_eq!(samples.len(), VERBS.len());
     for s in samples {
