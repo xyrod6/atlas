@@ -110,7 +110,7 @@ output="$("$scan" --app "$app" 2>&1)" || status=$?
 [ "$status" = 0 ] || fail "a clean app: $output"
 for place in "/Users""/someone/atlas" "$HOME/atlas"; do
   # On the public build Mac the home folder is the one name that is allowed, so there is nothing to find.
-  case "$place" in /Users/runner/*) continue ;; esac
+  case "$place" in "/Users""/runner"/*) continue ;; esac
   printf '\0\0%s/src/main.rs\0' "$place" >"$app/Contents/MacOS/Atlas"
   status=0
   output="$("$scan" --app "$app" 2>&1)" || status=$?
