@@ -172,7 +172,7 @@ if ($app ne '') {
     @rules = ([ 'home folder', sub {
         my ($line) = @_;
         my @found = grep { !m{/runner$} } $home_folders->($line);
-        push @found, $ENV{HOME} if !@found and index($line, "$ENV{HOME}/") >= 0;
+        push @found, $ENV{HOME} if !@found and $ENV{HOME} !~ m{/runner$} and index($line, "$ENV{HOME}/") >= 0;
         return @found;
     } ]);
     %allowed = ();
