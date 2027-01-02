@@ -5,6 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![macOS 15+, Apple silicon](https://img.shields.io/badge/macOS-15%2B%20%C2%B7%20Apple%20silicon-lightgrey)
 [![Model: Sleight-2B](https://img.shields.io/badge/model-Sleight--2B-orange)](https://huggingface.co/xyrod6/Sleight-2B)
+[![SkyBench community result for Atlas 0.1.0, job application, 3 of 3 forms](https://0xtigerclaw.github.io/skybench/pr-15-atlas-1-badge.svg)](https://0xtigerclaw.github.io/skybench/pr-15-atlas-1.html)
 
 ![Atlas](docs/images/home.png)
 
@@ -89,7 +90,7 @@ Something wrong or out of date? Please open an issue.
 | Kalino 0.2.1 with Claude Opus 5.6 | 3 of 3 | 68 s |
 | Freefall 0.3.0 with Claude Opus 5.6 | 3 of 3 | 71 s |
 
-Atlas: our own run of SkyBench's three seeds (2, 4 and 5, once each, nobody helping) on an Apple M5 Max on 1 January 2027, not yet reviewed by SkyBench. The instruction was spoken to Atlas, which is about 15 of the 37 seconds. In this task the planner chose every step; Sleight-2B was installed and passed them on. The other rows are from SkyBench's Mac study of December 2026, on other hardware.
+Atlas: our own run of SkyBench's three seeds (2, 4 and 5, once each, nobody helping) on an Apple M5 Max on 1 January 2027, listed by SkyBench as a community result ([result page](https://0xtigerclaw.github.io/skybench/pr-15-atlas-1.html)). The instruction was spoken to Atlas, which is about 14 of the 37 seconds. In this task the planner chose every step; Sleight-2B was installed and passed them on. The other rows are from SkyBench's Mac study of December 2026, on other hardware.
 
 Atlas has not been run on Realtime-Bench yet.
 
